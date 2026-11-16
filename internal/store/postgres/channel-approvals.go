@@ -18,7 +18,7 @@ var _ service.ChannelApprovalStorer = (*Postgres)(nil)
 
 var channelApprovalColumns = []any{
 	"id", "workspace_id", "channel_id", "message_id", "agent_id", "run_by_user_id", "tool_name",
-	"arguments", "args_hash", "status", "decided_by", "decided_at", "created_at", "expires_at",
+	"arguments", "args_hash", "status", "allow_grant", "remember", "decided_by", "decided_at", "created_at", "expires_at",
 }
 
 type channelApprovalRow struct {
@@ -32,6 +32,8 @@ type channelApprovalRow struct {
 	Arguments   string       `db:"arguments"`
 	ArgsHash    string       `db:"args_hash"`
 	Status      string       `db:"status"`
+	AllowGrant  string       `db:"allow_grant"`
+	Remember    bool         `db:"remember"`
 	DecidedBy   string       `db:"decided_by"`
 	DecidedAt   sql.NullTime `db:"decided_at"`
 	CreatedAt   time.Time    `db:"created_at"`
@@ -46,7 +48,7 @@ func channelApprovalRecord(row channelApprovalRow) service.ChannelApproval {
 	a := service.ChannelApproval{
 		ID: row.ID, WorkspaceID: row.WorkspaceID, ChannelID: row.ChannelID, MessageID: row.MessageID,
 		AgentID: row.AgentID, RunByUserID: row.RunByUserID, ToolName: row.ToolName, ArgsHash: row.ArgsHash,
-		Status: row.Status, DecidedBy: row.DecidedBy, DecidedAt: formatNullTime(row.DecidedAt),
+		Status: row.Status, AllowGrant: row.AllowGrant, Remember: row.Remember, DecidedBy: row.DecidedBy, DecidedAt: formatNullTime(row.DecidedAt),
 		CreatedAt: row.CreatedAt.UTC().Format(time.RFC3339Nano), ExpiresAt: row.ExpiresAt.UTC().Format(time.RFC3339Nano),
 	}
 	_ = json.Unmarshal([]byte(row.Arguments), &a.Arguments)
@@ -65,7 +67,7 @@ func channelApprovalCard(a service.ChannelApproval) service.ChannelApprovalCard 
 		text = text[:service.ChannelApprovalArgsMax] + "\n…"
 	}
 	return service.ChannelApprovalCard{
-		ID: a.ID, Tool: a.ToolName, Arguments: text, Status: a.Status, RunByUserID: a.RunByUserID,
+		ID: a.ID, Tool: a.ToolName, Arguments: text, Status: a.Status, AllowGrant: a.AllowGrant, Remember: a.Remember, RunByUserID: a.RunByUserID,
 		DecidedAt: a.DecidedAt, ExpiresAt: a.ExpiresAt,
 	}
 }
@@ -87,7 +89,7 @@ func (p *Postgres) writeApprovalCard(ctx context.Context, tx *goqu.TxDatabase, a
 	})
 }
 
-func (p *Postgres) CreateChannelApproval(ctx context.Context, messageID, toolName string, arguments map[string]any, argsHash string, ttlSeconds int) (*service.ChannelApproval, error) {
+func (p *Postgres) CreateChannelApproval(ctx context.Context, messageID, toolName string, arguments map[string]any, argsHash, allowGrant string, ttlSeconds int) (*service.ChannelApproval, error) {
 	a, err := p.channelActor(ctx)
 	if err != nil {
 		return nil, err
@@ -124,7 +126,7 @@ func (p *Postgres) CreateChannelApproval(ctx context.Context, messageID, toolNam
 	if _, err := tx.Insert(p.tableChannelApprovals()).Rows(goqu.Record{
 		"id": ulid.Make().String(), "workspace_id": a.WorkspaceID, "channel_id": msg.ChannelID, "message_id": messageID,
 		"agent_id": msg.AuthorID, "run_by_user_id": a.UserID, "tool_name": toolName, "arguments": string(encoded),
-		"args_hash": argsHash, "expires_at": goqu.L("clock_timestamp() + make_interval(secs => ?)", ttlSeconds),
+		"args_hash": argsHash, "allow_grant": allowGrant, "expires_at": goqu.L("clock_timestamp() + make_interval(secs => ?)", ttlSeconds),
 	}).Returning(channelApprovalColumns...).Executor().ScanStructContext(ctx, &row); err != nil {
 		return nil, fmt.Errorf("create approval: %w", err)
 	}
@@ -158,7 +160,7 @@ func (p *Postgres) GetChannelApproval(ctx context.Context, id string) (*service.
 
 // closeApproval moves a pending approval to a terminal status and refreshes
 // its card. Only the person the run acts for may change it.
-func (p *Postgres) closeApproval(ctx context.Context, id, status string, decided bool) (*service.ChannelApproval, error) {
+func (p *Postgres) closeApproval(ctx context.Context, id, status string, decided, remember bool) (*service.ChannelApproval, error) {
 	a, err := p.channelActor(ctx)
 	if err != nil {
 		return nil, err
@@ -194,6 +196,10 @@ func (p *Postgres) closeApproval(ctx context.Context, id, status string, decided
 	if decided && status != service.ChannelApprovalExpired {
 		set["decided_by"], set["decided_at"] = a.UserID, goqu.L("clock_timestamp()")
 	}
+	// Only an approval of a card that offers a grant can remember it.
+	if remember && status == service.ChannelApprovalApproved && current.AllowGrant != "" {
+		set["remember"] = true
+	}
 	var row channelApprovalRow
 	if _, err := tx.Update(p.tableChannelApprovals()).Set(set).Where(goqu.Ex{"id": id}).
 		Returning(channelApprovalColumns...).Executor().ScanStructContext(ctx, &row); err != nil {
@@ -219,19 +225,19 @@ func (p *Postgres) closeApproval(ctx context.Context, id, status string, decided
 	return &out, nil
 }
 
-func (p *Postgres) DecideChannelApproval(ctx context.Context, id string, approve bool) (*service.ChannelApproval, error) {
+func (p *Postgres) DecideChannelApproval(ctx context.Context, id string, approve, remember bool) (*service.ChannelApproval, error) {
 	status := service.ChannelApprovalDenied
 	if approve {
 		status = service.ChannelApprovalApproved
 	}
-	return p.closeApproval(ctx, id, status, true)
+	return p.closeApproval(ctx, id, status, true, remember)
 }
 
 func (p *Postgres) CloseChannelApproval(ctx context.Context, id, status string) error {
 	if status != service.ChannelApprovalExpired && status != service.ChannelApprovalCancelled {
 		return service.ChannelInvalid("invalid approval status")
 	}
-	_, err := p.closeApproval(ctx, id, status, false)
+	_, err := p.closeApproval(ctx, id, status, false, false)
 	if err == service.ErrChannelApprovalClosed {
 		return nil
 	}

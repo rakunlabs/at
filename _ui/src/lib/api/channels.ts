@@ -77,6 +77,10 @@ export interface ChannelApprovalCard {
   tool: string;
   arguments: string;
   status: 'pending' | 'approved' | 'denied' | 'expired' | 'cancelled';
+  /** Standing grant ("go *") the person may allow for the rest of the thread. */
+  allow_grant?: string;
+  /** Set when the person chose to allow allow_grant in the thread. */
+  remember?: boolean;
   run_by_user_id: string;
   decided_at?: string;
   expires_at: string;
@@ -225,8 +229,8 @@ export async function saveChannelSettings(body: { judge_provider: string; router
   return (await api.put<ChannelSettings>('/channels/settings', body)).data;
 }
 
-export async function decideChannelApproval(id: string, approve: boolean): Promise<void> {
-  await api.post(`/channels/approvals/${id}`, { approve });
+export async function decideChannelApproval(id: string, approve: boolean, remember = false): Promise<void> {
+  await api.post(`/channels/approvals/${id}`, { approve, remember });
 }
 
 export async function listChannelApprovals(): Promise<ChannelApproval[]> {

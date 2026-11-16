@@ -376,6 +376,11 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 	prompt := channelSystemPrompt(channel, agent, memberNames) + channelWhyPrompt(why, agent, together, memberNames, placeholder.Hop)
 	runCtx = contextWithChannelRun(runCtx, channelRunInfo{channelID: channel.ID, prompt: prompt, mayPass: mayPass})
 	runCtx = contextWithChannelApprover(runCtx, s.newChannelApprover(runs, placeholder.ID))
+	if dev := s.newChannelDeveloper(ctx, agent, channel.ID, threadID); dev != nil {
+		runCtx = contextWithChannelDeveloper(runCtx, dev)
+		prompt += "\n\n" + channelDeveloperPrompt(dev)
+		runCtx = contextWithChannelRun(runCtx, channelRunInfo{channelID: channel.ID, prompt: prompt, mayPass: mayPass})
+	}
 	consult = s.newChannelConsultState(ctx, channel, agent.ID)
 	runCtx = contextWithChannelConsult(runCtx, consult)
 

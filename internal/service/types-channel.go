@@ -265,10 +265,15 @@ type ChannelApproval struct {
 	Arguments   map[string]any `json:"arguments"`
 	ArgsHash    string         `json:"args_hash"`
 	Status      string         `json:"status"`
-	DecidedBy   string         `json:"decided_by,omitempty"`
-	DecidedAt   string         `json:"decided_at,omitempty"`
-	CreatedAt   string         `json:"created_at"`
-	ExpiresAt   string         `json:"expires_at"`
+	// AllowGrant is the standing grant ("go *") the person may allow for
+	// the rest of the thread instead of this call only; Remember is set when
+	// they chose it.
+	AllowGrant string `json:"allow_grant,omitempty"`
+	Remember   bool   `json:"remember,omitempty"`
+	DecidedBy  string `json:"decided_by,omitempty"`
+	DecidedAt  string `json:"decided_at,omitempty"`
+	CreatedAt  string `json:"created_at"`
+	ExpiresAt  string `json:"expires_at"`
 }
 
 // ChannelApprovalCard is the copy shown on the agent's message.
@@ -277,6 +282,8 @@ type ChannelApprovalCard struct {
 	Tool        string `json:"tool"`
 	Arguments   string `json:"arguments"`
 	Status      string `json:"status"`
+	AllowGrant  string `json:"allow_grant,omitempty"`
+	Remember    bool   `json:"remember,omitempty"`
 	RunByUserID string `json:"run_by_user_id"`
 	DecidedAt   string `json:"decided_at,omitempty"`
 	ExpiresAt   string `json:"expires_at"`
@@ -391,8 +398,9 @@ type ChannelRunStorer interface {
 	NotifyChannelEvent(ctx context.Context, ev ChannelEvent) error
 
 	// CreateChannelApproval puts an approval card on the caller's running
-	// agent message. The caller is the person the run acts for.
-	CreateChannelApproval(ctx context.Context, messageID, toolName string, arguments map[string]any, argsHash string, ttlSeconds int) (*ChannelApproval, error)
+	// agent message. The caller is the person the run acts for. allowGrant,
+	// when set, is offered as "allow in this thread".
+	CreateChannelApproval(ctx context.Context, messageID, toolName string, arguments map[string]any, argsHash, allowGrant string, ttlSeconds int) (*ChannelApproval, error)
 	// GetChannelApproval reads an approval of the caller's own run.
 	GetChannelApproval(ctx context.Context, id string) (*ChannelApproval, error)
 	// CloseChannelApproval moves a pending approval to expired or cancelled.
@@ -403,11 +411,36 @@ type ChannelRunStorer interface {
 type ChannelApprovalStorer interface {
 	// DecideChannelApproval approves or denies a pending, unexpired approval.
 	// Only the person the run acts for may decide; anything else is
-	// ErrChannelNotFound.
-	DecideChannelApproval(ctx context.Context, id string, approve bool) (*ChannelApproval, error)
+	// ErrChannelNotFound. remember (with approve) also allows the card's
+	// AllowGrant for the thread; it is ignored when the card offers none.
+	DecideChannelApproval(ctx context.Context, id string, approve, remember bool) (*ChannelApproval, error)
 	// ListPendingChannelApprovals lists the caller's approvals waiting for a
 	// decision in the selected workspace, newest first.
 	ListPendingChannelApprovals(ctx context.Context) ([]ChannelApproval, error)
+}
+
+// ChannelDeveloperState is what a channel conversation remembers about the
+// Developer Space tools for one person: the project they address and the
+// command grants ("go *") allowed for the rest of the thread. ThreadRootID
+// is empty for a direct message's timeline.
+type ChannelDeveloperState struct {
+	ChannelID    string   `json:"channel_id"`
+	ThreadRootID string   `json:"thread_root_id"`
+	Project      string   `json:"project"`
+	Approvals    []string `json:"approvals"`
+}
+
+// ChannelDeveloperMaxApprovals bounds the standing grants of one thread.
+const ChannelDeveloperMaxApprovals = 32
+
+// ChannelDeveloperStorer keeps that state. Rows belong to the caller (the
+// person the run acts for) in a channel they can read.
+type ChannelDeveloperStorer interface {
+	GetChannelDeveloperState(ctx context.Context, channelID, threadRootID string) (*ChannelDeveloperState, error)
+	// SetChannelDeveloperProject records the project the tools address.
+	SetChannelDeveloperProject(ctx context.Context, channelID, threadRootID, project string) error
+	// AddChannelDeveloperApproval adds one standing grant (idempotent, bounded).
+	AddChannelDeveloperApproval(ctx context.Context, channelID, threadRootID, grant string) error
 }
 
 // ChannelInboxItem is something waiting for the caller: an approval, a

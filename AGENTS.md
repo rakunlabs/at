@@ -2604,6 +2604,27 @@ tool call. The finished answer stores consulted agents in `referenced`, and
 the UI shows "Asked @x privately". `ask_agent` is distinct from mentioning an
 agent, which makes it answer in the channel.
 
+**Developer Space tools** (migration 121, `channel-developer.go`). An agent
+with `AgentConfig.DeveloperTools` (Agents → *Developer Space tools in
+channels*) gets the `dev_*` tools when it answers in a channel. They run in
+the Developer Space of the person whose message started the run, through
+the same `executeDeveloperTool` as Chats: the run already executes as that
+person, so their container, SSH keys and commit identity are used, never
+the AT host. A stopped space is a tool error the agent reports. `dev_bash`
+and `dev_bash_kill` always ask that person with an approval card,
+whatever the agent's confirmation list says; a `dev_bash` card also offers
+*Allow `<cmd> *` in this thread* (`channel_approvals.allow_grant` /
+`remember`), the Chats grant rule (`developerApprovalFor` /
+`developerCommandApproved`, mirroring `helper/chat-developer.ts`, never
+covering `| ; & $ \` ( ) < >` or newlines). Grants and the project the
+tools address (switched by naming a project or cloning) are stored per
+person and thread in `channel_developer_state` (`''` = DM timeline) and
+reach the next answer's prompt. Push is not a tool. The approver now reads
+the approval once before waiting, since a decision committed before the
+waiter registered was only seen at the 10s recheck. Regression:
+`internal/server/channel-developer_test.go` (fake space via
+`channelDeveloperExec`).
+
 **Rendering and deletion.** Message text is rendered with the safe Markdown
 renderer (`<Markdown safe>`: raw HTML escaped, images and non-http(s) links
 dropped), because any member or a prompt-injected agent writes it.

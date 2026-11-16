@@ -25,9 +25,22 @@ const (
 type channelApproverKey struct{}
 
 // channelApprover asks the person a channel run acts for to approve one tool
-// call. It returns whether the call may run and a sentence for the model
-// when it may not.
-type channelApprover func(ctx context.Context, toolName string, args map[string]any) (bool, string)
+// call. allowGrant, when set, is offered on the card as "allow in this
+// thread" (Developer Space commands).
+type channelApprover func(ctx context.Context, toolName string, args map[string]any, allowGrant string) channelApprovalDecision
+
+// channelApprovalDecision is the person's answer. refusal is the sentence
+// for the model when the call may not run; remember is set when they allowed
+// the card's grant for the rest of the thread.
+type channelApprovalDecision struct {
+	approved bool
+	remember bool
+	refusal  string
+}
+
+func channelRefused(refusal string) channelApprovalDecision {
+	return channelApprovalDecision{refusal: refusal}
+}
 
 func contextWithChannelApprover(ctx context.Context, fn channelApprover) context.Context {
 	return context.WithValue(ctx, channelApproverKey{}, fn)
@@ -49,7 +62,7 @@ func channelArgsHash(tool string, args map[string]any) string {
 // card onto the run's message, then waits for the decision, which may come
 // from any replica, until the card expires or the run is stopped.
 func (s *Server) newChannelApprover(runs service.ChannelRunStorer, messageID string) channelApprover {
-	return func(ctx context.Context, toolName string, args map[string]any) (bool, string) {
+	return func(ctx context.Context, toolName string, args map[string]any, allowGrant string) channelApprovalDecision {
 		hash := channelArgsHash(toolName, args)
 		// A card never outlives the run that would act on it.
 		ttl := channelApprovalTTL
@@ -59,12 +72,12 @@ func (s *Server) newChannelApprover(runs service.ChannelRunStorer, messageID str
 			}
 		}
 		if ttl < time.Minute {
-			return false, "Error: Not enough time is left in this answer to wait for approval. Do not retry; tell the person what you wanted to do."
+			return channelRefused("Error: Not enough time is left in this answer to wait for approval. Do not retry; tell the person what you wanted to do.")
 		}
-		approval, err := runs.CreateChannelApproval(ctx, messageID, toolName, args, hash, int(ttl.Seconds()))
+		approval, err := runs.CreateChannelApproval(ctx, messageID, toolName, args, hash, allowGrant, int(ttl.Seconds()))
 		if err != nil {
 			slog.Warn("channel approval: create", "message_id", messageID, "tool", toolName, "error", err)
-			return false, "Error: Could not ask for approval in this channel. Do not retry this tool; tell the person what you wanted to do."
+			return channelRefused("Error: Could not ask for approval in this channel. Do not retry this tool; tell the person what you wanted to do.")
 		}
 		if store, ok := s.store.(service.ChannelStorer); ok {
 			if ch, err := store.GetChannel(ctx, approval.ChannelID); err == nil {
@@ -77,17 +90,24 @@ func (s *Server) newChannelApprover(runs service.ChannelRunStorer, messageID str
 		defer deadline.Stop()
 		ticker := time.NewTicker(channelApprovalRecheck)
 		defer ticker.Stop()
+		// The card was committed before the waiter registered, so a decision
+		// in between sent its notification to nobody: read once before
+		// waiting, or it is only seen at the next recheck.
+		check := true
 		for {
-			select {
-			case <-ctx.Done():
-				_ = runs.CloseChannelApproval(context.WithoutCancel(ctx), approval.ID, service.ChannelApprovalCancelled)
-				return false, "Error: The run was stopped while waiting for approval."
-			case <-deadline.C:
-				_ = runs.CloseChannelApproval(context.WithoutCancel(ctx), approval.ID, service.ChannelApprovalExpired)
-				return false, "Error: Nobody approved this tool call in time. Do not retry it; tell the person it is waiting for their approval and what it would do."
-			case <-wake:
-			case <-ticker.C:
+			if !check {
+				select {
+				case <-ctx.Done():
+					_ = runs.CloseChannelApproval(context.WithoutCancel(ctx), approval.ID, service.ChannelApprovalCancelled)
+					return channelRefused("Error: The run was stopped while waiting for approval.")
+				case <-deadline.C:
+					_ = runs.CloseChannelApproval(context.WithoutCancel(ctx), approval.ID, service.ChannelApprovalExpired)
+					return channelRefused("Error: Nobody approved this tool call in time. Do not retry it; tell the person it is waiting for their approval and what it would do.")
+				case <-wake:
+				case <-ticker.C:
+				}
 			}
+			check = false
 			current, err := runs.GetChannelApproval(ctx, approval.ID)
 			if err != nil {
 				continue
@@ -95,13 +115,13 @@ func (s *Server) newChannelApprover(runs service.ChannelRunStorer, messageID str
 			switch current.Status {
 			case service.ChannelApprovalApproved:
 				if current.ArgsHash != hash {
-					return false, "Error: The approval does not match this call."
+					return channelRefused("Error: The approval does not match this call.")
 				}
-				return true, ""
+				return channelApprovalDecision{approved: true, remember: current.Remember && current.AllowGrant == allowGrant && allowGrant != ""}
 			case service.ChannelApprovalDenied:
-				return false, "Error: The person declined this tool call. Do not retry it; ask them how they want to proceed."
+				return channelRefused("Error: The person declined this tool call. Do not retry it; ask them how they want to proceed.")
 			case service.ChannelApprovalExpired, service.ChannelApprovalCancelled:
-				return false, "Error: This approval is no longer open. Do not retry the tool; tell the person what you wanted to do."
+				return channelRefused("Error: This approval is no longer open. Do not retry the tool; tell the person what you wanted to do.")
 			}
 		}
 	}
@@ -133,6 +153,8 @@ func (s *Server) channelApprovalStore(w http.ResponseWriter) service.ChannelAppr
 
 type decideChannelApprovalRequest struct {
 	Approve bool `json:"approve"`
+	// Remember allows the card's grant for the rest of the thread.
+	Remember bool `json:"remember"`
 }
 
 // DecideChannelApprovalAPI handles POST /api/v1/channels/approvals/{id}.
@@ -147,7 +169,7 @@ func (s *Server) DecideChannelApprovalAPI(w http.ResponseWriter, r *http.Request
 	if !decodeNativeBody(w, r, &req) {
 		return
 	}
-	approval, err := store.DecideChannelApproval(r.Context(), r.PathValue("id"), req.Approve)
+	approval, err := store.DecideChannelApproval(r.Context(), r.PathValue("id"), req.Approve, req.Remember)
 	if errors.Is(err, service.ErrChannelApprovalClosed) {
 		nativeError(w, http.StatusConflict, err.Error())
 		return

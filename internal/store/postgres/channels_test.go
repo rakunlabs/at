@@ -403,10 +403,10 @@ func TestChannelApprovals(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Only the person the run acts for can open an approval on it.
-	if _, err := p.CreateChannelApproval(f.bob, running.ID, "deploy", map[string]any{"env": "prod"}, "h1", 600); !errors.Is(err, service.ErrChannelMessageGone) {
+	if _, err := p.CreateChannelApproval(f.bob, running.ID, "deploy", map[string]any{"env": "prod"}, "h1", "", 600); !errors.Is(err, service.ErrChannelMessageGone) {
 		t.Fatalf("approval on someone else's run: %v", err)
 	}
-	approval, err := p.CreateChannelApproval(f.alice, running.ID, "deploy", map[string]any{"env": "prod"}, "h1", 600)
+	approval, err := p.CreateChannelApproval(f.alice, running.ID, "deploy", map[string]any{"env": "prod"}, "h1", "", 600)
 	if err != nil || approval.Status != service.ChannelApprovalPending {
 		t.Fatalf("create: %+v %v", approval, err)
 	}
@@ -421,25 +421,25 @@ func TestChannelApprovals(t *testing.T) {
 		t.Fatalf("pending for bob: %+v", list)
 	}
 	// Another member, even a channel member, cannot decide.
-	if _, err := p.DecideChannelApproval(f.bob, approval.ID, true); !errors.Is(err, service.ErrChannelNotFound) {
+	if _, err := p.DecideChannelApproval(f.bob, approval.ID, true, false); !errors.Is(err, service.ErrChannelNotFound) {
 		t.Fatalf("bob decided: %v", err)
 	}
-	decided, err := p.DecideChannelApproval(f.alice, approval.ID, true)
+	decided, err := p.DecideChannelApproval(f.alice, approval.ID, true, false)
 	if err != nil || decided.Status != service.ChannelApprovalApproved || decided.DecidedBy != f.aliceID {
 		t.Fatalf("decide: %+v %v", decided, err)
 	}
-	if _, err := p.DecideChannelApproval(f.alice, approval.ID, false); !errors.Is(err, service.ErrChannelApprovalClosed) {
+	if _, err := p.DecideChannelApproval(f.alice, approval.ID, false, false); !errors.Is(err, service.ErrChannelApprovalClosed) {
 		t.Fatalf("decided twice: %v", err)
 	}
 	// An expired approval cannot be approved.
-	late, err := p.CreateChannelApproval(f.alice, running.ID, "deploy", map[string]any{}, "h2", 600)
+	late, err := p.CreateChannelApproval(f.alice, running.ID, "deploy", map[string]any{}, "h2", "", 600)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.goqu.Update(p.tableChannelApprovals()).Set(goqu.Record{"expires_at": goqu.L("clock_timestamp() - interval '1 second'")}).Where(goqu.Ex{"id": late.ID}).Executor().ExecContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := p.DecideChannelApproval(f.alice, late.ID, true); !errors.Is(err, service.ErrChannelApprovalClosed) || got.Status != service.ChannelApprovalExpired {
+	if got, err := p.DecideChannelApproval(f.alice, late.ID, true, false); !errors.Is(err, service.ErrChannelApprovalClosed) || got.Status != service.ChannelApprovalExpired {
 		t.Fatalf("approved an expired card: %+v %v", got, err)
 	}
 }
@@ -477,7 +477,7 @@ func TestChannelInbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.CreateChannelApproval(f.bob, run.ID, "deploy", map[string]any{}, "h", 600); err != nil {
+	if _, err := p.CreateChannelApproval(f.bob, run.ID, "deploy", map[string]any{}, "h", "", 600); err != nil {
 		t.Fatal(err)
 	}
 

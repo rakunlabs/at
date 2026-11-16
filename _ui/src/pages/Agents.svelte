@@ -104,6 +104,7 @@
   let formSkills = $state<string[]>([]);
   let formMCPSets = $state<string[]>([]);
   let formMCPCodeMode = $state(false);
+  let formDeveloperTools = $state(false);
   let formWorkflows = $state<string[]>([]);
   let formBuiltinTools = $state<string[]>([]);
   let formSubagents = $state<string[]>([]);
@@ -218,6 +219,7 @@
       formSkills = (cfg.skills || []).map((s: any) => (typeof s === 'string' ? s : s?.id ?? ''));
       formMCPSets = cfg.mcp_sets || [];
       formMCPCodeMode = cfg.mcp_code_mode === true;
+      formDeveloperTools = cfg.developer_tools === true;
       formWorkflows = cfg.workflows || [];
       formConnections = cfg.connections || {};
       formBuiltinTools = cfg.builtin_tools || [];
@@ -365,6 +367,7 @@
     formSkills = [];
     formMCPSets = [];
     formMCPCodeMode = false;
+    formDeveloperTools = false;
     formWorkflows = [];
     formBuiltinTools = [];
     formSubagents = [];
@@ -404,6 +407,7 @@
     formSkills = (agent.config.skills || []).map((s) => (typeof s === 'string' ? s : s.id));
     formMCPSets = [...(agent.config.mcp_sets || [])];
     formMCPCodeMode = agent.config.mcp_code_mode === true;
+    formDeveloperTools = agent.config.developer_tools === true;
     formWorkflows = [...(agent.config.workflows || [])];
     formBuiltinTools = [...(agent.config.builtin_tools || [])];
     formSubagents = [...(agent.config.subagents || [])];
@@ -463,6 +467,7 @@
           skills: formSkills,
           mcp_sets: formMCPSets,
           mcp_code_mode: formMCPCodeMode || undefined,
+          developer_tools: formDeveloperTools || undefined,
           workflows: formWorkflows,
           builtin_tools: formBuiltinTools,
           subagents: formSubagents,
@@ -959,6 +964,14 @@
                   <span>Use MCP tools through code <span class="text-dark-text-muted">— the agent gets <code>code_execute</code> and a list of MCP tool names instead of every tool schema. Saves context with large MCP servers; needs the <code>code_execute</code> tool to be allowed.</span></span>
                 </label>
               {/if}
+            </div>
+
+            <!-- Developer Space in channels -->
+            <div>
+              <label class="flex items-start gap-2 text-xs text-dark-text-secondary">
+                <input type="checkbox" bind:checked={formDeveloperTools} class="mt-0.5 text-accent focus:ring-accent/20 bg-dark-elevated border-dark-border-subtle" />
+                <span>Developer Space tools in channels <span class="text-dark-text-muted">— when mentioned in a channel, the agent can clone, read, edit and commit in the Developer Space of the person who asked, with their Git keys. Every shell command shows that person an approval card; pushing stays with them.</span></span>
+              </label>
             </div>
 
             <!-- Workflows -->

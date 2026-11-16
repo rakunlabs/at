@@ -381,10 +381,10 @@
     }
   }
 
-  async function decide(msg: ChannelMessage, approve: boolean) {
+  async function decide(msg: ChannelMessage, approve: boolean, remember = false) {
     if (!msg.approval) return;
     try {
-      await decideChannelApproval(msg.approval.id, approve);
+      await decideChannelApproval(msg.approval.id, approve, remember);
       scheduleInbox();
     } catch (e: any) {
       addToast(e?.response?.data?.message || 'Could not record the decision.', 'alert');

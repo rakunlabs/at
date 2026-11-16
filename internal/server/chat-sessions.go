@@ -863,6 +863,20 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 	if tool := channelConsultTool(ctx, channelConsult); tool != nil {
 		baseLLMTools = append(baseLLMTools, *tool)
 	}
+	// Developer Space tools in a channel run; a name another source already
+	// uses keeps that source.
+	channelDeveloper := channelDeveloperFromContext(ctx)
+	if channelDeveloper != nil {
+		taken := make(map[string]bool, len(baseLLMTools))
+		for _, t := range baseLLMTools {
+			taken[t.Name] = true
+		}
+		for _, t := range channelDeveloperTools() {
+			if !taken[t.Name] {
+				baseLLMTools = append(baseLLMTools, t)
+			}
+		}
+	}
 	isClientTool := func(name string) bool {
 		for _, t := range clientTools {
 			if t.Name == name {
@@ -1316,8 +1330,11 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 			// Check if this tool requires human confirmation. A channel run
 			// asks the person it acts for with a card in the channel.
 			approve := channelApproverFromContext(ctx)
-			if approve != nil && slices.Contains(agent.Config.ConfirmationRequiredTools, tc.Name) {
-				ok, refusal := approve(ctx, tc.Name, tc.Arguments)
+			developerCall := channelDeveloper != nil && isDeveloperTool(tc.Name)
+			if developerCall && channelDeveloper.needsApproval(tc.Name, tc.Arguments) {
+				// Developer Space commands always ask in a channel, whatever
+				// the agent's confirmation list says.
+				ok, refusal := channelDeveloper.approve(ctx, tc.Name, tc.Arguments)
 				if ctx.Err() != nil {
 					onEvent(AgenticEvent{Type: "error", Error: "request cancelled"})
 					return nil
@@ -1326,6 +1343,19 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 					onEvent(AgenticEvent{Type: "tool_call", ToolName: tc.Name, ToolID: tc.ID})
 					onEvent(AgenticEvent{Type: "tool_result", ToolName: tc.Name, ToolID: tc.ID, Result: refusal})
 					_, block := agentloop.ToolResult(nil, "", tc, refusal)
+					toolResults = append(toolResults, block)
+					continue
+				}
+			} else if approve != nil && slices.Contains(agent.Config.ConfirmationRequiredTools, tc.Name) {
+				decision := approve(ctx, tc.Name, tc.Arguments, "")
+				if ctx.Err() != nil {
+					onEvent(AgenticEvent{Type: "error", Error: "request cancelled"})
+					return nil
+				}
+				if !decision.approved {
+					onEvent(AgenticEvent{Type: "tool_call", ToolName: tc.Name, ToolID: tc.ID})
+					onEvent(AgenticEvent{Type: "tool_result", ToolName: tc.Name, ToolID: tc.ID, Result: decision.refusal})
+					_, block := agentloop.ToolResult(nil, "", tc, decision.refusal)
 					toolResults = append(toolResults, block)
 					continue
 				}
@@ -1390,7 +1420,11 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 			toolObsID := ulid.Make().String()
 			ctx, _ = service.WithTraceParent(turnCtx, observationContext.TraceID, toolObsID, observationContext.SessionID)
 
-			if channelConsult != nil && tc.Name == channelConsultToolName {
+			if developerCall {
+				// The developer tools carry their own timeouts (a clone may
+				// take ten minutes, a command up to ten).
+				result = s.channelDeveloperCall(ctx, channelDeveloper, tc.Name, tc.Arguments)
+			} else if channelConsult != nil && tc.Name == channelConsultToolName {
 				result, callErr = s.consultChannelAgent(ctx, channelConsult, agent.ID, tc.Arguments, observationContext, toolObsID)
 			} else if session.Config.OrganizationChat && isOrganizationChatTool(tc.Name) {
 				toolCtx, cancel := context.WithTimeout(ctx, toolTimeout)

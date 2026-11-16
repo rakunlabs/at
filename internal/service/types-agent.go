@@ -128,6 +128,10 @@ type AgentConfig struct {
 	// through code_execute instead (names listed in the system prompt, schemas
 	// via searchTools), which keeps large MCP catalogs out of every request.
 	MCPCodeMode bool `json:"mcp_code_mode,omitempty"`
+	// DeveloperTools offers the dev_* tools when the agent answers in a
+	// channel. They run in the Developer Space of the person whose message
+	// started the run, and every shell command asks that person first.
+	DeveloperTools bool `json:"developer_tools,omitempty"`
 	// Workflows lists workflow NAMES exposed to the agent as callable tools.
 	// Each workflow becomes one tool named `workflow_<name>` in the agentic
 	// loop. Agents can also reach workflows indirectly via MCP sets; this

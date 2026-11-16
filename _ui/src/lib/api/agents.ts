@@ -28,6 +28,8 @@ export interface AgentConfig {
   mcp_sets: string[];
   /** Offer MCP tools through code_execute instead of listing each one. */
   mcp_code_mode?: boolean;
+  /** Offer the dev_* Developer Space tools when the agent answers in a channel. */
+  developer_tools?: boolean;
   mcp_urls: string[];
   /** Workflow NAMES exposed to the agent as callable wf_<name> tools. */
   workflows?: string[];

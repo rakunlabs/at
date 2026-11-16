@@ -21,7 +21,7 @@
     onedit?: (msg: ChannelMessage, content: string) => Promise<void>;
     ondelete?: (msg: ChannelMessage) => void;
     onstop?: (msg: ChannelMessage) => void;
-    ondecide?: (msg: ChannelMessage, approve: boolean) => Promise<void>;
+    ondecide?: (msg: ChannelMessage, approve: boolean, remember?: boolean) => Promise<void>;
     onreact?: (msg: ChannelMessage, emoji: string, on: boolean) => void;
     /** Message to mark (opened from search). */
     highlightId?: string;
@@ -37,11 +37,11 @@
   }
 
   let deciding = $state('');
-  async function decide(msg: ChannelMessage, approve: boolean) {
+  async function decide(msg: ChannelMessage, approve: boolean, remember = false) {
     if (!ondecide || deciding) return;
     deciding = msg.id;
     try {
-      await ondecide(msg, approve);
+      await ondecide(msg, approve, remember);
     } finally {
       deciding = '';
     }
@@ -161,7 +161,7 @@
             <div class="flex items-center gap-2 border-b border-dark-border px-3 py-1.5 text-xs">
               <ShieldQuestion size={13} class={card.status === 'pending' ? 'text-oc-peach' : 'text-dark-text-muted'} />
               <span class="text-dark-text">Wants to run <code class="text-oc-violet">{card.tool}</code></span>
-              {#if card.status !== 'pending'}<span class="ml-auto text-dark-text-muted">{approvalLabel[card.status] || card.status}</span>{/if}
+              {#if card.status !== 'pending'}<span class="ml-auto text-dark-text-muted">{card.remember && card.allow_grant ? `Allowed ${card.allow_grant} in this thread` : (approvalLabel[card.status] || card.status)}</span>{/if}
             </div>
             {#if card.arguments && card.arguments !== '{}' && card.arguments !== 'null'}
               <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words px-3 py-2 text-[11px] text-dark-text-secondary">{card.arguments}</pre>
@@ -170,6 +170,9 @@
               <div class="flex flex-wrap items-center gap-2 border-t border-dark-border px-3 py-2 text-xs">
                 {#if mine}
                   <button onclick={() => decide(msg, true)} disabled={!!deciding} class="inline-flex items-center gap-1 border border-accent bg-accent px-2 py-1 text-dark-base disabled:opacity-40"><Check size={12} /> Approve</button>
+                  {#if card.allow_grant}
+                    <button onclick={() => decide(msg, true, true)} disabled={!!deciding} class="inline-flex items-center gap-1 border border-dark-border px-2 py-1 text-dark-text hover:bg-dark-elevated disabled:opacity-40" title="Approve, and run matching commands in this thread without asking">Allow <code class="text-oc-violet">{card.allow_grant}</code> in this thread</button>
+                  {/if}
                   <button onclick={() => decide(msg, false)} disabled={!!deciding} class="inline-flex items-center gap-1 border border-dark-border px-2 py-1 text-dark-text hover:bg-dark-elevated disabled:opacity-40"><X size={12} /> Decline</button>
                   <span class="text-dark-text-muted">It runs with your access.</span>
                 {:else}
