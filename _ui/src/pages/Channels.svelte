@@ -531,7 +531,7 @@
       settings = null;
     }
     try {
-      judgeOptions = ((await getInfo()).providers || []).filter(p => p.type === 'systemone').map(p => p.key);
+      judgeOptions = ((await getInfo()).providers || []).filter(p => p.type === 'systemone' || p.type === 'openai').map(p => p.key);
     } catch {
       judgeOptions = [];
     }
@@ -1048,7 +1048,7 @@
                 {#each judgeOptions as key (key)}<option value={key}>{key}</option>{/each}
                 {#if judgeDraft && !judgeOptions.includes(judgeDraft)}<option value={judgeDraft}>{judgeDraft}</option>{/if}
               </select>
-              <span class="text-[11px] text-dark-text-muted">A provider of type <code>systemone</code> (Laya or TypeSafe Jev). Each decision is one fast call billed like any other.{judgeOptions.length ? '' : ' None is configured yet; add one under Model Providers.'}</span>
+              <span class="text-[11px] text-dark-text-muted">A decision provider: type <code>systemone</code> (Laya or TypeSafe Jev), or an OpenAI provider with an API key (gpt-6-luna; ChatGPT sign-in cannot be used). Each decision is one fast call billed like any other.{judgeOptions.length ? '' : ' None is configured yet; add one under Model Providers.'}</span>
             </label>
             <label class="flex items-start gap-2 text-sm">
               <input type="checkbox" bind:checked={routerDraft} disabled={!canConfigure} class="mt-1" />

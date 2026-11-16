@@ -134,7 +134,7 @@ func (n *decisionNode) Run(ctx context.Context, reg *workflow.Registry, inputs m
 	}
 	decider, ok := provider.(service.DecisionProvider)
 	if !ok {
-		return nil, fmt.Errorf("decision: provider %q does not support decisions (use a systemone provider)", n.providerKey)
+		return nil, fmt.Errorf("decision: provider %q does not support decisions (use a systemone provider, or openai with an API key)", n.providerKey)
 	}
 	model := n.model
 	if model == "" {

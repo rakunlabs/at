@@ -64,7 +64,7 @@ func (s *Server) Decisions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		httpResponseJSON(w, map[string]any{
 			"error": map[string]any{
-				"message": fmt.Sprintf("provider %q does not support decisions; configure a provider of type systemone", providerKey),
+				"message": fmt.Sprintf("provider %q does not support decisions; configure a provider of type systemone, or openai with an API key (ChatGPT sign-in cannot call /v1/decisions)", providerKey),
 				"type":    "invalid_request_error",
 				"code":    "unsupported_operation",
 			},

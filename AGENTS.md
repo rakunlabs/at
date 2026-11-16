@@ -699,7 +699,23 @@ Three consumers:
 
 Shipped Laya checkpoints are weak zero-shot on domain decisions and
 over-confident until temperature-fitted; the UI says so, and thresholds must be
-fit on the operator's own labelled data. Regressions:
+fit on the operator's own labelled data.
+
+**OpenAI Decisions API.** An `openai` provider with an API key also
+implements `DecisionProvider` (`internal/service/llm/openai/decisions.go`):
+`POST <api root>/decisions` with `gpt-6-luna` (also used when the model is
+empty, `auto` or the provider's chat default). The keyed AT question map is
+translated to OpenAI's named array (`noul` → `predicate`, choice `criteria`
+object → `choices`, score `criteria` list → `levels`; native
+`predicate`/`choices`/`levels` pass through) and every question needs
+`instructions`. String state is `input`; object/array state becomes an
+`input_json` user part. System 1 controls (`max_len`, `lang`, …) are dropped;
+other options (`prompt_cache_key`, …) are forwarded. Answers are re-keyed by
+`name` (position as fallback); predicates gain `noul`, refusals
+`low_confidence: true`; the original array stays in `answers_list`. Usage
+splits cached and cache-write tokens out of `input_tokens`. ChatGPT/Copilot
+auth (`CodexProvider`) does not implement it. Regressions:
+`internal/service/llm/openai/decisions_test.go`. Others:
 `internal/service/llm/systemone/systemone_test.go`,
 `internal/server/gateway-decisions_test.go`,
 `internal/server/builtin-tools-decide_test.go`,

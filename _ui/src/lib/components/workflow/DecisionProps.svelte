@@ -3,12 +3,18 @@
 
   let { data, providers = [] }: { data: Record<string, any>; providers?: any[]; workflow?: any } = $props();
 
-  let decisionProviders = $derived(providers.filter(p => p.config?.type === 'systemone'));
+  // OpenAI providers answer through /v1/decisions unless they sign in with
+  // ChatGPT/Copilot, which cannot call it.
+  let decisionProviders = $derived(
+    providers.filter(p => p.config?.type === 'systemone' || (p.config?.type === 'openai' && !p.config?.auth_type))
+  );
   let selectedProvider = $derived(providers.find(p => p.key === data.provider));
   let availableModels = $derived<string[]>(
-    selectedProvider?.config?.models?.length
-      ? selectedProvider.config.models
-      : ['auto', 'english', 'multilingual', 'typed-decisions']
+    selectedProvider?.config?.type === 'openai'
+      ? ['gpt-6-luna']
+      : selectedProvider?.config?.models?.length
+        ? selectedProvider.config.models
+        : ['auto', 'english', 'multilingual', 'typed-decisions']
   );
 
   const example = {
@@ -64,7 +70,7 @@
     </select>
   </label>
   {#if decisionProviders.length === 0}
-    <p class="mt-1 text-[10px] text-amber-600">No provider of type systemone. Add one on the Providers page (preset "Laya / System 1 decisions").</p>
+    <p class="mt-1 text-[10px] text-amber-600">No decision provider. Add a systemone provider (preset "Laya / System 1 decisions") or an OpenAI provider with an API key (uses gpt-6-luna).</p>
   {/if}
 </div>
 <div>

@@ -580,7 +580,7 @@ func (s *Server) ChannelSettingsAPI(w http.ResponseWriter, r *http.Request) {
 			key = judge[:i]
 		}
 		if !s.channelJudgeCandidate(r.Context(), key) {
-			nativeError(w, http.StatusBadRequest, "the judge must be a System 1 decision provider (type systemone) available in this workspace: "+key)
+			nativeError(w, http.StatusBadRequest, "the judge must be a decision provider (type systemone, or openai with an API key) available in this workspace: "+key)
 			return
 		}
 	}
@@ -592,7 +592,14 @@ func (s *Server) ChannelSettingsAPI(w http.ResponseWriter, r *http.Request) {
 	httpResponseJSON(w, saved, http.StatusOK)
 }
 
-// channelJudgeCandidate reports whether key names a systemone provider in
+// decisionProviderType reports whether a provider type can answer decisions.
+// "openai" covers API-key providers (POST /v1/decisions); ChatGPT/Copilot auth
+// shares the type but does not implement it, which resolution reports.
+func decisionProviderType(typ string) bool {
+	return typ == "systemone" || typ == "openai"
+}
+
+// channelJudgeCandidate reports whether key names a decision provider in
 // the caller's workspace catalog.
 func (s *Server) channelJudgeCandidate(ctx context.Context, key string) bool {
 	if catalogStore, ok := s.store.(service.WorkspaceProviderCatalogStorer); ok {
@@ -601,14 +608,18 @@ func (s *Server) channelJudgeCandidate(ctx context.Context, key string) bool {
 			return false
 		}
 		for _, entry := range catalog {
-			if entry.Type == "systemone" && (entry.Key == key || entry.Reference == key) {
+			if decisionProviderType(entry.Type) && (entry.Key == key || entry.Reference == key) {
 				return true
 			}
 		}
 		return false
 	}
 	info, ok := s.getProviderInfo(key)
-	return ok && info.providerType == "systemone"
+	if !ok {
+		return false
+	}
+	_, decides := info.provider.(service.DecisionProvider)
+	return decides
 }
 
 type channelReactionRequest struct {

@@ -17,7 +17,8 @@ import (
 // upstream adds later reaches the caller without a code change here.
 
 // DecisionProvider is implemented by providers that answer typed decision
-// questions (provider type "systemone").
+// questions: provider type "systemone", and "openai" with an API key
+// (POST /v1/decisions). ChatGPT/Codex auth does not implement it.
 type DecisionProvider interface {
 	Decide(ctx context.Context, req DecisionRequest) (*DecisionResponse, error)
 }
@@ -47,9 +48,11 @@ type DecisionResponse struct {
 	Raw     map[string]any `json:"-"`
 }
 
-// DecisionQuestionTypes are the question types every System 1 upstream
-// implements today.
-var DecisionQuestionTypes = []string{"choice", "score", "noul"}
+// DecisionQuestionTypes are the accepted question types: the System 1
+// vocabulary plus OpenAI's `predicate` (its name for `noul`). The OpenAI
+// adapter translates between them; System 1 upstreams reject `predicate`
+// with their own 422.
+var DecisionQuestionTypes = []string{"choice", "score", "noul", "predicate"}
 
 // MaxDecisionQuestions bounds one call; laya-serve refuses more than 64.
 const MaxDecisionQuestions = 64
@@ -81,9 +84,9 @@ func ValidateDecisionQuestions(questions map[string]any) error {
 			}
 		}
 		if !known {
-			return fmt.Errorf("question %q: type must be one of choice, score, noul", id)
+			return fmt.Errorf("question %q: type must be one of choice, score, noul, predicate", id)
 		}
-		if typ == "choice" && q["criteria"] == nil {
+		if typ == "choice" && q["criteria"] == nil && q["choices"] == nil {
 			return fmt.Errorf("question %q: choice questions need criteria", id)
 		}
 	}

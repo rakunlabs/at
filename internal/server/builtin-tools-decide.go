@@ -41,7 +41,7 @@ func (s *Server) execDecide(ctx context.Context, args map[string]any) (string, e
 	}
 	decider, ok := info.provider.(service.DecisionProvider)
 	if !ok {
-		return "", fmt.Errorf("provider %q does not support decisions; use a provider of type systemone", providerKey)
+		return "", fmt.Errorf("provider %q does not support decisions; use a provider of type systemone, or openai with an API key", providerKey)
 	}
 	if model == "" {
 		model = info.defaultModel

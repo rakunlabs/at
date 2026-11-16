@@ -26,7 +26,12 @@
     A <strong>decision model</strong> (Laya, TypeSafe Jev) answers typed questions about a piece of
     text in a single forward pass, with calibrated probabilities, and never generates text. It is
     much cheaper than asking a chat model to classify. AT attaches an external service speaking
-    <code>POST /v1/systemone</code> as a provider of type <code>systemone</code>.
+    <code>POST /v1/systemone</code> as a provider of type <code>systemone</code>, and an
+    <code>openai</code> provider with an API key answers through OpenAI's
+    <code>POST /v1/decisions</code> (<code>&lt;provider&gt;/gpt-6-luna</code>). For OpenAI the
+    question map is translated (<code>noul</code> → <code>predicate</code>, <code>criteria</code>
+    → <code>choices</code>/<code>levels</code>), every question needs <code>instructions</code>,
+    and answers come back keyed by question ID. ChatGPT sign-in cannot call it.
   </p>
   <p>
     The body is <code>{'{model, state, questions}'}</code> plus any control the upstream understands
