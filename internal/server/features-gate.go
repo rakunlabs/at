@@ -298,6 +298,8 @@ func featureKeyForRoute(path, method, basePath string) string {
 		}
 
 		return service.FeaturePlayground
+	case "channels":
+		return service.FeatureChannels
 	case "bots":
 		return service.FeatureBots
 	case "audio":

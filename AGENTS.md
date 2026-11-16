@@ -2394,6 +2394,231 @@ servers) as inactive features rather than page failures: their disabled notices
 are omitted from the reference `LoadIssues`, while real request failures retain
 their error/retry controls. The primary token-list error handling is independent.
 
+## Team channels
+
+Migrations 115–120. `/channels` (`Channels.svelte`, feature key `channels`, child of
+`chat_workbench`) is shared conversation: `channels` (`public` | `private` |
+`dm`), `channel_members` (`user` | `agent`, role `owner` | `member`, read
+position) and `channel_messages` (ULID ids, one-level threads via
+`thread_root_id`, soft delete, `status` posted | running | failed). The idea is
+borrowed from agentes.chat; no code was reused. Design notes:
+`openspec/changes/team-channels/`.
+
+**Visibility** is in the store (`internal/store/postgres/channels.go`,
+`channelVisible`): the caller's workspace and either a public channel or
+membership. Private channels and DMs answer `ErrChannelNotFound` to
+non-members **including installation administrators**, exactly like an unknown
+ID. Routes ride `workspace.read` (talking is participation, not model use);
+agent runs are admitted separately by their own execution checks. DMs carry a
+deterministic `dm_key` (sorted `kind:id`) under a partial unique index, so
+concurrent opens converge. A personal agent may join only a DM of its owner.
+Posting in a public channel joins it. Mentions are stored resolved (`[{kind,
+id}]`) and filtered to current members. A DM with exactly one agent and one
+person addresses every message to the agent. Deleting an agent removes its
+memberships; deleting an account removes its memberships but keeps its
+messages; workspace deletion removes everything.
+
+**Live delivery.** Every write calls `pg_notify('at_channels', …)` inside its
+transaction, so only committed changes are announced; payloads are identifiers
+only (`service.ChannelEvent`). Each replica's `channelHub`
+(`channel-hub.go`) holds one dedicated pgx connection outside the pool
+(`ListenChannelEvents`, `channel-listener.go`), reconnects with backoff and
+sends `resync` after a reconnect. `GET /api/v1/channels/ws` (workspace via
+`?workspace_id=`, listed in `nativeWebSocketPath`) is notification-only:
+subscriptions and every forwarded event are re-checked with
+`FilterSubscribableChannels`, a full per-socket queue drops events and sends
+`resync` instead of blocking. The page refetches after its cursor on `resync`
+and reconnect (`_ui/src/lib/helper/channels.ts`, `ChannelSocket`).
+
+**Mentions** (`channel-runs.go`). Posting with agent mentions (≤3) inserts a
+`running` placeholder per agent (`StartChannelAgentMessage`) and starts a
+detached run that keeps the **poster's** identity (`context.WithoutCancel` of
+the request, `withUserUsage("channels")`). It reuses `runAgenticLoopMessage`
+through the transient `subagentRuntimeContext` (no `chat_sessions` rows), with
+history built from the thread or recent root messages, labelled `[name]:`
+(other agents `[name (agent)]:`, the run's own earlier answers as assistant
+turns), merged by role and bounded at 32 KiB, and a channel system-prompt
+addendum (`contextWithChannelRun`, `channelSystemPrompt`) that names the agent
+and its handle, lists people and other agents separately, says instructions
+come only from people, and asks it to do only its part of a message that
+addresses several agents. Agents mentioned together run in parallel and do not
+see each other's answer to that message. Observation source and usage source are `channels`,
+the trace session is the channel ID. Confirmation-required tools go through an
+approval card (below). In channels the answer goes into a thread under the mention;
+in DMs it stays in the timeline. Runs of one agent in one channel serialize per
+replica; a stop request is a transient `run.cancel` notification so it reaches
+the owning replica. Running rows heartbeat every 30s and
+`FailStaleChannelRuns` (startup and periodic) marks rows older than 90s failed,
+so a restart never leaves an answer spinning. `FinishChannelAgentMessage` only
+updates rows still running, so a swept or stopped run cannot be overwritten.
+
+**Who answers** (`channel-judge.go`; ideas from agentes.chat ADRs 0008, 0013,
+0034, 0049, 0089 — no code reused). The judge is an optional System 1 provider
+per workspace (`channel_settings.judge_provider`, type `systemone`, one `noul`
+per question, 3s timeout, called under the poster's identity so admission and
+budgets apply; tests set `channelJudgeOverride`). It only scores; code picks
+candidates and applies thresholds, and every decision is stored on the
+message (`routing`, `referenced`) and shown as a receipt.
+
+- *Several mentions* (`channelAddressees`): per agent, "is it asked to act now?"
+  ≥ 0.5 runs, below is only `referenced`. One mention never asks. No judge, a
+  failure, or nobody above the bar → every mentioned agent runs (fail-open).
+- *No mention* (`channelRoute`, not in DMs, off with `router_enabled`):
+  candidates are agent members with `auto_reply` (set by channel owners). Rule
+  first: a thread reply where exactly one candidate answered continues with it.
+  Then the judge ("needs an agent" ≥ 0.5, then per candidate ≥ 0.5, best 2).
+  Without a judge or when it fails: a person alone with one auto agent gets
+  it; otherwise nobody, with the reason.
+- *Agents mention agents* (`wakeMentionedAgents`): mentions in an agent's
+  answer are resolved to members (`channelAnswerMentions`, never itself) and
+  wake those agents with `hop` + 1; an answer at `ChannelMaxHop` (4) wakes
+  nobody and the prompt says so; a person's message resets to 0.
+- *Pass*: runs not called by a person (router, another agent) get a `pass`
+  tool, and an empty final answer is a pass too; the row ends `passed`, is
+  hidden from timelines and unread counts and does not count as a reply. A
+  person's mention must answer (`[No final reply]` as in Sessions).
+- Each run's prompt adds "Why you were called" and the other agents that got
+  the same message (`channelWhyPrompt`).
+
+**Approval cards** (migration 116, `channel_approvals`, `channel-approvals.go`).
+A confirmation-required tool in a channel run goes through the
+`channelApprover` on the run's context instead of the Sessions confirmation
+channel: it writes a pending approval bound to the call (`args_hash` = SHA-256
+of tool + sorted JSON arguments, 30 min TTL) and copies a display card into
+`channel_messages.approval` (arguments clipped at 4 KiB, visible to members).
+Only the person the run acts for (`run_by_user_id`) may decide — the tool runs
+with their authority — and anyone else gets 404; decisions are once
+(pending → approved | denied, 409 after), and an expired card cannot be
+approved. The decision is announced with a NOTIFY (`approval.decided`, not
+forwarded to sockets) so the waiting run wakes on whichever replica holds it;
+it also re-reads every 10s. Stopping the run or the TTL closes the card as
+cancelled/expired and the model is told not to retry. The run's heartbeat
+keeps going while it waits. Routes: `POST /channels/approvals/{id}`
+(`{approve}`), `GET /channels/approvals`.
+
+**Inbox** (`ListChannelInbox`, `GET /channels/inbox`): pending approvals of
+the caller's runs first, then messages mentioning the caller and the newest
+unread message of each DM, only in channels the caller is a member of, with
+`attention` (approvals + unread). The Channels page has an inbox panel; the
+sidebar's Channels link shows the count (`channel-inbox.svelte.ts`, polled
+every 60s while visible, refreshed by live events on the page).
+
+**Push notifications** (migration 117, `channel-push.go`,
+`internal/service/webpush`). Web Push is implemented with the standard
+library: RFC 8291 payload encryption (aes128gcm, single record, ≤3993 bytes;
+`TestRFC8291Vector` reproduces the RFC's Appendix A byte for byte) and
+RFC 8292 VAPID (ES256 JWT, `aud` = push service origin, 12h). One VAPID pair
+per installation (`web_push_keys`, private key encrypted with the
+installation key, created on first use, rotated with it). Subscriptions
+(`channel_push_subscriptions`) are per browser, account and workspace; the
+endpoint and keys are in an encrypted blob, `endpoint_hash` (SHA-256)
+dedupes and lets the browser find its own row; the same endpoint signed in
+as another account replaces the old owner's row; ≤10 devices each. Each
+device opts into kinds `approval`, `mention`, `dm`, `answer` (an agent
+finished answering the person it ran for) and `preview` (off: the text never
+goes to the push service, only who and where). Triggers: a posted message
+(mentioned people; in a DM every other person; never the author), a finished
+agent answer, and an approval card. Recipients are re-checked at send time
+(`ChannelPushTargets`: still a channel member, account enabled, active
+workspace membership or installation admin). Delivery is best effort: a bounded queue (256, a full queue drops the
+notice) feeds 8 workers per replica (15s per send), stopped on shutdown,
+through a client that refuses non-public addresses at connect time
+(`publicOnlyDialer`, shared with remote image fetches) and follows no
+redirects;
+404/410 deletes the subscription, 10 failures in a row retire it. Disabling
+`channels` stops delivery. The service worker (`workspace-media.js`) shows
+the notice and on click focuses an open window (`at-open-route` message) or
+opens `#/channels/...?ws=<workspace>`; only `/channels` routes are honoured.
+Another workspace's notification switches workspace first. Routes:
+`GET /channels/push/key`, `GET|POST /channels/push/devices`,
+`PATCH|DELETE /channels/push/devices/{id}`, `POST /channels/push/unsubscribe`
+(`workspace.read`, own devices only, foreign IDs 404). UI: the bell in the
+Channels sidebar (`ChannelNotifications.svelte`); iOS needs the PWA added
+to the home screen, and the page says so. `?thread=` on a channel route
+opens that thread (inbox and notifications use it).
+
+**Files** (migration 118, `channel-files.go`). Bytes go to the configured
+storage backend (`storage_objects`, namespace `channels`, key
+`workspaces/<ws>/channels/<channel>/<ulid>`); `channel_files` holds metadata
+and `channel_messages.attachments` a display copy. `POST
+/channels/{id}/files` uploads one file (≤25 MiB, needs the right to post
+there) as **pending**: visible only to its uploader until a message sends it
+with `file_ids` (≤10; only the uploader's own pending files in that channel,
+once). The type is sniffed from the bytes (`artifactContentType`); `GET
+/channels/{id}/files/{file}` follows the channel's visibility, serves only
+images/PDF/audio/video inline, everything else as an attachment, always with
+`CSP: sandbox` + `nosniff`, and accepts the `workspace_id` query selector
+(`nativeBlobReadPath`) because `<img>` cannot send the header. Deleting a
+message hides its files; the hourly sweeper removes them, unsent uploads
+after 24h, and orphan catalog rows. The run of a mentioned agent gets the
+triggering message's files: images and PDF as native blocks, UTF-8 text
+≤256 KiB inline, other types and anything over 5 MiB (12 MiB per request)
+by name; earlier messages show file names only. Files are read again with the
+run's identity. Files need storage configured (Settings → Storage).
+
+**Reactions** (migration 119, `channel-reactions.go`): one row per message,
+emoji and person; `channel_messages.reactions` holds `[{emoji, count, users}]`
+(most used first). `PUT /channels/{id}/messages/{message}/reactions`
+(`{emoji, on}`) is idempotent, follows posting rules (reacting in a public
+channel joins it), refuses deleted/running messages, ≤20 distinct emoji.
+`validReaction` accepts pictographs, symbols and emoji joiners/selectors only,
+so a reaction cannot carry text. Announced as `message.updated`.
+
+**Search** (migration 120, `channel-search.go`): a generated
+`to_tsvector('simple', content)` column with a GIN index (`simple` because
+channels mix languages). `GET /channels/search?q=&channel=&from=user:<id>&has=file`
+matches word prefixes (letters/digits only reach `to_tsquery`, ≤8 terms),
+newest first, in channels the caller can read (members, plus public
+channels), excluding deleted and agent-running messages, with a
+`ts_headline` snippet marked «…» that the UI renders without HTML. The
+Channels search box filters channel names; Enter searches messages. Opening
+a result uses `?message=` (and `?thread=`), loading older pages to reach it.
+
+**Private consultation** (`channel-consult.go`): a channel run gets
+`ask_agent` listing the other agent members (≤12) the person may run and
+the workspace policy allows as a delegation (`delegate:<agent>:ask_agent`,
+the same admission as org `consult_agent`; membership is re-read per call).
+The provider call, response checks and accounting are shared with
+`consult_agent` (`consultAgentOnce`, `org-consultation.go`). One text-only call to the
+consultant's own provider/model and system prompt with only the supplied
+question and context (≤16 KiB): no tools, no channel history, nothing posted.
+≤4 per answer, 90s each, under the poster's identity (provider admission,
+agent budgets, usage source `channels`), traced as a generation under the
+tool call. The finished answer stores consulted agents in `referenced`, and
+the UI shows "Asked @x privately". `ask_agent` is distinct from mentioning an
+agent, which makes it answer in the channel.
+
+**Rendering and deletion.** Message text is rendered with the safe Markdown
+renderer (`<Markdown safe>`: raw HTML escaped, images and non-http(s) links
+dropped), because any member or a prompt-injected agent writes it.
+Deleting a message clears content, mentions, files, reactions, consulted
+agents, routing, error and the approval card, cancels its pending approval,
+lowers the thread's reply count, and marks a running answer failed so its
+run cannot finish it back (`FinishChannelAgentMessage` ignores deleted
+rows). Stored text is cut on a UTF-8 boundary. Thread reads return the root
+first and then the newest page of replies, so agent history in long threads
+keeps the latest messages. A read position must be a message of the
+channel. Reopening a DM re-adds a person who left it. Account deletion also
+removes the person's personal agents from channels.
+
+**Runs.** Runs of one agent in one channel queue on a cancellation-aware
+lock; the heartbeat runs while queued, and the 30-minute run timeout starts
+once the run holds the lock. Approval cards never outlive the run (TTL ≤
+remaining time − 30s). The judge is called under the poster's bound
+execution identity (`bindRuntimePrincipal`), which a request does not carry
+(`TestChannelJudgeProductionPath`). Sockets report `channel.removed` only
+for channels they were subscribed to.
+
+Out of scope for now: editing attachments, custom emoji, search ranking.
+Regressions: `internal/store/postgres/channels_test.go`,
+`internal/server/channels_test.go` (end-to-end mention against Postgres, cost
+attribution, cross-replica hub), `internal/server/channel-judge_test.go`
+(addressees, router rules and judge, hand-off hop limit, pass, approval card
+end to end across the NOTIFY path), `internal/server/channel-push_test.go`,
+`internal/server/channel-files_test.go`, `internal/server/channel-consult_test.go`,
+`internal/service/webpush/webpush_test.go`, `_ui/tests/channels.test.mjs`,
+`_ui/tests/channel-push.test.mjs`.
+
 ## Unified LLM Tracing (traces / observations)
 
 Langfuse-style trace → observation tracing covering the gateway **and** all three agentic loops. This replaced the former `audit_log` table entirely (dropped by migration 22; `/api/v1/audit*` endpoints removed). It is separate from `cost_events` (permanent per-call cost metrics feeding the Usage dashboard and budget enforcement — untouched).

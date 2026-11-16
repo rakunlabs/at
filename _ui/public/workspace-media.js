@@ -93,3 +93,40 @@ self.addEventListener('fetch', event => {
   if (url.origin !== target.origin || url.pathname !== target.pathname || !['GET', 'HEAD'].includes(event.request.method) || event.request.headers.has('X-AT-Workspace-ID') || url.searchParams.has('workspace_id')) return;
   event.respondWith(serve(event));
 });
+
+/* Channel notifications (Web Push). The payload is shown as sent; opening it
+ * focuses an open AT window or opens one on the conversation. */
+self.addEventListener('push', event => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch { data = {}; }
+  const title = typeof data.title === 'string' && data.title ? data.title : 'AT';
+  event.waitUntil(self.registration.showNotification(title, {
+    body: typeof data.body === 'string' ? data.body : '',
+    tag: typeof data.tag === 'string' ? data.tag : undefined,
+    icon: new URL('brand/favicon-192x192.png', self.registration.scope).href,
+    badge: new URL('brand/favicon-192x192.png', self.registration.scope).href,
+    renotify: data.kind === 'approval' || data.kind === 'mention',
+    requireInteraction: data.kind === 'approval',
+    data: { url: typeof data.url === 'string' ? data.url : '/channels', workspace_id: typeof data.workspace_id === 'string' ? data.workspace_id : '' },
+  }));
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const { url = '/channels', workspace_id = '' } = event.notification.data || {};
+  // Only in-app hash routes; never an arbitrary destination.
+  const route = typeof url === 'string' && url.startsWith('/channels') ? url : '/channels';
+  const target = new URL(self.registration.scope);
+  target.hash = route + (workspace_id ? (route.includes('?') ? '&' : '?') + 'ws=' + encodeURIComponent(workspace_id) : '');
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+      // Same origin is not enough under a base path: another app may share it.
+      if (!client.url.startsWith(self.registration.scope)) continue;
+      client.postMessage({ type: 'at-open-route', route, workspace_id });
+      await client.focus();
+      return;
+    }
+    await self.clients.openWindow(target.href);
+  })());
+});

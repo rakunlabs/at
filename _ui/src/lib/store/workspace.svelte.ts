@@ -2,6 +2,10 @@ import { getCapabilities, listWorkspaces, getWorkspacePreferences, rememberWorks
 import { workspaceTransport, switchWorkspace, bindWorkspaceIdentity, adoptWorkspaceSelection } from '../api/transport';
 import { storeAuth } from './auth.svelte';
 import { chooseWorkspace } from '../helper/workspace-selection';
+import { takeNotificationWorkspace } from '../helper/channel-push-listener';
+// A notification opened in a new window names its workspace once.
+const notificationWorkspace = takeNotificationWorkspace();
+let notificationWorkspaceUsed = false;
 export const workspaceState = $state<{ items: Workspace[]; access: EffectiveAccess | null; loading: boolean; preferences: WorkspacePreferences }>({ items: [], access: null, loading: true, preferences: { mode: 'default', workspace_id: '', last_workspace_id: '' } });
 export async function loadWorkspaceAccess() {
   workspaceState.loading = true;
@@ -12,7 +16,9 @@ export async function loadWorkspaceAccess() {
     const [items, preferences] = await Promise.all([listWorkspaces(), getWorkspacePreferences()]);
     workspaceState.items = items;
     workspaceState.preferences = preferences;
-    const selected = chooseWorkspace(items, workspaceTransport.selected, preferences);
+    const wanted = !notificationWorkspaceUsed && notificationWorkspace && items.some(w => w.id === notificationWorkspace && !w.archived) ? notificationWorkspace : workspaceTransport.selected;
+    notificationWorkspaceUsed = true;
+    const selected = chooseWorkspace(items, wanted, preferences);
     if (workspaceState.access && workspaceState.access.workspace_id !== (selected?.id || '')) {
       await switchWorkspace(selected?.id || '');
       return;

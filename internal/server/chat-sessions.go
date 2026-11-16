@@ -734,6 +734,9 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 	if session.Config.Platform != "" {
 		systemPrompt += fmt.Sprintf("\n\n## Channel\nPlatform: %s\nUser ID: %s\nChannel ID: %s", session.Config.Platform, session.Config.PlatformUserID, session.Config.PlatformChannelID)
 	}
+	if prompt := channelRunPromptFromContext(ctx); prompt != "" {
+		systemPrompt += "\n\n" + prompt
+	}
 
 	// NOTE: User preferences are injected into the system prompt after
 	// sessionUserID is derived (below, before the agentic loop starts).
@@ -850,6 +853,16 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 		}
 		clientTools = kept
 	}
+	// A channel run nobody called by name may stay silent: it is offered a
+	// pass tool, and calling it ends the turn without an answer.
+	channelMayPass := channelRunMayPass(ctx)
+	if channelMayPass {
+		baseLLMTools = append(baseLLMTools, channelPassTool)
+	}
+	channelConsult := channelConsultFromContext(ctx)
+	if tool := channelConsultTool(ctx, channelConsult); tool != nil {
+		baseLLMTools = append(baseLLMTools, *tool)
+	}
 	isClientTool := func(name string) bool {
 		for _, t := range clientTools {
 			if t.Name == name {
@@ -945,10 +958,14 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 	if traceTaskID != "" {
 		loopRunID = traceTaskID
 	}
+	observationSource, usageSource, traceSessionID := "chat", "sessions", sessionID
+	if run, ok := channelRunFromContext(ctx); ok {
+		observationSource, usageSource, traceSessionID = "channels", "channels", run.channelID
+	}
 	observationContext := agentloop.ObservationContext{
-		Source:          "chat",
+		Source:          observationSource,
 		TraceID:         turnTraceID,
-		SessionID:       sessionID,
+		SessionID:       traceSessionID,
 		AgentID:         session.AgentID,
 		TaskID:          traceTaskID,
 		RunID:           turnTraceID,
@@ -1107,7 +1124,7 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 				if recordUsage := s.recordUsageFunc(); recordUsage != nil {
 					_ = recordUsage(ctx, workflow.UsageEvent{
 						UserID:         session.OwnerUserID,
-						Source:         "sessions",
+						Source:         usageSource,
 						OrganizationID: session.OrganizationID,
 						AgentID:        session.AgentID,
 						TaskID:         traceTaskID,
@@ -1139,7 +1156,7 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 		if recordUsage := s.recordUsageFunc(); recordUsage != nil {
 			if usageErr := recordUsage(ctx, workflow.UsageEvent{
 				UserID:         session.OwnerUserID,
-				Source:         "sessions",
+				Source:         usageSource,
 				OrganizationID: session.OrganizationID,
 				AgentID:        session.AgentID,
 				TaskID:         traceTaskID,
@@ -1212,6 +1229,12 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 			continue
 		}
 		usableFinalReply := finalResponse && strings.TrimSpace(resp.Content) != ""
+		if finalResponse && strings.TrimSpace(resp.Content) == "" && channelMayPass {
+			// Nobody called it by name: saying nothing is a pass.
+			onEvent(AgenticEvent{Type: "pass", Content: "no answer"})
+			onEvent(AgenticEvent{Type: "done"})
+			return nil
+		}
 		if finalResponse && strings.TrimSpace(resp.Content) == "" {
 			if !emptyReplyRetried && iteration+1 < maxIterations {
 				emptyReplyRetried, answerOnly = true, true
@@ -1270,6 +1293,16 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 		var toolResults []service.ContentBlock
 		var waitingClient []service.ToolCall
 		turnCtx := ctx
+		if channelMayPass {
+			for _, tc := range resp.ToolCalls {
+				if tc.Name == channelPassToolName {
+					reason, _ := tc.Arguments["reason"].(string)
+					onEvent(AgenticEvent{Type: "pass", Content: clipChannelText(reason, 200)})
+					onEvent(AgenticEvent{Type: "done"})
+					return nil
+				}
+			}
+		}
 		for _, tc := range resp.ToolCalls {
 			ctx = turnCtx
 			if isClientTool(tc.Name) {
@@ -1280,8 +1313,23 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 				onEvent(AgenticEvent{Type: "client_tool_call", ToolName: tc.Name, ToolID: tc.ID, Arguments: string(argsJSON)})
 				continue
 			}
-			// Check if this tool requires human confirmation.
-			if slices.Contains(agent.Config.ConfirmationRequiredTools, tc.Name) {
+			// Check if this tool requires human confirmation. A channel run
+			// asks the person it acts for with a card in the channel.
+			approve := channelApproverFromContext(ctx)
+			if approve != nil && slices.Contains(agent.Config.ConfirmationRequiredTools, tc.Name) {
+				ok, refusal := approve(ctx, tc.Name, tc.Arguments)
+				if ctx.Err() != nil {
+					onEvent(AgenticEvent{Type: "error", Error: "request cancelled"})
+					return nil
+				}
+				if !ok {
+					onEvent(AgenticEvent{Type: "tool_call", ToolName: tc.Name, ToolID: tc.ID})
+					onEvent(AgenticEvent{Type: "tool_result", ToolName: tc.Name, ToolID: tc.ID, Result: refusal})
+					_, block := agentloop.ToolResult(nil, "", tc, refusal)
+					toolResults = append(toolResults, block)
+					continue
+				}
+			} else if slices.Contains(agent.Config.ConfirmationRequiredTools, tc.Name) {
 				// Serialize arguments for the UI.
 				argsJSON, _ := json.Marshal(tc.Arguments)
 
@@ -1295,7 +1343,7 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 
 				// Wait for human approval. An agent-gateway run has nobody
 				// watching AT who could approve, so it is refused at once.
-				if isAgentGatewayRun(ctx) {
+				if isAgentGatewayRun(ctx) || isChannelRun(ctx) {
 					result := "Error: This tool needs confirmation, which is not available in this channel. Do not retry it; tell the user it requires approval in AT."
 					onEvent(AgenticEvent{Type: "tool_result", ToolName: tc.Name, ToolID: tc.ID, Result: result})
 					_, block := agentloop.ToolResult(nil, "", tc, result)
@@ -1342,7 +1390,9 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 			toolObsID := ulid.Make().String()
 			ctx, _ = service.WithTraceParent(turnCtx, observationContext.TraceID, toolObsID, observationContext.SessionID)
 
-			if session.Config.OrganizationChat && isOrganizationChatTool(tc.Name) {
+			if channelConsult != nil && tc.Name == channelConsultToolName {
+				result, callErr = s.consultChannelAgent(ctx, channelConsult, agent.ID, tc.Arguments, observationContext, toolObsID)
+			} else if session.Config.OrganizationChat && isOrganizationChatTool(tc.Name) {
 				toolCtx, cancel := context.WithTimeout(ctx, toolTimeout)
 				result, callErr = s.executeOrganizationChatTool(toolCtx, session, tc.Name, tc.Arguments)
 				cancel()

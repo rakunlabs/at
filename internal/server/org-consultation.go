@@ -141,31 +141,60 @@ func (s *Server) consultOrgAgent(ctx context.Context, org *service.Organization,
 	if !ok || budget.Add(1) > maxOrgConsultations {
 		return "", fmt.Errorf("consultation budget exhausted; decide from the available advice or delegate a concrete deliverable")
 	}
+	return s.consultAgentOnce(ctx, agentConsultation{
+		agent: agent, info: &info, taskID: task.ID, organizationID: org.ID, name: consultAgentTool,
+		system:      agent.Config.SystemPrompt + "\n\nYou are advising a teammate on an existing task, not executing it. Give one concise answer based only on the supplied material. No tools are available. Do not claim to have read files, run tools, created tasks or completed work. State missing information and uncertainty. The requesting agent owns the decision and final delivery.",
+		user:        question + "\n\nContext supplied by teammate:\n" + background,
+		interaction: "consultation", callerID: callerID,
+		observation: observation, parentObservationID: parentObservationID,
+	})
+}
+
+// agentConsultation is one text-only question to an agent, as used by
+// organization consult_agent and channel ask_agent. Callers decide who may
+// be asked and how often; this owns the call, its checks and accounting.
+type agentConsultation struct {
+	agent          *service.Agent
+	info           *ProviderInfo
+	taskID         string
+	organizationID string
+	usageSource    string
+	system, user   string
+	interaction    string
+	// name labels the generation observation (the tool that asked).
+	name                string
+	callerID            string
+	observation         agentloop.ObservationContext
+	parentObservationID string
+}
+
+func (s *Server) consultAgentOnce(ctx context.Context, c agentConsultation) (string, error) {
+	agent := c.agent
 	model := agent.Config.Model
 	if model == "" {
-		model = info.defaultModel
+		model = c.info.defaultModel
 	}
-	messages := []service.Message{
-		{Role: "system", Content: agent.Config.SystemPrompt + "\n\nYou are advising a teammate on an existing task, not executing it. Give one concise answer based only on the supplied material. No tools are available. Do not claim to have read files, run tools, created tasks or completed work. State missing information and uncertainty. The requesting agent owns the decision and final delivery."},
-		{Role: "user", Content: question + "\n\nContext supplied by teammate:\n" + background},
-	}
-	resp, windowed, latency, callErr := agentloop.CallProvider(ctx, s.loopGov, service.ScopedExecutionProvider(info.provider, agent.Config.Provider), model, target, task.ID, messages, nil, agent.Config.ReasoningEffort)
+	messages := []service.Message{{Role: "system", Content: c.system}, {Role: "user", Content: c.user}}
+	resp, windowed, latency, callErr := agentloop.CallProvider(ctx, s.loopGov, service.ScopedExecutionProvider(c.info.provider, agent.Config.Provider), model, agent.ID, c.taskID, messages, nil, agent.Config.ReasoningEffort)
 	if callErr == nil {
 		switch {
 		case resp == nil:
-			callErr = fmt.Errorf("consultant returned no response")
+			callErr = fmt.Errorf("%s returned no response", agent.Name)
 		case resp.Refusal != "":
-			callErr = fmt.Errorf("consultant refused: %s", resp.Refusal)
+			callErr = fmt.Errorf("%s refused: %s", agent.Name, resp.Refusal)
 		case isOutputLimitFinishReason(resp.FinishReason) || resp.FinishReason == "content_filter" || len(resp.ToolCalls) > 0:
-			callErr = fmt.Errorf("consultant did not return a complete text answer (finish_reason=%s)", resp.FinishReason)
+			callErr = fmt.Errorf("%s did not return a complete text answer (finish_reason=%s)", agent.Name, resp.FinishReason)
 		case strings.TrimSpace(resp.Content) == "":
-			callErr = fmt.Errorf("consultant returned an empty answer")
+			callErr = fmt.Errorf("%s returned an empty answer", agent.Name)
 		}
 	}
 	// Record even on cancellation, without giving cleanup an unlimited lifetime.
 	recordCtx, recordCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer recordCancel()
-	usage := workflow.UsageEvent{AgentID: target, TaskID: task.ID, OrganizationID: org.ID, Provider: agent.Config.Provider, Model: model, LatencyMs: latency, Status: "ok"}
+	usage := workflow.UsageEvent{AgentID: agent.ID, TaskID: c.taskID, OrganizationID: c.organizationID, Provider: agent.Config.Provider, Model: model, LatencyMs: latency, Status: "ok", Source: c.usageSource}
+	if actor, ok := ctx.Value(userUsageKey{}).(userUsageAttribution); ok && c.usageSource != "" {
+		usage.UserID = actor.userID
+	}
 	if resp != nil {
 		usage.Usage = resp.Usage
 	}
@@ -174,14 +203,15 @@ func (s *Server) consultOrgAgent(ctx context.Context, org *service.Organization,
 	}
 	if record := s.recordUsageFunc(); record != nil {
 		if err := record(recordCtx, usage); err != nil {
-			slog.Warn("record consultation usage failed", "task_id", task.ID, "error", err)
+			slog.Warn("record consultation usage failed", "agent_id", agent.ID, "error", err)
 		}
 	}
-	observation.AgentID, observation.Provider, observation.Model, observation.ReasoningEffort = target, agent.Config.Provider, model, agent.Config.ReasoningEffort
+	observation := c.observation
+	observation.AgentID, observation.Provider, observation.Model, observation.ReasoningEffort = agent.ID, agent.Config.Provider, model, agent.Config.ReasoningEffort
 	if record := s.recordObservationFunc(); record != nil {
-		obs := agentloop.NewGenerationObservation(agentloop.GenerationObservationParams{Context: observation, Messages: windowed, Response: resp, LatencyMs: latency, Err: callErr, ErrorCode: usage.ErrorCode, Metadata: map[string]any{"interaction": "consultation", "requesting_agent_id": callerID}})
-		obs.ParentObservationID = parentObservationID
-		obs.Name = consultAgentTool
+		obs := agentloop.NewGenerationObservation(agentloop.GenerationObservationParams{Context: observation, Messages: windowed, Response: resp, LatencyMs: latency, Err: callErr, ErrorCode: usage.ErrorCode, Metadata: map[string]any{"interaction": c.interaction, "requesting_agent_id": c.callerID}})
+		obs.ParentObservationID = c.parentObservationID
+		obs.Name = c.name
 		record(recordCtx, obs)
 	}
 	if callErr != nil {

@@ -5,8 +5,10 @@ import { mount } from "svelte";
 import { initializeWorkspaceMedia } from '@/lib/api/workspace-media';
 import { takeRecoveryTicket } from '@/lib/helper/recovery';
 import { initializePWA } from '@/lib/store/pwa.svelte';
+import { listenForNotificationClicks } from '@/lib/helper/channel-push-listener';
 
 initializePWA();
+listenForNotificationClicks();
 const initialRecoveryTicket = takeRecoveryTicket(window.location, window.history);
 if (initialRecoveryTicket) window.dispatchEvent(new HashChangeEvent('hashchange'));
 const app = Promise.race([

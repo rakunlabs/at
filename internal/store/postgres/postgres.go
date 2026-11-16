@@ -36,6 +36,11 @@ type Postgres struct {
 	db   *sql.DB
 	goqu *goqu.Database
 
+	// datasource and schema open dedicated connections that must not hold a
+	// pool slot for their lifetime (the channel notification listener).
+	datasource string
+	schema     string
+
 	tableProviders                  exp.IdentifierExpression
 	tableAPITokens                  exp.IdentifierExpression
 	tableWorkflows                  exp.IdentifierExpression
@@ -204,6 +209,8 @@ func New(ctx context.Context, cfg *config.StorePostgres, encKey []byte) (*Postgr
 	return &Postgres{
 		db:                              db,
 		goqu:                            dbGoqu,
+		datasource:                      cfg.Datasource,
+		schema:                          cfg.Schema,
 		tableAuthUsers:                  goqu.T(tablePrefix + "auth_users"),
 		tableAuthSessions:               goqu.T(tablePrefix + "auth_sessions"),
 		tableAuthCredentials:            goqu.T(tablePrefix + "auth_credentials"),
@@ -693,6 +700,9 @@ func (p *Postgres) RotateEncryptionKey(ctx context.Context, newKey []byte) error
 	}
 	if err := p.rotateWebhookKeys(ctx, tx, p.encKey, newKey); err != nil {
 		return fmt.Errorf("rotate webhook secrets: %w", err)
+	}
+	if err := p.rotateChannelPushKeys(ctx, tx, p.encKey, newKey); err != nil {
+		return fmt.Errorf("rotate push subscriptions: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {

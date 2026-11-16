@@ -54,6 +54,7 @@ var uiRouteProbes = map[string]uiRouteProbe{
 	"/virtual-providers":      {"GET", "/virtual-providers"},
 	"/agents":                 {"GET", "/agents"},
 	"/sessions":               {"GET", "/chat/sessions"},
+	"/channels":               {"GET", "/channels"},
 	"/developer-spaces":       {"GET", "/developer-space"},
 	"/workflows":              {"GET", "/workflows"},
 	"/runs":                   {"GET", "/runs"},

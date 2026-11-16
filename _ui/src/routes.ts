@@ -18,6 +18,7 @@ const Secrets = () => import('@/pages/Secrets.svelte');
 const Chat = () => import('@/pages/Chat.svelte');
 const SharedChat = () => import('@/pages/SharedChat.svelte');
 const ChatSessions = () => import('@/pages/ChatSessions.svelte');
+const Channels = () => import('@/pages/Channels.svelte');
 const Tokens = () => import('@/pages/Tokens.svelte');
 const NodeConfigs = () => import('@/pages/NodeConfigs.svelte');
 const Workflows = () => import('@/pages/WorkflowIndex.svelte');
@@ -117,6 +118,7 @@ export default {
   '/chats/shared/:id': guarded(SharedChat, '/chats'),
   '/chats/:id?': guarded(Chat, '/chats'),
   '/sessions': guarded(ChatSessions, '/sessions'),
+  '/channels/:id?': guarded(Channels, '/channels'),
   '/tokens': redirect('/settings/tokens'),
   '/node-configs': guarded(NodeConfigs, '/node-configs'),
   '/workflows': guarded(Workflows, '/workflows'),

@@ -22,7 +22,7 @@ const capabilityRoutes: Record<string, string> = {
   '/bots': 'bots.read', '/organizations': 'organizations.read', '/tasks': 'tasks.read',
   '/studio': 'files.read', '/files': 'files.read',
   '/settings/tokens': 'tokens.read', '/settings/permissions': 'permissions.read',
-  '/chats': 'models.use',
+  '/chats': 'models.use', '/channels': 'workspace.read',
   '/usage': 'usage.read', '/traces': 'traces.read',
   '/settings/trace-export': 'workspace.write',
   '/settings/trace-privacy': 'workspace.write',

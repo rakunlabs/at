@@ -358,6 +358,9 @@ func (p *Postgres) DeleteAgent(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("delete agent %q: %w", id, err)
 	}
+	if _, err := w.tx.Delete(p.workspaceTable("channel_members")).Where(goqu.Ex{"member_kind": service.ChannelMemberAgent, "member_id": id}).Executor().ExecContext(ctx); err != nil {
+		return fmt.Errorf("remove deleted agent from channels: %w", err)
+	}
 
 	return w.tx.Commit()
 }

@@ -256,6 +256,13 @@ type Server struct {
 	// Active native coding-session requests, keyed by session ID.
 	// Messages added to running Sessions turns ("steer").
 	steering *runSteering
+	// Live channel delivery on this replica, and per channel/agent run order.
+	channelHub   *channelHub
+	channelLocks channelAgentLocks
+	// channelJudgeOverride replaces the configured judge (tests).
+	channelJudgeOverride channelJudge
+	// Web Push delivery of channel notifications.
+	channelPush *channelPusher
 	// Questions MCP servers asked the person (elicitation), waiting for answers.
 	elicitations *elicitationBroker
 	// MCP client sessions of the gateway endpoint, for elicitation relay.
@@ -623,6 +630,8 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 		// move to the database in a follow-up change.
 		loopGov:          loopgov.New(loopgovConfigFromYAML(cfg.Workspace), nil),
 		steering:         newRunSteering(),
+		channelHub:       newChannelHub(),
+		channelPush:      newChannelPusher(),
 		elicitations:     newElicitationBroker(),
 		gatewayMCP:       newGatewayMCPSessions(),
 		cluster:          cl,
@@ -703,6 +712,12 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	s.startWorkspaceJanitor(ctx)
 	s.startAuthJanitor(ctx)
 	s.startMCPAuthJanitor(ctx)
+	if listener, ok := store.(service.ChannelListener); ok {
+		s.channelHub.start(ctx, listener)
+	}
+	s.startChannelRunSweeper(ctx)
+	s.startChannelFileSweeper(ctx)
+	s.startChannelPush(ctx)
 
 	// Start the LLM audit janitor: prunes llm_calls rows and spilled
 	// request/response bodies older than LLMCallRetention (default 7d).
@@ -1445,6 +1460,7 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 
 	// Browser workbench and shared assistant completions.
 	s.registerChatWorkbenchRoutes(apiGroup)
+	s.registerChannelRoutes(apiGroup)
 
 	// Configurable media storage: administrator settings plus per-user,
 	// owner-scoped image objects (Playground attachments).

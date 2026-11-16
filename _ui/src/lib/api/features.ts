@@ -25,6 +25,7 @@ export const FEATURE_CHAT_SHARING = 'chat_sharing';
 export const FEATURE_CHAT_EXTENSIONS = 'chat_extensions';
 export const FEATURE_CHAT_BACKGROUND_RUNS = 'chat_background_runs';
 export const FEATURE_CHAT_SESSIONS = 'chat_sessions';
+export const FEATURE_CHANNELS = 'channels';
 export const FEATURE_BOTS = 'bots';
 export const FEATURE_AUDIO_TRANSCRIPTION = 'audio_transcription';
 export const FEATURE_AGENT_HEARTBEATS = 'agent_heartbeats';

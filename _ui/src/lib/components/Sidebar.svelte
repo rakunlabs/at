@@ -6,7 +6,8 @@
   import { onMount } from 'svelte';
   import { loadFeatures } from '../store/features.svelte';
   import { routeFeatureEnabled } from '../helper/feature-routes';
-  import { House, MessageSquare, Bot, Workflow, ClipboardList, FolderOpen, Settings, Activity, BookOpen, Building2, Clapperboard, WandSparkles, Radio, Package, Tally5, TerminalSquare, X, Cpu, Layers, Container } from 'lucide-svelte';
+  import { channelInbox, watchChannelInbox } from '../store/channel-inbox.svelte';
+  import { House, MessageSquare, Bot, Workflow, ClipboardList, FolderOpen, Settings, Activity, BookOpen, Building2, Clapperboard, WandSparkles, Radio, Package, Tally5, TerminalSquare, X, Cpu, Layers, Container, Hash } from 'lucide-svelte';
   interface Props { onclose?: () => void }
   let { onclose }: Props = $props();
   let scroller = $state<HTMLElement | null>(null);
@@ -18,6 +19,7 @@
   const items = [
     {path:'/',label:'Home',icon:House},
     {path:'/chats',label:'Chats',icon:MessageSquare}, {path:'/sessions',label:'Sessions',icon:MessageSquare},
+    {path:'/channels',label:'Channels',icon:Hash},
     {path:'/providers',label:'Model Providers',icon:Cpu},
     {path:'/agents',label:'Agents',icon:Bot}, {path:'/tasks',label:'Tasks',icon:ClipboardList},
     {path:'/organizations',label:'Organizations',icon:Building2}, {path:'/workflows',label:'Workflows',icon:Workflow},
@@ -76,6 +78,14 @@
     }, 700);
   }
 
+  // Only accounts that can open Channels poll its inbox; access loads after
+  // mount and can change, so this follows it.
+  const inboxAllowed = $derived(routeAllowed('/channels') && routeFeatureEnabled('/channels'));
+  $effect(() => {
+    if (!inboxAllowed) return;
+    return watchChannelInbox();
+  });
+
   onMount(() => {
     let frame = requestAnimationFrame(updateScrollThumb);
     const refresh = () => {
@@ -87,7 +97,6 @@
     const observer = new ResizeObserver(refresh);
     if (scroller) observer.observe(scroller);
     if (scrollContent) observer.observe(scrollContent);
-
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
@@ -108,7 +117,7 @@
         <!-- Keyed by path: the list shrinks once the feature catalog loads (everything
              reads enabled until then), and an unkeyed each reuses each index's DOM —
              which updated the label but left the previous entry's icon behind. -->
-        {#each items.filter(item => routeAllowed(navDestination(item.path)) && routeFeatureEnabled(navDestination(item.path))) as item (item.path)}<a href={`#${navDestination(item.path)}`} aria-current={navActive(item.path) ? 'page' : undefined} class={navClass(navActive(item.path))}><item.icon size={15} class="shrink-0" />{@render navLabel(item.label)}</a>{/each}
+        {#each items.filter(item => routeAllowed(navDestination(item.path)) && routeFeatureEnabled(navDestination(item.path))) as item (item.path)}<a href={`#${navDestination(item.path)}`} aria-current={navActive(item.path) ? 'page' : undefined} class={navClass(navActive(item.path))}><item.icon size={15} class="shrink-0" />{@render navLabel(item.label)}{#if item.path === '/channels' && channelInbox.attention > 0}<span class="ml-auto bg-oc-peach px-1 text-[10px] font-semibold text-dark-base" aria-label={`${channelInbox.attention} waiting for you`}>{channelInbox.attention > 99 ? '99+' : channelInbox.attention}</span>{/if}</a>{/each}
       </nav>
       <!-- Settings is never gated (it is the way back to the Features page, and the
            only surface an account with no workspace can use), but Documentation is:

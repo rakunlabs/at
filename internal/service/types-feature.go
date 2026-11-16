@@ -48,6 +48,9 @@ const (
 	FeatureChatBackgroundRuns = "chat_background_runs"
 	FeatureChatSharing        = "chat_sharing"
 	FeatureChatSessions       = "chat_sessions"
+	// FeatureChannels gates team channels: shared conversations in which
+	// workspace members and agents take part.
+	FeatureChannels           = "channels"
 	FeatureBots               = "bots"
 	FeatureAudioTranscription = "audio_transcription"
 	FeatureAgentHeartbeats    = "agent_heartbeats"

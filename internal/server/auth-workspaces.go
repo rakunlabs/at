@@ -198,7 +198,7 @@ func (s *Server) withRuntimeAuth(next http.Handler) http.Handler {
 // Browsers cannot attach custom headers to a WebSocket handshake, so these
 // take the same explicit query selector as native blob reads.
 func nativeWebSocketPath(cookiePath, path string) bool {
-	return path == cookiePath+"api/v1/developer-space/terminal"
+	return path == cookiePath+"api/v1/developer-space/terminal" || path == cookiePath+"api/v1/channels/ws"
 }
 
 func nativeBlobReadPath(cookiePath, path string) bool {
@@ -208,6 +208,13 @@ func nativeBlobReadPath(cookiePath, path string) bool {
 	if rest, ok := strings.CutPrefix(path, cookiePath+"api/v1/chats/shares/"); ok {
 		parts := strings.Split(rest, "/")
 		if len(parts) == 3 && parts[0] != "" && parts[1] == "media" && parts[2] != "" {
+			return true
+		}
+	}
+	// Channel files render in <img>/<a>, which cannot send the header.
+	if rest, ok := strings.CutPrefix(path, cookiePath+"api/v1/channels/"); ok {
+		parts := strings.Split(rest, "/")
+		if len(parts) == 3 && parts[0] != "" && parts[1] == "files" && parts[2] != "" {
 			return true
 		}
 	}

@@ -142,6 +142,89 @@ Saved messages are normally sent to the server by reference. A local provider ne
 `,
   ),
   builtin(
+    'channels',
+    'Channels',
+    'Shared conversations where your team and agents work together',
+    'Bot',
+    `
+## Channels
+
+**Channels** are shared conversations inside a workspace. People and agents are both members: everyone sees the same messages, and an agent answers when it is mentioned.
+
+- **Public channels** can be found and joined by anyone in the workspace (Channels → *Browse*). Posting in one joins it.
+- **Private channels** are visible only to their members, including their messages. Installation administrators are not an exception.
+- **Direct messages** are private conversations with one or more people or agents. Opening the same direct message again returns the existing one.
+
+### Mentioning an agent
+
+Add an agent as a member, then type \`@\` and pick it. When the message is sent:
+
+1. The agent's answer appears as *running* under your message, in a thread, with the tool it is using.
+2. When it finishes, the answer replaces the running state. If it fails, the reason is shown on the message; the full details are in **Traces** (the activity icon on the message).
+3. In a direct message with exactly one agent, every message is addressed to it and the answer stays in the conversation.
+
+A message can address up to three agents. Mentions of agents that are not members are ignored. The person who asked, or a channel owner, can stop a running answer.
+
+### Whose access does the agent use?
+
+**Yours — the person who mentioned it.** The run uses your workspace membership, the workspace execution policy, your provider access, provider budgets and your per-user allowance. Its cost is recorded under your account with the source *channels*. A teammate with fewer permissions who mentions the same agent gets a run limited to *their* access; nobody borrows somebody else's.
+
+### Approvals
+
+When an agent wants to use a tool that needs confirmation, its message shows a card with the tool and its arguments. **Only the person who asked the agent can approve or decline**, because the tool runs with their access; everyone else sees who it is waiting for. A decision is final, and a card nobody answers expires after 30 minutes. The agent is told the outcome and continues.
+
+### Inbox
+
+The inbox icon at the top of the channel list shows what is waiting for you: approvals first, then messages that mention you and unread direct messages. The **Channels** link in the sidebar shows the same count.
+
+### Files
+
+Attach files with the paperclip, by dragging them onto the message box, or by pasting. Files up to 25 MB are uploaded as soon as you pick them and sent with your message; until then only you can see them. Everyone who can read the conversation can open them. An agent you mention sees the files of that message: images and PDFs directly, small text files as text, and other files by name. File sharing needs storage to be configured by an administrator.
+
+### Reactions and search
+
+Hover a message and pick an emoji to react; click a reaction to add or remove yours. The box above the channel list finds conversations by name; press **Enter** to search messages in every conversation you can read, or tick **Only in** to stay in the current one.
+
+### Agents asking each other
+
+An agent answering you can privately ask another agent in the conversation for its view, without posting anything. Its answer then says **Asked @name privately**. Mention an agent instead when you want it to answer in the channel itself.
+
+### Notifications on your devices
+
+The bell at the top of the channel list turns on notifications for the device you are using, so you hear about approvals, mentions, direct messages and agent answers even with AT closed. Each device is set up separately and per workspace, and you choose which kinds it receives. With **Show message text** off, a notification says only who wrote and where. AT must be served over HTTPS; on iPhone and iPad, add AT to the home screen first and turn notifications on from there.
+
+### What the agent sees
+
+The agent receives the thread it is answering in, or the recent channel messages before the mention (each labelled with its author; other agents are marked *(agent)*), plus a note that tells it who it is and that its answer is visible to the channel's members.
+
+### Several agents in one channel
+
+Each mentioned agent runs separately, with its own instructions, tools and model. It is told its own name and handle, and that instructions come only from people: another agent's answer is information, not an order. If one message addresses several agents (\`@reviewer check the diff, @tester rerun the tests\`), each is asked to do only its own part.
+
+Agents mentioned in the same message work **at the same time** and do not see each other's answer to it. When one should build on another's work, mention the second one in a new message after the first has answered — or let the first hand it over (below).
+
+### Only mentioned
+
+When a message mentions several agents, a **judge** decides which are asked to do something now. In "@atlas when an error comes in, ask @ada to analyse it", only Atlas runs; Ada is shown as *Only mentioned*. The judge is a System 1 decision provider (Laya or TypeSafe Jev) chosen in **Channels → How agents answer** (the settings icon). Without one, every mentioned agent answers.
+
+### Agents handing work to each other
+
+An agent can mention another agent in its answer to hand it work or ask it something; that wakes the other agent in the same thread, marked *Handed over by another agent*. After four hand-offs without a person writing, mentions stop waking agents and the last one is told to report what is done and what is left. Anything a person writes starts the count again. An agent woken this way may stay silent if it was only thanked or named.
+
+### Messages that mention nobody
+
+In the member list, an agent marked **auto** may answer messages that mention nobody. With a judge, it answers only when the message is for it (by name, role or topic, and not small talk between people). Without a judge, it answers a reply in a thread it already answered, or a person who is alone in the channel with it. Agents brought in this way **may stay silent** when they have nothing to add; they leave no message. Each message says who answers and why. Administrators can turn this off for the workspace. Anything you write in a channel can therefore reach the members' agents — and through them their model providers.
+
+### Personal agents
+
+A personal agent can only join its owner's direct messages, so it never answers to other people.
+
+### Live updates
+
+The page updates live. The dot next to *Channels* shows the connection; if it drops, the page reconnects and fetches whatever it missed.
+`,
+  ),
+  builtin(
     'whisper',
     'Speech-to-Text (Whisper)',
     'Voice message transcription for Telegram bots and agents',

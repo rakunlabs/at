@@ -171,6 +171,14 @@ var featureDefinitions = []featureDefinition{
 		Parent:      service.FeatureChatWorkbench,
 	},
 	{
+		Key:  service.FeatureChannels,
+		Name: "Channels",
+		Description: "Shared channels and direct messages where workspace members and agents talk together. Mentioning an agent runs it as the person who mentioned it. " +
+			"Disabling it hides the surface without deleting any conversation.",
+		Group:  "workspace",
+		Parent: service.FeatureChatWorkbench,
+	},
+	{
 		Key:         service.FeatureBots,
 		Name:        "Bots",
 		Description: "Telegram and other chat bot adapters. Disabling stops every running adapter immediately and keeps them stopped across restarts.",
@@ -478,6 +486,7 @@ var featurePresets = []featurePreset{
 			service.FeatureChatBackgroundRuns,
 			service.FeatureChatSharing,
 			service.FeatureChatSessions,
+			service.FeatureChannels,
 			service.FeatureMCPServers,
 			service.FeatureMCPTools,
 			service.FeatureBuiltinTools,
@@ -502,6 +511,7 @@ var featurePresets = []featurePreset{
 			service.FeatureChatBackgroundRuns,
 			service.FeatureChatSharing,
 			service.FeatureChatSessions,
+			service.FeatureChannels,
 			service.FeatureBots,
 			service.FeatureAudioTranscription,
 			service.FeatureAgents,

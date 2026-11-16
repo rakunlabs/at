@@ -235,25 +235,31 @@ func readBoundedImage(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-// publicImageClient refuses non-public destinations at connect time, which
+// publicOnlyDialer refuses non-public destinations at connect time, which
 // also covers redirects and DNS answers that change between lookup and dial.
+// Used for every fetch whose destination a caller chooses.
+func publicOnlyDialer() func(ctx context.Context, network, address string) (net.Conn, error) {
+	return (&net.Dialer{
+		Timeout: 10 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			if ip := net.ParseIP(host); ip == nil || !publicIP(ip) {
+				return fmt.Errorf("refusing to connect to non-public address %s", host)
+			}
+			return nil
+		},
+	}).DialContext
+}
+
+// publicImageClient fetches caller-named images from public addresses only.
 var publicImageClient = &http.Client{
 	Timeout: referenceImageFetchLimit,
 	Transport: &http.Transport{
-		Proxy: nil,
-		DialContext: (&net.Dialer{
-			Timeout: 10 * time.Second,
-			Control: func(_, address string, _ syscall.RawConn) error {
-				host, _, err := net.SplitHostPort(address)
-				if err != nil {
-					return err
-				}
-				if ip := net.ParseIP(host); ip == nil || !publicIP(ip) {
-					return fmt.Errorf("refusing to fetch from non-public address %s", host)
-				}
-				return nil
-			},
-		}).DialContext,
+		Proxy:                 nil,
+		DialContext:           publicOnlyDialer(),
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second,
 	},

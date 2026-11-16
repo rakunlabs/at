@@ -38,6 +38,10 @@ var authUserDeletionTables = []struct {
 	{"auth_mobile_requests", "user_id"},
 	{"playground_conversations", "owner_user_id"},
 	{"chat_sessions", "owner_user_id"},
+	// Channel messages stay (the conversation is shared); only membership
+	// goes (the person's below, their personal agents' in the loop).
+	{"channel_approvals", "run_by_user_id"},
+	{"channel_push_subscriptions", "user_id"},
 	{"agents", "owner_user_id"},
 	{"tokens", "owner_user_id"},
 	{"routing_profiles", "owner_user_id"},
@@ -96,6 +100,15 @@ func (p *Postgres) DeleteAuthUser(ctx context.Context, id string) (bool, error) 
 		if count <= 1 {
 			return false, service.ErrAuthConflict
 		}
+	}
+	// Personal agents are removed in bulk below, not through DeleteAgent, so
+	// their channel memberships go here.
+	personalAgents := p.goqu.From(p.workspaceTable("agents")).Select("id").Where(goqu.Ex{"owner_user_id": id})
+	if _, err := tx.Delete(p.workspaceTable("channel_members")).Where(goqu.Or(
+		goqu.Ex{"member_kind": service.ChannelMemberUser, "member_id": id},
+		goqu.And(goqu.Ex{"member_kind": service.ChannelMemberAgent}, goqu.C("member_id").In(personalAgents)),
+	)).Executor().ExecContext(ctx); err != nil {
+		return false, fmt.Errorf("delete auth user channel memberships: %w", err)
 	}
 	for _, t := range authUserDeletionTables {
 		if _, err := tx.Delete(p.workspaceTable(t.table)).Where(goqu.Ex{t.column: id}).Executor().ExecContext(ctx); err != nil {
