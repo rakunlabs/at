@@ -54,15 +54,7 @@
 
       return;
     }
-    // A header typed but not yet added still counts, so a person who filled
-    // in the token and pressed Save does not lose it.
-    const pending = headerKey.trim() ? { ...headers, [headerKey.trim()]: headerValue } : headers;
-    if (pending !== headers) {
-      headers = pending;
-      headerKey = '';
-      headerValue = '';
-    }
-
+    // Only headers added with Add are saved; the input row is a draft.
     const id = server?.id ?? '';
     const entry: LocalMCPServer = {
       id,
@@ -137,6 +129,9 @@
         </div>
         <button onclick={addHeader} class="px-2 py-1 text-[10px] border border-dark-border-subtle text-dark-text-muted">Add</button>
       </div>
+      {#if headerKey.trim() || headerValue}
+        <p class="text-[10px] text-oc-peach">Not added yet — press Add to include this header, otherwise it is not saved.</p>
+      {/if}
       <p class="text-[10px] text-dark-text-muted">Stored encrypted and never shown again.</p>
     </div>
   </div>
