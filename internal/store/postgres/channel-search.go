@@ -103,3 +103,72 @@ func (p *Postgres) SearchChannelMessages(ctx context.Context, q service.ChannelS
 	}
 	return out, nil
 }
+
+var _ service.ChannelRecallStorer = (*Postgres)(nil)
+
+func (p *Postgres) RecallChannelMessages(ctx context.Context, channelID string, terms []string, minMatch int, beforeID string, limit int) ([]service.ChannelMessage, error) {
+	a, err := p.channelActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.visibleChannelForRead(ctx, a, channelID); err != nil {
+		return nil, err
+	}
+	var clean []string
+	for _, t := range terms {
+		if w := channelSearchTerms(t); len(w) > 0 {
+			clean = append(clean, w[0])
+		}
+		if len(clean) == 12 {
+			break
+		}
+	}
+	if len(clean) == 0 || limit <= 0 {
+		return []service.ChannelMessage{}, nil
+	}
+	if minMatch < 1 {
+		minMatch = 1
+	}
+	if minMatch > len(clean) {
+		minMatch = len(clean)
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	// matches counts the distinct terms a message contains; any-term is the
+	// index-friendly filter, the count the precision filter.
+	parts := make([]string, len(clean))
+	args := make([]any, 0, len(clean))
+	for i, t := range clean {
+		parts[i] = "(search @@ to_tsquery('simple', ?))::int"
+		args = append(args, t+":*")
+	}
+	matches := goqu.L(strings.Join(parts, " + "), args...)
+	anyTerm := strings.Join(func() []string {
+		out := make([]string, len(clean))
+		for i, t := range clean {
+			out[i] = t + ":*"
+		}
+		return out
+	}(), " | ")
+	inner := p.goqu.From(p.tableChannelMessages()).
+		Select(append(append([]any{}, channelMessageColumns...),
+			matches.As("matches"), goqu.L("ts_rank(search, to_tsquery('simple', ?))", anyTerm).As("rank"))...).
+		Where(
+			goqu.C("channel_id").Eq(channelID), goqu.C("workspace_id").Eq(a.WorkspaceID),
+			goqu.C("status").Eq(service.ChannelMessagePosted), goqu.C("deleted_at").IsNull(),
+			goqu.C("id").Lt(beforeID),
+			goqu.L("search @@ to_tsquery('simple', ?)", anyTerm),
+		)
+	var rows []channelMessageRow
+	if err := p.goqu.From(inner.As("r")).Select(channelMessageColumns...).Where(goqu.C("matches").Gte(minMatch)).
+		Order(goqu.C("matches").Desc(), goqu.C("rank").Desc(), goqu.C("id").Desc()).Limit(uint(limit)).
+		ScanStructsContext(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("recall channel messages: %w", err)
+	}
+	out := make([]service.ChannelMessage, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, channelMessageRecord(row))
+	}
+	return out, nil
+}

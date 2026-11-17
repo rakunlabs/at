@@ -44,7 +44,7 @@ var builtinToolRegistryErr error
 var builtinTools []builtinToolDef
 
 func init() {
-	builtinToolRegistry, builtinToolRegistryErr = newBuiltinRegistry(builtinToolSchemas, builtinToolBindings)
+	builtinToolRegistry, builtinToolRegistryErr = newBuiltinRegistry(append(append([]builtinToolDef{}, builtinToolSchemas...), memoryToolSchemas...), builtinToolBindings)
 	if builtinToolRegistryErr != nil {
 		slog.Error("built-in tool registry unavailable", "error", builtinToolRegistryErr)
 		return
@@ -132,6 +132,13 @@ var builtinToolBindings = []builtinToolBinding{
 	{Name: "run_log", Execute: (*Server).execRunLog, Class: builtinNonHost},
 	{Name: "current_time", Execute: (*Server).execCurrentTime, Class: builtinNonHost},
 	{Name: "whoami", Execute: (*Server).execWhoami, Class: builtinNonHost},
+	{Name: "memory_write", Execute: (*Server).execMemoryWrite, Class: builtinNonHost},
+	{Name: "memory_read", Execute: (*Server).execMemoryRead, Class: builtinNonHost},
+	{Name: "memory_search", Execute: (*Server).execMemorySearch, Class: builtinNonHost},
+	{Name: "memory_list", Execute: (*Server).execMemoryList, Class: builtinNonHost},
+	{Name: "memory_links", Execute: (*Server).execMemoryLinks, Class: builtinNonHost},
+	{Name: "memory_daily", Execute: (*Server).execMemoryDaily, Class: builtinNonHost},
+	{Name: "memory_delete", Execute: (*Server).execMemoryDelete, Class: builtinNonHost},
 	{Name: "set_user_preference", Execute: (*Server).execSetUserPreference, Class: builtinNonHost},
 	{Name: "get_user_preferences", Execute: (*Server).execGetUserPreferences, Class: builtinNonHost},
 	{Name: "task_create", Execute: (*Server).execTaskCreate, Class: builtinHost},

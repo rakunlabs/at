@@ -353,7 +353,7 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 		finish("", service.ChannelMessageFailed, "The channel is no longer available.")
 		return
 	}
-	history, task, err := s.channelRunConversation(ctx, store, channel, agent, trigger, threadID, placeholder.ID)
+	history, task, inHistory, err := s.channelRunConversation(ctx, store, channel, agent, trigger, threadID, placeholder.ID)
 	if err != nil {
 		finish("", service.ChannelMessageFailed, "Could not read the conversation.")
 		return
@@ -374,6 +374,12 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 	mentionCandidates, mentionNames = channelMemberRefs(channel), memberNames
 	mayPass := why != "mention"
 	prompt := channelSystemPrompt(channel, agent, memberNames) + channelWhyPrompt(why, agent, together, memberNames, placeholder.Hop)
+	prompt += s.channelRecallPrompt(ctx, store, trigger, threadID, inHistory)
+	if notesStore, ok := s.store.(service.ChannelNotesStorer); ok {
+		if notes, err := notesStore.GetChannelNotes(ctx, channel.ID); err == nil {
+			prompt += channelNotesPrompt(notes.Content)
+		}
+	}
 	runCtx = contextWithChannelRun(runCtx, channelRunInfo{channelID: channel.ID, prompt: prompt, mayPass: mayPass})
 	runCtx = contextWithChannelApprover(runCtx, s.newChannelApprover(runs, placeholder.ID))
 	if dev := s.newChannelDeveloper(ctx, agent, channel.ID, threadID); dev != nil {
@@ -586,10 +592,13 @@ func isHandleRune(r rune) bool {
 }
 
 // channelRunConversation builds the agent's view of the conversation: the
-// thread when answering in one, otherwise recent root messages. The agent's
-// own earlier answers are assistant turns; everyone else's are user turns
-// labelled with the author. The triggering message becomes the task.
-func (s *Server) channelRunConversation(ctx context.Context, store service.ChannelStorer, ch *service.Channel, agent *service.Agent, trigger *service.ChannelMessage, threadID, placeholderID string) ([]service.Message, string, error) {
+// thread when answering in one, otherwise recent root messages together with
+// the newest agent answers kept in their threads (a mention in a channel is
+// answered in a thread, so without them an agent never sees its own earlier
+// answers). The agent's own answers are assistant turns; everyone else's are
+// user turns labelled with the author. The triggering message becomes the
+// task. History is cut, newest first, at channelHistoryBytes of what is sent.
+func (s *Server) channelRunConversation(ctx context.Context, store service.ChannelStorer, ch *service.Channel, agent *service.Agent, trigger *service.ChannelMessage, threadID, placeholderID string) ([]service.Message, string, map[string]bool, error) {
 	q := service.ChannelMessageQuery{Limit: channelHistoryMessages}
 	if threadID != "" {
 		q.ThreadRootID = threadID
@@ -597,16 +606,22 @@ func (s *Server) channelRunConversation(ctx context.Context, store service.Chann
 	}
 	messages, err := store.ListChannelMessages(ctx, ch.ID, q)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	// A thread started by this mention also includes the timeline context
 	// that came just before it.
-	if threadID != "" && threadID == trigger.ID {
+	var timeline []service.ChannelMessage
+	if threadID == "" {
+		timeline = messages
+	} else if threadID == trigger.ID {
 		before, err := store.ListChannelMessages(ctx, ch.ID, service.ChannelMessageQuery{Before: trigger.ID, Limit: 20})
 		if err == nil {
+			timeline = before
 			messages = append(before, messages...)
 		}
 	}
+	messages = s.withChannelThreadReplies(ctx, store, ch.ID, timeline, messages, threadID)
+
 	refs := []service.ChannelRef{{Kind: trigger.AuthorKind, ID: trigger.AuthorID}}
 	for _, m := range messages {
 		refs = append(refs, service.ChannelRef{Kind: m.AuthorKind, ID: m.AuthorID})
@@ -615,6 +630,7 @@ func (s *Server) channelRunConversation(ctx context.Context, store service.Chann
 
 	var turns []service.Message
 	size := 0
+	seen := map[string]bool{trigger.ID: true}
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
 		if m.ID == trigger.ID || m.ID == placeholderID || m.DeletedAt != "" || m.ID > trigger.ID {
@@ -626,15 +642,25 @@ func (s *Server) channelRunConversation(ctx context.Context, store service.Chann
 		content := m.Content + channelAttachmentNote(m.Attachments)
 		var turn service.Message
 		if m.AuthorKind == service.ChannelMemberAgent && m.AuthorID == agent.ID {
-			turn = service.Message{Role: "assistant", Content: content}
+			turn = service.Message{Role: "assistant"}
 		} else {
-			turn = service.Message{Role: "user", Content: channelAuthorLabel(m.AuthorKind, names[service.ChannelRef{Kind: m.AuthorKind, ID: m.AuthorID}]) + ": " + content}
+			label := channelAuthorLabel(m.AuthorKind, names[service.ChannelRef{Kind: m.AuthorKind, ID: m.AuthorID}]) + ": "
+			content = label + content
+			turn = service.Message{Role: "user"}
 		}
-		size += len(m.Content)
-		if size > channelHistoryBytes {
-			break
+		room := channelHistoryBytes - size
+		if len(content) > room {
+			// The newest message is shortened rather than dropped, so a long
+			// last message never leaves the agent with no context at all.
+			if len(turns) > 0 || room < 256 {
+				break
+			}
+			content = truncateUTF8(content, room-len(channelClippedNote)) + channelClippedNote
 		}
+		size += len(content)
+		turn.Content = content
 		turns = append(turns, turn)
+		seen[m.ID] = true
 	}
 	for i, j := 0, len(turns)-1; i < j; i, j = i+1, j-1 {
 		turns[i], turns[j] = turns[j], turns[i]
@@ -652,7 +678,45 @@ func (s *Server) channelRunConversation(ctx context.Context, store service.Chann
 		task = prev + "\n\n" + task
 		turns = turns[:n-1]
 	}
-	return turns, task, nil
+	return turns, task, seen, nil
+}
+
+const channelClippedNote = "\n[… message shortened]"
+
+// channelThreadAnswersPerRoot bounds the thread answers added under each
+// earlier timeline message.
+const channelThreadAnswersPerRoot = 2
+
+// withChannelThreadReplies inserts, right after each timeline root, the
+// newest agent answers of its thread. The thread being answered in is
+// already loaded in full and is skipped. A store without the reader (or a
+// failed read) leaves the history as it was.
+func (s *Server) withChannelThreadReplies(ctx context.Context, store service.ChannelStorer, channelID string, timeline, messages []service.ChannelMessage, threadID string) []service.ChannelMessage {
+	reader, ok := store.(service.ChannelThreadReplyStorer)
+	if !ok || len(timeline) == 0 {
+		return messages
+	}
+	var roots []string
+	for _, m := range timeline {
+		if m.ReplyCount > 0 && m.ID != threadID && m.DeletedAt == "" {
+			roots = append(roots, m.ID)
+		}
+	}
+	if len(roots) == 0 {
+		return messages
+	}
+	replies, err := reader.ListChannelAgentReplies(ctx, channelID, roots, channelThreadAnswersPerRoot)
+	if err != nil || len(replies) == 0 {
+		return messages
+	}
+	out := make([]service.ChannelMessage, 0, len(messages)+len(roots)*channelThreadAnswersPerRoot)
+	for _, m := range messages {
+		out = append(out, m)
+		if m.ThreadRootID == "" {
+			out = append(out, replies[m.ID]...)
+		}
+	}
+	return out
 }
 
 // mergeChannelTurns joins consecutive turns of the same role: several people

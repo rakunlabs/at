@@ -580,7 +580,7 @@ func (s *Server) ChannelSettingsAPI(w http.ResponseWriter, r *http.Request) {
 			key = judge[:i]
 		}
 		if !s.channelJudgeCandidate(r.Context(), key) {
-			nativeError(w, http.StatusBadRequest, "the judge must be a decision provider (type systemone, or openai with an API key) available in this workspace: "+key)
+			nativeError(w, http.StatusBadRequest, "the judge must be a provider available in this workspace: "+key)
 			return
 		}
 	}
@@ -592,15 +592,10 @@ func (s *Server) ChannelSettingsAPI(w http.ResponseWriter, r *http.Request) {
 	httpResponseJSON(w, saved, http.StatusOK)
 }
 
-// decisionProviderType reports whether a provider type can answer decisions.
-// "openai" covers API-key providers (POST /v1/decisions); ChatGPT/Copilot auth
-// shares the type but does not implement it, which resolution reports.
-func decisionProviderType(typ string) bool {
-	return typ == "systemone" || typ == "openai"
-}
-
-// channelJudgeCandidate reports whether key names a decision provider in
-// the caller's workspace catalog.
+// channelJudgeCandidate reports whether key names a provider in the caller's
+// workspace catalog. Decision providers (systemone, OpenAI with an API key)
+// answer with one System 1 call; any other provider answers through its chat
+// model (chatChannelJudge).
 func (s *Server) channelJudgeCandidate(ctx context.Context, key string) bool {
 	if catalogStore, ok := s.store.(service.WorkspaceProviderCatalogStorer); ok {
 		catalog, err := catalogStore.ListWorkspaceProviderCatalog(ctx)
@@ -608,18 +603,14 @@ func (s *Server) channelJudgeCandidate(ctx context.Context, key string) bool {
 			return false
 		}
 		for _, entry := range catalog {
-			if decisionProviderType(entry.Type) && (entry.Key == key || entry.Reference == key) {
+			if entry.Key == key || entry.Reference == key {
 				return true
 			}
 		}
 		return false
 	}
-	info, ok := s.getProviderInfo(key)
-	if !ok {
-		return false
-	}
-	_, decides := info.provider.(service.DecisionProvider)
-	return decides
+	_, ok := s.getProviderInfo(key)
+	return ok
 }
 
 type channelReactionRequest struct {

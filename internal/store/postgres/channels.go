@@ -934,6 +934,40 @@ func (p *Postgres) ListChannelMessages(ctx context.Context, channelID string, q 
 	return out, nil
 }
 
+func (p *Postgres) ListChannelAgentReplies(ctx context.Context, channelID string, rootIDs []string, perRoot int) (map[string][]service.ChannelMessage, error) {
+	a, err := p.channelActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.visibleChannelForRead(ctx, a, channelID); err != nil {
+		return nil, err
+	}
+	out := map[string][]service.ChannelMessage{}
+	if len(rootIDs) == 0 || perRoot <= 0 {
+		return out, nil
+	}
+	if len(rootIDs) > service.ChannelPageLimit {
+		rootIDs = rootIDs[:service.ChannelPageLimit]
+	}
+	inner := p.goqu.From(p.tableChannelMessages()).
+		Select(append(append([]any{}, channelMessageColumns...), goqu.L("ROW_NUMBER() OVER (PARTITION BY thread_root_id ORDER BY id DESC)").As("rn"))...).
+		Where(
+			goqu.C("channel_id").Eq(channelID), goqu.C("thread_root_id").In(rootIDs),
+			goqu.C("author_kind").Eq(service.ChannelMemberAgent), goqu.C("status").Eq(service.ChannelMessagePosted),
+			goqu.C("deleted_at").IsNull(),
+		)
+	var rows []channelMessageRow
+	if err := p.goqu.From(inner.As("t")).Select(channelMessageColumns...).Where(goqu.C("rn").Lte(perRoot)).
+		Order(goqu.C("id").Asc()).ScanStructsContext(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("list channel agent replies: %w", err)
+	}
+	for _, row := range rows {
+		m := channelMessageRecord(row)
+		out[m.ThreadRootID] = append(out[m.ThreadRootID], m)
+	}
+	return out, nil
+}
+
 func (p *Postgres) GetChannelMessage(ctx context.Context, channelID, messageID string) (*service.ChannelMessage, error) {
 	a, err := p.channelActor(ctx)
 	if err != nil {

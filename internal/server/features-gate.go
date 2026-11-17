@@ -319,6 +319,8 @@ func featureKeyForRoute(path, method, basePath string) string {
 		return service.FeatureAgents
 	case "developer-space":
 		return service.FeatureDeveloperSpaces
+	case "memory":
+		return service.FeatureMemory
 	case "heartbeats", "heartbeat-runs", "wakeup-requests":
 		return service.FeatureAgentHeartbeats
 	case "agent-config-revisions":
@@ -498,6 +500,7 @@ var builtinToolFeaturePrefixes = []struct {
 	{"variable_", service.FeatureVariables},
 	{"connection_", service.FeatureExternalConnections},
 	{"guide_", service.FeatureGuides},
+	{"memory_", service.FeatureMemory},
 	{"bot_", service.FeatureBots},
 	{"llm_trace_", service.FeatureLLMTraces},
 	{"llm_observation_", service.FeatureLLMTraces},

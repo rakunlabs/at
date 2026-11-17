@@ -2496,6 +2496,19 @@ message (`routing`, `referenced`) and shown as a receipt.
 - Each run's prompt adds "Why you were called" and the other agents that got
   the same message (`channelWhyPrompt`).
 
+**Judge on any provider.** `channel_settings.judge_provider` may name any
+provider (or `provider/model`) of the workspace catalog, not only decision
+providers. A `DecisionProvider` is asked first (one noul call, 3s); when it
+cannot take decisions (`ErrUnsupportedOperation`, as an OpenAI provider
+signed in with ChatGPT or any chat-only type reports, or an upstream
+400/404/405/422/501) the same questions go through `chatChannelJudge`: one
+chat call to the provider's model (temperature 0, JSON response format, 20s),
+parsed by `parseChatJudgeScores` (code fences, percentages, `{noul: p}`
+tolerated). Outages and rate limits are not retried through chat. Before this,
+such a judge failed every decision with "operation not supported by
+provider" and routing fell back to "No agent will answer". Regressions:
+`TestChannelJudgeChatFallback`, `TestParseChatJudgeScores`.
+
 **Approval cards** (migration 116, `channel_approvals`, `channel-approvals.go`).
 A confirmation-required tool in a channel run goes through the
 `channelApprover` on the run's context instead of the Sessions confirmation
@@ -2645,6 +2658,38 @@ remaining time − 30s). The judge is called under the poster's bound
 execution identity (`bindRuntimePrincipal`), which a request does not carry
 (`TestChannelJudgeProductionPath`). Sockets report `channel.removed` only
 for channels they were subscribed to.
+
+**Channel notes** (migration 122, `channel_notes`, `channel-notes.go`): one
+Markdown document per channel, the channel's "AGENTS.md". Every agent run in
+the channel gets it in its system prompt (`channelNotesPrompt`, after the
+"why you were called" section) and is offered `channel_notes_update`, which
+replaces the whole document and is stored as written by the agent (it must
+be a member; the poster's identity must be a member too). Members edit it in
+the channel's Notes panel (`ChannelNotesPanel.svelte`). `GET|PUT
+/channels/{id}/notes` (`workspace.read`; reads follow channel visibility,
+writes need membership of an unarchived channel); PUT carries the `version`
+the editor opened and a stale one is 409. ≤32 KiB, safe Markdown. A save
+sends `channel.updated` with `detail: notes`. Regression: `TestChannelNotes`.
+
+**Recall** (`channel-recall.go`, store `RecallChannelMessages`): channels
+have no sessions, so a message that returns to an older subject brings it
+back. The trigger's distinctive words (`channelRecallTerms`: English/Turkish
+stopwords, handles, links and numbers dropped, ≥3 letters, longest 8, cut to
+7 letters so prefix matching covers inflections) are searched with the
+existing `simple` tsvector over the channel's posted messages (timeline and
+threads) older than the trigger. A message must contain at least two of the
+words (one when there is only one) and must not already be in the history
+window or the thread being answered; up to 6, best match first, ≤6 KiB, go
+into an "Earlier in this channel" system-prompt section marked as background.
+No model call or embedding. Regressions: `TestChannelRecall`,
+`TestChannelRecallTerms`.
+
+`MarkdownEditor.svelte` (CodeMirror + `@codemirror/lang-markdown`) is the
+shared Markdown editor: Edit / Split / Preview (persisted in localStorage,
+Split is editor-only below `lg`), Ctrl+S save, Ctrl+B/I, Ctrl+K `[[ ]]`,
+Escape. The preview is rendered by the caller's `render` function so each
+surface keeps its own sanitiser (memory notes and channel notes use the
+safe renderers).
 
 Out of scope for now: editing attachments, custom emoji, search ranking.
 Regressions: `internal/store/postgres/channels_test.go`,
@@ -4029,7 +4074,62 @@ repositories on the same host. The routes remain installation administration
 
 ## Memory
 
-AT does not ship a native long-term agent memory store. Agents that need memory should use an external memory MCP (for example a custom Postgres/vector/Engram/Mem0/Letta MCP) attached through MCP Sets or MCP server URLs. Keep memory read/write policy, retention, and embedding/search strategy inside that MCP; AT only discovers and calls the tools.
+Agents get long-term memory from the built-in `memory_*` tools
+(`internal/server/builtin-tools-memory.go`, logic in
+`internal/service/memoryvault`): an Obsidian-style vault of Markdown notes
+under `<assets>/memory/<workspace>/`, so it is never swept by the janitor and
+can be opened as a vault in Obsidian itself. Tools: `memory_write`
+(replace/append/prepend; frontmatter merged, tags and aliases accumulate,
+`created`/`updated` kept), `memory_read`, `memory_search` (all words over
+title, name, aliases, tags and text; `#tag` terms filter, nested tags match),
+`memory_list`, `memory_links` (outgoing, unresolved and backlinks; without a
+note: broken links and orphans), `memory_daily` (timestamped lines in
+`daily/YYYY-MM-DD`, in the person's saved timezone) and `memory_delete`.
+All are non-host, "Other" family, feature `memory` (child of `agents`).
+
+Scopes are folders: `self` is `agents/<agent-id>/` for the running agent
+(from `agentIDFromContext`, which Chats takes from the request, so the agent
+must be readable by the run) or `users/<user-id>/` with no agent;
+`shared` is `shared/`, read and written by everyone in the workspace. Reads
+default to both, links resolve in the note's own scope first, then the other,
+then by the shortest path; `shared/Name` names the scope. Every file operation
+goes through an `os.Root` at the scope, so names (and symlinks) cannot leave
+it; names refuse `..`, hidden segments and Obsidian's forbidden characters.
+Writes are atomic (temp + rename) and serialised per scope on the replica;
+there is no cross-replica lock, so concurrent writes to one note from two
+replicas are last-writer-wins. Bounds: 256 KiB per note, 10k notes per
+scope. Search reads the scope on every call (no index), which is fine at
+these sizes. Deleting a workspace removes its vault; deleting an account
+removes its `users/<id>` folders (shared notes stay). Agent folders survive
+agent deletion. External memory MCPs still work through MCP Sets as before.
+
+**Files → Memory** (`?view=memory`, `MemoryLibrary.svelte`, API
+`internal/server/memory-api.go`) browses vaults: `me` (the caller's
+`users/<id>`), `shared` and `agent:<id>` for every agent the store shows the
+caller (`ListAgents`/`GetAgent` scoping, so another account's personal agent
+is 404). Each vault is read with `shared` so links resolve. Routes:
+`GET /memory/vaults` (agents with notes; `?all=true` for every agent),
+`GET /memory/notes?vault=&q=&tag=&folder=`, `GET|PUT|DELETE /memory/note`,
+`GET /memory/resolve` (where a `[[link]]` points). Reads need
+`agents.read`, PUT/DELETE `agents.execute`; an agent's notes additionally need
+`agents.write` on it (or being its personal owner), own and shared notes do
+not. A PUT stores the edited file verbatim (`Vault.PutRaw`, so removing a tag
+removes it) and carries `expect`, the content the editor opened (`""` for a
+new note); a mismatch is 409, so a save cannot overwrite an agent's update.
+Notes render through `helper/memory-markdown.ts` (raw HTML escaped, no
+images, http(s) links only, `[[wikilinks]]` and `#tags` clickable).
+Regressions: `TestMemoryAPI`, `_ui/tests/memory-markdown.test.mjs`.
+Regressions: `internal/service/memoryvault/vault_test.go`,
+`internal/server/builtin-tools-memory_test.go`.
+
+**Channel history.** A channel run's history also contains, under each
+earlier timeline message, the newest two agent answers of its thread
+(`withChannelThreadReplies`, store `ListChannelAgentReplies`), because a
+mention in a channel is answered in a thread and the agent otherwise never
+saw its own earlier answers. The 32 KiB history budget counts what is sent
+(labels and file notes included); a newest message over the budget is
+shortened with `[… message shortened]` instead of leaving the history empty.
+Regression: `TestChannelHistoryIncludesThreadAnswers`.
 
 ## Developer Spaces
 

@@ -10,16 +10,24 @@
     FileCode, FileAudio, Download, X, ChevronRight, Home, Search, Loader2,
   } from 'lucide-svelte';
   import { browseStorageFiles, deleteStorageFile, storageFileServeUrl, uploadStorageFile, type FileEntry } from '@/lib/api/files';
-  import { FEATURE_PLAYGROUND } from '@/lib/api/features';
+  import { FEATURE_MEMORY, FEATURE_PLAYGROUND } from '@/lib/api/features';
   import { isFeatureEnabled } from '@/lib/store/features.svelte';
   import MediaLibrary from '@/lib/components/MediaLibrary.svelte';
+  import MemoryLibrary from '@/lib/components/MemoryLibrary.svelte';
 
   storeNavbar.title = 'Files';
 
   // Chat media lives in the same storage backend under a different key layout,
   // so it is listed from its catalog rather than browsed as a folder.
   const mediaAvailable = $derived(isFeatureEnabled(FEATURE_PLAYGROUND));
-  const view = $derived(mediaAvailable && new URLSearchParams(router.querystring).get('view') === 'media' ? 'media' : 'files');
+  // Agent memory notes live in the asset library, outside the Files tree.
+  const memoryAvailable = $derived(isFeatureEnabled(FEATURE_MEMORY));
+  const view = $derived.by(() => {
+    const requested = new URLSearchParams(router.querystring).get('view');
+    if (requested === 'media' && mediaAvailable) return 'media';
+    if (requested === 'memory' && memoryAvailable) return 'memory';
+    return 'files';
+  });
   const tabClass = (active: boolean) => [
     'inline-flex h-8 items-center px-3 text-xs border-b-2 focus-visible:outline-2 focus-visible:outline-accent',
     active ? 'border-accent text-dark-text' : 'border-transparent text-dark-text-secondary hover:text-dark-text',
@@ -261,14 +269,17 @@
 
 <svelte:head><title>AT | Files</title></svelte:head>
 <div class="flex h-full min-h-0 min-w-0 flex-col bg-dark-base text-dark-text">
-{#if mediaAvailable}
+{#if mediaAvailable || memoryAvailable}
   <div role="tablist" aria-label="File sources" class="flex shrink-0 items-end gap-1 border-b border-dark-border px-2">
     <button role="tab" aria-selected={view === 'files'} class={tabClass(view === 'files')} onclick={() => updateRouteQuery({ view: null })}>Files</button>
-    <button role="tab" aria-selected={view === 'media'} class={tabClass(view === 'media')} onclick={() => updateRouteQuery({ view: 'media', path: null })}>Chat media</button>
+    {#if mediaAvailable}<button role="tab" aria-selected={view === 'media'} class={tabClass(view === 'media')} onclick={() => updateRouteQuery({ view: 'media', path: null })}>Chat media</button>{/if}
+    {#if memoryAvailable}<button role="tab" aria-selected={view === 'memory'} class={tabClass(view === 'memory')} onclick={() => updateRouteQuery({ view: 'memory', path: null })}>Memory</button>{/if}
   </div>
 {/if}
 {#if view === 'media'}
   <div class="flex-1 min-h-0"><MediaLibrary /></div>
+{:else if view === 'memory'}
+  <div class="flex-1 min-h-0"><MemoryLibrary /></div>
 {:else}
 <div class="flex flex-1 min-h-0 min-w-0 bg-dark-base text-dark-text">
   <!-- Main content -->

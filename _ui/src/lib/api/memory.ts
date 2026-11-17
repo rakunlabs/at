@@ -1,0 +1,81 @@
+import axios from 'axios';
+
+const api = axios.create({ baseURL: 'api/v1' });
+
+export interface MemoryVault {
+  /** "me", "shared" or "agent:<id>". */
+  id: string;
+  label: string;
+  kind: 'me' | 'shared' | 'agent';
+  writable: boolean;
+  notes: number;
+}
+
+export interface MemoryNoteSummary {
+  scope: string;
+  note: string;
+  title: string;
+  tags: string[];
+  updated?: string;
+  snippet?: string;
+}
+
+export interface MemoryNote {
+  scope: string;
+  note: string;
+  title: string;
+  frontmatter?: Record<string, unknown>;
+  body?: string;
+  tags: string[];
+  aliases?: string[];
+  links: string[];
+  created?: string;
+  updated?: string;
+}
+
+export interface MemoryLinks {
+  scope: string;
+  note: string;
+  outgoing: { scope?: string; note?: string; target: string }[];
+  unresolved: string[];
+  backlinks: MemoryNoteSummary[];
+}
+
+export interface MemoryNoteDetail {
+  note: MemoryNote;
+  raw: string;
+  links: MemoryLinks;
+  writable: boolean;
+}
+
+export async function listMemoryVaults(all = false): Promise<MemoryVault[]> {
+  const res = await api.get<{ vaults: MemoryVault[] }>('memory/vaults', { params: all ? { all: 'true' } : {} });
+  return res.data.vaults ?? [];
+}
+
+export async function listMemoryNotes(vault: string, params: { q?: string; tag?: string; folder?: string } = {}): Promise<{ notes: MemoryNoteSummary[]; total: number; vault: MemoryVault }> {
+  const clean: Record<string, string> = { vault };
+  for (const [k, v] of Object.entries(params)) if (v) clean[k] = v;
+  const res = await api.get('memory/notes', { params: clean });
+  return { notes: res.data.notes ?? [], total: res.data.total ?? 0, vault: res.data.vault };
+}
+
+export async function getMemoryNote(vault: string, note: string, scope?: string): Promise<MemoryNoteDetail> {
+  const res = await api.get<MemoryNoteDetail>('memory/note', { params: { vault, note, ...(scope ? { scope } : {}) } });
+  return res.data;
+}
+
+/** expect is the content the editor opened, '' for a new note. */
+export async function putMemoryNote(vault: string, scope: string, note: string, content: string, expect: string | null): Promise<{ note: MemoryNote; raw: string }> {
+  const res = await api.put('memory/note', { vault, scope, note, content, expect });
+  return res.data;
+}
+
+export async function deleteMemoryNote(vault: string, scope: string, note: string): Promise<void> {
+  await api.delete('memory/note', { params: { vault, scope, note } });
+}
+
+export async function resolveMemoryLink(vault: string, from: string, target: string): Promise<{ found: boolean; scope?: string; note?: string }> {
+  const res = await api.get('memory/resolve', { params: { vault, from, target } });
+  return res.data;
+}

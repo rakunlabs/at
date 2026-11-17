@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,15 +44,51 @@ type providerChannelJudge struct {
 	// ctx carries the poster's bound execution identity; calls keep its
 	// values and follow the caller's cancellation.
 	ctx context.Context
+	// fallback answers with the provider's chat model when it cannot take
+	// decisions (an OpenAI provider signed in with ChatGPT, say).
+	fallback *chatChannelJudge
+}
+
+// boundJudgeContext keeps the poster's identity from base while following
+// the caller's cancellation.
+func boundJudgeContext(ctx, base context.Context) (context.Context, func()) {
+	if base == nil {
+		return ctx, func() {}
+	}
+	bound, stop := context.WithCancel(context.WithoutCancel(base))
+	release := context.AfterFunc(ctx, stop)
+	return bound, func() { release(); stop() }
 }
 
 func (j providerChannelJudge) Noul(ctx context.Context, state string, questions map[string]string) (map[string]float64, error) {
-	if j.ctx != nil {
-		bound, stop := context.WithCancel(context.WithoutCancel(j.ctx))
-		defer stop()
-		defer context.AfterFunc(ctx, stop)()
-		ctx = bound
+	out, err := j.decide(ctx, state, questions)
+	if err != nil && j.fallback != nil && ctx.Err() == nil && decisionUnavailable(err) {
+		return j.fallback.Noul(ctx, state, questions)
 	}
+	return out, err
+}
+
+// decisionUnavailable: the provider cannot take decisions at all (ChatGPT
+// sign-in, a chat-only type) or refused the request as such (a chat model
+// sent to a decisions endpoint). Outages and rate limits are not retried
+// through chat, which would double the wait.
+func decisionUnavailable(err error) bool {
+	if errors.Is(err, service.ErrUnsupportedOperation) {
+		return true
+	}
+	var upstream *service.UpstreamError
+	if errors.As(err, &upstream) {
+		switch upstream.StatusCode {
+		case 400, 404, 405, 422, 501:
+			return true
+		}
+	}
+	return false
+}
+
+func (j providerChannelJudge) decide(ctx context.Context, state string, questions map[string]string) (map[string]float64, error) {
+	ctx, release := boundJudgeContext(ctx, j.ctx)
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, channelJudgeTimeout)
 	defer cancel()
 	qs := make(map[string]any, len(questions))
@@ -122,9 +161,14 @@ func (s *Server) channelJudgeFor(ctx context.Context) channelJudge {
 	if err != nil {
 		return nil
 	}
+	chatModel := model
+	if chatModel == "" || chatModel == "auto" {
+		chatModel = info.defaultModel
+	}
+	fallback := chatChannelJudge{provider: info.provider, model: chatModel, ctx: ctx}
 	decider, ok := info.provider.(service.DecisionProvider)
 	if !ok {
-		return nil
+		return fallback
 	}
 	if model == "" {
 		model = info.defaultModel
@@ -132,7 +176,7 @@ func (s *Server) channelJudgeFor(ctx context.Context) channelJudge {
 	if model == "" {
 		model = "auto"
 	}
-	return providerChannelJudge{provider: decider, model: model, ctx: ctx}
+	return providerChannelJudge{provider: decider, model: model, ctx: ctx, fallback: &fallback}
 }
 
 // channelJudgeState renders what the judge reads: recent messages for
@@ -318,4 +362,103 @@ func channelAloneRule(candidates []service.ChannelRef, people int, names map[ser
 		return service.ChannelRouting{By: "rule:alone", Picked: candidates, Reason: "the only person here, with " + channelHandleOf(names, candidates[0])}, true
 	}
 	return service.ChannelRouting{}, false
+}
+
+// chatChannelJudge asks a chat model for the probabilities when the judge
+// provider cannot take System 1 decisions. One short call: no tools, JSON
+// out, low temperature. Slower than a decision model, so it gets more time.
+type chatChannelJudge struct {
+	provider service.LLMProvider
+	model    string
+	ctx      context.Context
+}
+
+const channelChatJudgeTimeout = 20 * time.Second
+
+func (j chatChannelJudge) Noul(ctx context.Context, state string, questions map[string]string) (map[string]float64, error) {
+	if j.provider == nil || j.model == "" {
+		return nil, fmt.Errorf("the judge provider has no chat model")
+	}
+	ctx, release := boundJudgeContext(ctx, j.ctx)
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, channelChatJudgeTimeout)
+	defer cancel()
+	ids := make([]string, 0, len(questions))
+	for id := range questions {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var b strings.Builder
+	b.WriteString("Read the conversation and estimate, for each statement, the probability (0 to 1) that it is true of the latest message.\n\n")
+	b.WriteString(state)
+	b.WriteString("\n\nStatements:\n")
+	for _, id := range ids {
+		fmt.Fprintf(&b, "%s: %s\n", id, questions[id])
+	}
+	b.WriteString("\nAnswer with one JSON object mapping each statement ID to its probability, for example {\"")
+	b.WriteString(ids[0])
+	b.WriteString("\": 0.8}. No other text.")
+	temp := 0.0
+	resp, err := j.provider.Chat(ctx, j.model, []service.Message{
+		{Role: "system", Content: "You classify messages in a team chat. You only output JSON."},
+		{Role: "user", Content: b.String()},
+	}, nil, &service.ChatOptions{Temperature: &temp, ResponseFormat: map[string]any{"type": "json_object"}})
+	if err != nil {
+		return nil, err
+	}
+	scores, err := parseChatJudgeScores(resp.Content)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]float64, len(ids))
+	for _, id := range ids {
+		p, ok := scores[id]
+		if !ok {
+			return nil, fmt.Errorf("judge gave no probability for %q", id)
+		}
+		out[id] = p
+	}
+	return out, nil
+}
+
+// parseChatJudgeScores reads {"id": p} from a model answer, tolerating a
+// code fence or text around the object and percentages.
+func parseChatJudgeScores(text string) (map[string]float64, error) {
+	start, end := strings.IndexByte(text, '{'), strings.LastIndexByte(text, '}')
+	if start < 0 || end <= start {
+		return nil, fmt.Errorf("judge answer is not JSON")
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(text[start:end+1]), &raw); err != nil {
+		return nil, fmt.Errorf("judge answer is not JSON: %w", err)
+	}
+	out := make(map[string]float64, len(raw))
+	for id, v := range raw {
+		var p float64
+		switch t := v.(type) {
+		case float64:
+			p = t
+		case string:
+			f, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(t), "%"), 64)
+			if err != nil {
+				continue
+			}
+			p = f
+		case map[string]any:
+			f, ok := noulProbability(t)
+			if !ok {
+				continue
+			}
+			p = f
+		default:
+			continue
+		}
+		if p > 1 && p <= 100 {
+			p /= 100
+		}
+		if p >= 0 && p <= 1 {
+			out[id] = p
+		}
+	}
+	return out, nil
 }

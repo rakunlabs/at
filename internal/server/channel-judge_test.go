@@ -593,3 +593,35 @@ func TestChannelJudgeProductionPath(t *testing.T) {
 		t.Fatalf("routing: %+v", stored.Routing)
 	}
 }
+
+// TestChannelJudgeChatFallback: a judge provider that cannot take System 1
+// decisions (ChatGPT sign-in, any chat-only provider) answers through its
+// chat model instead of failing with "operation not supported by provider".
+func TestChannelJudgeChatFallback(t *testing.T) {
+	sc := newChannelScenario(t, service.ChannelPublic, "atlas", "ada")
+	sc.llm.mu.Lock()
+	sc.llm.scripts["unknown"] = []*service.LLMResponse{{Content: "```json\n{\"a0\": 0.92, \"a1\": \"10%\"}\n```", Finished: true}}
+	sc.llm.mu.Unlock()
+	if _, err := sc.f.store.SaveChannelSettings(sc.browser, service.ChannelSettings{JudgeProvider: "test", RouterEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	msg, runs := sc.post(t, "@atlas when an error comes in, ask @ada to analyse it", "", "atlas", "ada")
+	sc.settle(t, msg.ID)
+	stored, _ := sc.f.store.GetChannelMessage(sc.browser, sc.ch.ID, msg.ID)
+	if stored.Routing == nil || stored.Routing.By != "judge" {
+		t.Fatalf("routing: %+v", stored.Routing)
+	}
+	if len(runs) != 1 || runs[0].AuthorID != sc.agents["atlas"].ID {
+		t.Fatalf("runs: %+v", runs)
+	}
+}
+
+func TestParseChatJudgeScores(t *testing.T) {
+	got, err := parseChatJudgeScores("Sure: {\"need\": 0.7, \"c0\": \"85%\", \"c1\": {\"noul\": 0.1}, \"bad\": \"x\"}")
+	if err != nil || got["need"] != 0.7 || got["c0"] != 0.85 || got["c1"] != 0.1 || len(got) != 3 {
+		t.Fatalf("scores = %v, %v", got, err)
+	}
+	if _, err := parseChatJudgeScores("no json here"); err == nil {
+		t.Fatal("non-JSON accepted")
+	}
+}

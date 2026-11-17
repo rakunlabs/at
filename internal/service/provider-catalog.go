@@ -12,6 +12,9 @@ type ProviderCatalogEntry struct {
 	Reference    string   `json:"reference,omitempty"`
 	Scope        string   `json:"scope,omitempty"`
 	Type         string   `json:"type"`
+	// AuthType is the provider's auth mechanism ("" = API key, "chatgpt",
+	// "copilot", "claude-code"); never a credential.
+	AuthType     string   `json:"auth_type,omitempty"`
 	DefaultModel string   `json:"default_model"`
 	Models       []string `json:"models"`
 	Shared       bool     `json:"shared"`

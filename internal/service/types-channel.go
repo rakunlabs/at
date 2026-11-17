@@ -312,6 +312,52 @@ type ChannelMessageQuery struct {
 	Limit        int
 }
 
+// ChannelThreadReplyStorer reads agent answers kept in threads, so an agent
+// called from the timeline sees what was answered under earlier messages.
+type ChannelThreadReplyStorer interface {
+	// ListChannelAgentReplies returns, per root ID, the newest perRoot posted
+	// agent replies (oldest first) of visible threads in the channel.
+	ListChannelAgentReplies(ctx context.Context, channelID string, rootIDs []string, perRoot int) (map[string][]ChannelMessage, error)
+}
+
+// ChannelRecallStorer finds older messages related to a new one, so an agent
+// sees earlier discussion of the same subject that has left its history
+// window.
+type ChannelRecallStorer interface {
+	// RecallChannelMessages returns up to limit posted messages of the
+	// channel (timeline and threads) older than beforeID that match at least
+	// minMatch of the prefix terms, best match first.
+	RecallChannelMessages(ctx context.Context, channelID string, terms []string, minMatch int, beforeID string, limit int) ([]ChannelMessage, error)
+}
+
+// ChannelNotesMaxBytes bounds a channel's notes.
+const ChannelNotesMaxBytes = 32 << 10
+
+// ErrChannelNotesConflict: the notes changed since they were read.
+var ErrChannelNotesConflict = errors.New("the channel notes changed since they were opened")
+
+// ChannelNotes is a channel's Markdown notes (its "AGENTS.md"): standing
+// context every agent answering in the channel reads.
+type ChannelNotes struct {
+	ChannelID     string `json:"channel_id"`
+	Content       string `json:"content"`
+	Version       int64  `json:"version"`
+	UpdatedByKind string `json:"updated_by_kind,omitempty"`
+	UpdatedByID   string `json:"updated_by_id,omitempty"`
+	UpdatedAt     string `json:"updated_at,omitempty"`
+	// Filled by the handler.
+	UpdatedByName string `json:"updated_by_name,omitempty"`
+}
+
+// ChannelNotesStorer reads and writes channel notes. Reading follows channel
+// visibility; writing needs membership of an unarchived channel. byAgentID
+// attributes a write to an agent member (an agent run acting for the
+// caller); expectVersion, when set, must match the stored version.
+type ChannelNotesStorer interface {
+	GetChannelNotes(ctx context.Context, channelID string) (*ChannelNotes, error)
+	SaveChannelNotes(ctx context.Context, channelID, content string, expectVersion *int64, byAgentID string) (*ChannelNotes, error)
+}
+
 // ChannelEvent is the payload of a channel notification. It carries
 // identifiers only; subscribers re-read content under their own access.
 type ChannelEvent struct {

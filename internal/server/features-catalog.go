@@ -213,6 +213,13 @@ var featureDefinitions = []featureDefinition{
 		Parent:      service.FeatureAgents,
 	},
 	{
+		Key:         service.FeatureMemory,
+		Name:        "Agent Memory",
+		Description: "Long-term memory as Markdown notes (Obsidian style: frontmatter, [[links]], #tags, daily notes) through the memory_* tools. Each agent has its own notes and the workspace has shared ones.",
+		Group:       "workspace",
+		Parent:      service.FeatureAgents,
+	},
+	{
 		Key:         service.FeatureSkills,
 		Name:        "Skills",
 		Description: "Documentation skills, templates, resources and import/export.",
@@ -517,6 +524,7 @@ var featurePresets = []featurePreset{
 			service.FeatureAgents,
 			service.FeatureAgentHeartbeats,
 			service.FeatureDeveloperSpaces,
+			service.FeatureMemory,
 			service.FeatureSkills,
 			service.FeatureMarketplaces,
 			service.FeatureGuides,

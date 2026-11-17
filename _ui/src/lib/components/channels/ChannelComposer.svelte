@@ -160,9 +160,9 @@
             onmouseenter={() => { menuIndex = i; }}
             class={['flex w-full items-center gap-2 px-3 py-1.5 text-left', i === menuIndex ? 'bg-dark-elevated text-dark-text' : 'text-dark-text-secondary']}
           >
-            {#if c.kind === 'agent'}<Bot size={13} class="text-oc-violet" />{:else}<span class="inline-block size-[13px]"></span>{/if}
-            <span class="truncate">{c.name}</span>
-            <span class="ml-auto text-[11px] text-dark-text-muted">@{mentionHandle(c.name)}</span>
+            {#if c.kind === 'agent'}<Bot size={13} class="shrink-0 text-oc-violet" />{:else}<span class="inline-block size-[13px] shrink-0"></span>{/if}
+            <span class="min-w-0 flex-1 truncate">{c.name}</span>
+            <span class="max-w-[45%] shrink-0 truncate text-[11px] text-dark-text-muted">@{mentionHandle(c.name)}</span>
           </button>
         </li>
       {/each}

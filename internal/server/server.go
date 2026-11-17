@@ -646,7 +646,10 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 		containerManager: sandboxes,
 	}
 	if native != nil {
-		native.OnUserDeleted = s.removeDeveloperHome
+		native.OnUserDeleted = func(ctx context.Context, userID string) {
+			s.removeDeveloperHome(ctx, userID)
+			s.removeUserMemory(userID)
+		}
 	}
 	// Validated at config load; an error here leaves the zero resolver, which
 	// trusts no proxy.
@@ -1221,6 +1224,12 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	apiGroup.POST("/v1/developer-space/git/push", s.DeveloperGitPushAPI)
 	// The coding agent runs in Chats; these are its Developer Space tools.
 	apiGroup.GET("/v1/developer-space/tools", s.DeveloperToolListAPI)
+	apiGroup.GET("/v1/memory/vaults", s.ListMemoryVaultsAPI)
+	apiGroup.GET("/v1/memory/notes", s.ListMemoryNotesAPI)
+	apiGroup.GET("/v1/memory/note", s.GetMemoryNoteAPI)
+	apiGroup.PUT("/v1/memory/note", s.PutMemoryNoteAPI)
+	apiGroup.DELETE("/v1/memory/note", s.DeleteMemoryNoteAPI)
+	apiGroup.GET("/v1/memory/resolve", s.ResolveMemoryLinkAPI)
 	apiGroup.POST("/v1/developer-space/tools/call", s.DeveloperToolCallAPI)
 
 	// Issue comments

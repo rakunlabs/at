@@ -12,6 +12,8 @@ export interface InfoProvider {
   reference?: string;
   scope?: 'personal' | 'workspace' | 'global';
   type: string;
+  /** '' = API key; 'chatgpt' | 'copilot' | 'claude-code' for subscription sign-in. */
+  auth_type?: string;
   default_model: string;
   models: string[];
   /** Per-model reasoning efforts; only models with a known answer are present. */

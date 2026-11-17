@@ -26,6 +26,6 @@ export function builtinGroupLabel(key: string): string {
   return builtinFamilies.find(f => f.key === key)?.label
     || ({ files: 'Files', tasks: 'Tasks', organizations: 'Organizations', workflow_builder: 'Workflows',
       provider_setup: 'Providers', external_connections: 'Connections', mcp_servers: 'MCP',
-      llm_traces: 'Traces', api_tokens: 'API tokens', helpers: 'Helpers' } as Record<string, string>)[key]
+      llm_traces: 'Traces', api_tokens: 'API tokens', memory: 'Memory', helpers: 'Helpers' } as Record<string, string>)[key]
     || key.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 }

@@ -55,10 +55,12 @@ const (
 	FeatureAudioTranscription = "audio_transcription"
 	FeatureAgentHeartbeats    = "agent_heartbeats"
 	FeatureDeveloperSpaces    = "developer_spaces"
-	FeatureSkills             = "skills"
-	FeatureMarketplaces       = "marketplaces"
-	FeatureGuides             = "guides"
-	FeatureVariables          = "variables"
+	// FeatureMemory gates the memory_* tools: agents' Markdown note vault.
+	FeatureMemory       = "memory"
+	FeatureSkills       = "skills"
+	FeatureMarketplaces = "marketplaces"
+	FeatureGuides       = "guides"
+	FeatureVariables    = "variables"
 
 	// Automation.
 	FeatureWorkflowBuilder = "workflow_builder"

@@ -137,6 +137,26 @@ export async function updateChannel(id: string, body: { name?: string; topic?: s
   return (await api.patch<Channel>(`/channels/${id}`, body)).data;
 }
 
+export interface ChannelNotes {
+  channel_id: string;
+  content: string;
+  /** 0 while the channel has no notes. */
+  version: number;
+  updated_by_kind?: 'user' | 'agent';
+  updated_by_id?: string;
+  updated_by_name?: string;
+  updated_at?: string;
+}
+
+export async function getChannelNotes(id: string): Promise<ChannelNotes> {
+  return (await api.get<ChannelNotes>(`/channels/${id}/notes`)).data;
+}
+
+/** version is the one the editor opened; a stale one answers 409. */
+export async function saveChannelNotes(id: string, content: string, version: number): Promise<ChannelNotes> {
+  return (await api.put<ChannelNotes>(`/channels/${id}/notes`, { content, version })).data;
+}
+
 export async function joinChannel(id: string): Promise<void> {
   await api.post(`/channels/${id}/join`);
 }

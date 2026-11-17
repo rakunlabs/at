@@ -174,3 +174,17 @@ test('channel routes match the server form', async () => {
   assert.equal(channelPlace({ kind: 'dm', name: 'x' }), 'Direct message');
   assert.equal(channelPlace({ kind: 'public', name: 'ops' }), '#ops');
 });
+
+test('judge choices say how each provider answers', async () => {
+  const { judgeChoices } = await import(await moduleURL(new URL('../src/lib/helper/channels.ts', import.meta.url)));
+  const got = judgeChoices([
+    { key: 'codex', type: 'openai', auth_type: 'chatgpt', models: ['gpt-5.5-mini'] },
+    { key: 'openai', type: 'openai', models: ['gpt-6-luna'] },
+    { key: 'laya', type: 'systemone' },
+  ]);
+  assert.deepEqual(got.map(c => [c.value, c.label]), [
+    ['laya', 'decision service'],
+    ['openai', 'OpenAI Decisions API'],
+    ['codex/gpt-5.5-mini', 'chat model (chatgpt sign-in)'],
+  ]);
+});

@@ -58,6 +58,14 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"POST", "/developer-space/git/push", "agents.execute", "", ""},
 		{"GET", "/developer-space/tools", "agents.read", "", ""},
 		{"POST", "/developer-space/tools/call", "agents.execute", "", ""},
+		// Memory notes: agents.read reads, agents.execute changes; which
+		// vaults may be read or changed is decided per agent in memory-api.go.
+		{"GET", "/memory/vaults", "agents.read", "", ""},
+		{"GET", "/memory/notes", "agents.read", "", ""},
+		{"GET", "/memory/note", "agents.read", "", ""},
+		{"PUT", "/memory/note", "agents.execute", "", ""},
+		{"DELETE", "/memory/note", "agents.execute", "", ""},
+		{"GET", "/memory/resolve", "agents.read", "", ""},
 		{"GET", "/trace-export", "workspace.write", "", ""},
 		{"PUT", "/trace-export", "workspace.write", "", ""},
 		{"POST", "/trace-export/test", "workspace.write", "", ""},
@@ -271,6 +279,8 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"PUT", "/channels/settings", "workspace.read", "", ""},
 		{"GET", "/channels/{id}", "workspace.read", "", ""},
 		{"PATCH", "/channels/{id}", "workspace.read", "", ""},
+		{"GET", "/channels/{id}/notes", "workspace.read", "", ""},
+		{"PUT", "/channels/{id}/notes", "workspace.read", "", ""},
 		{"POST", "/channels/{id}/join", "workspace.read", "", ""},
 		{"POST", "/channels/{id}/members", "workspace.read", "", ""},
 		{"DELETE", "/channels/{id}/members/{kind}/{member}", "workspace.read", "", ""},

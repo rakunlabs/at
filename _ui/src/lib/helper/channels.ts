@@ -328,3 +328,53 @@ export function channelRoute(id: string, opts: { thread?: string; message?: stri
 export function channelPlace(ch: { kind: string; name: string }): string {
   return ch.kind === 'dm' ? 'Direct message' : '#' + ch.name;
 }
+
+/** A judge picker entry: how the provider will answer, so the choice is informed. */
+export interface JudgeChoice {
+  value: string;
+  label: string;
+  hint: string;
+  rank: number;
+}
+
+interface JudgeProviderLike {
+  key: string;
+  reference?: string;
+  type: string;
+  auth_type?: string;
+  models?: string[];
+}
+
+/**
+ * Judge options in the order they should be preferred: System 1 services,
+ * then OpenAI with an API key (Decisions API), then everything else, which
+ * answers through its chat model. A subscription sign-in (ChatGPT/Codex,
+ * Copilot, Claude Code) reaches no decisions endpoint, so it is labelled as
+ * chat and costs subscription usage.
+ */
+export function judgeChoices(providers: JudgeProviderLike[]): JudgeChoice[] {
+  const out: JudgeChoice[] = [];
+  for (const p of providers) {
+    const key = p.reference || p.key;
+    const subscription = !!p.auth_type;
+    let label: string, hint: string, rank: number;
+    if (p.type === 'systemone') {
+      label = 'decision service'; rank = 0;
+      hint = 'one System 1 call per message, typically well under a second.';
+    } else if (p.type === 'openai' && !subscription) {
+      label = 'OpenAI Decisions API'; rank = 1;
+      hint = 'one gpt-6-luna decision call per message (API key, billed per token).';
+    } else {
+      label = subscription ? `chat model (${p.auth_type} sign-in)` : 'chat model'; rank = 2;
+      hint = subscription
+        ? 'no decisions endpoint for subscription sign-in, so each judgement is a short chat call counted against the subscription. Pick a small, fast model.'
+        : 'each judgement is a short chat call to this model. Pick a small, fast one.';
+    }
+    if (rank === 2 && p.models?.length) {
+      for (const m of p.models) out.push({ value: `${key}/${m}`, label, hint, rank });
+    } else {
+      out.push({ value: key, label, hint, rank });
+    }
+  }
+  return out.sort((a, b) => a.rank - b.rank);
+}

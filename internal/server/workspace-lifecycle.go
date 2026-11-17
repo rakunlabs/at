@@ -124,6 +124,9 @@ func (s *Server) DeleteWorkspaceAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	result := map[string]any{"deleted": true, "workspace_id": deleted.WorkspaceID}
+	if err := removeWorkspaceMemory(deleted.WorkspaceID); err != nil {
+		slog.Error("workspace deleted but its memory notes could not be removed", "workspace_id", deleted.WorkspaceID, "error", err)
+	}
 	if err := s.removeWorkspaceFiles(deleted.WorkspaceID); err != nil {
 		slog.Error("workspace deleted but file cleanup failed", "workspace_id", deleted.WorkspaceID, "error", err)
 		result["cleanup_warning"] = "Workspace records were deleted, but its execution files could not be removed. Ask the operator to clean up the workspace directory."

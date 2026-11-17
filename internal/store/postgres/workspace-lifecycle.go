@@ -18,7 +18,7 @@ var workspaceDeletionTables = []string{
 	"mcp_oauth_pending", "cron_run_logs", "cron_runs",
 	"workflow_executions", "workflow_runs", "webhook_deliveries", "trigger_webhook_routes", "webhook_server_workspaces",
 	"developer_spaces",
-	"channel_reactions", "channel_files", "channel_push_subscriptions", "channel_approvals", "channel_developer_state", "channel_messages", "channel_members", "channels", "channel_settings",
+	"channel_notes", "channel_reactions", "channel_files", "channel_push_subscriptions", "channel_approvals", "channel_developer_state", "channel_messages", "channel_members", "channels", "channel_settings",
 	"chat_shares",
 	"storage_objects",
 	"execution_service_bindings", "execution_provenance", "execution_policies",

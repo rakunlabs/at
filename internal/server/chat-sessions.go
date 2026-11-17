@@ -863,6 +863,11 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 	if tool := channelConsultTool(ctx, channelConsult); tool != nil {
 		baseLLMTools = append(baseLLMTools, *tool)
 	}
+	// Every channel run may update the channel's notes.
+	channelRun, inChannel := channelRunFromContext(ctx)
+	if inChannel {
+		baseLLMTools = append(baseLLMTools, channelNotesTool)
+	}
 	// Developer Space tools in a channel run; a name another source already
 	// uses keeps that source.
 	channelDeveloper := channelDeveloperFromContext(ctx)
@@ -1424,6 +1429,8 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 				// The developer tools carry their own timeouts (a clone may
 				// take ten minutes, a command up to ten).
 				result = s.channelDeveloperCall(ctx, channelDeveloper, tc.Name, tc.Arguments)
+			} else if inChannel && tc.Name == channelNotesToolName {
+				result, callErr = s.updateChannelNotes(ctx, channelRun.channelID, agent.ID, tc.Arguments)
 			} else if channelConsult != nil && tc.Name == channelConsultToolName {
 				result, callErr = s.consultChannelAgent(ctx, channelConsult, agent.ID, tc.Arguments, observationContext, toolObsID)
 			} else if session.Config.OrganizationChat && isOrganizationChatTool(tc.Name) {

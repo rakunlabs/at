@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { push, router } from 'svelte-spa-router';
-  import { Hash, Lock, Plus, Search, X, Loader2, Users, Archive, ArchiveRestore, LogOut, Bot, UserPlus, MessageSquare, PanelLeft, ArrowLeft, Pencil, Settings2, Inbox, ShieldQuestion, AtSign, Bell } from 'lucide-svelte';
+  import { Hash, Lock, Plus, Search, X, Loader2, Users, Archive, ArchiveRestore, LogOut, Bot, UserPlus, MessageSquare, PanelLeft, ArrowLeft, Pencil, Settings2, Inbox, ShieldQuestion, AtSign, Bell, NotebookPen } from 'lucide-svelte';
   import { storeNavbar } from '@/lib/store/store.svelte';
   import { storeAuth } from '@/lib/store/auth.svelte';
   import { addToast } from '@/lib/store/toast.svelte';
@@ -19,10 +19,11 @@
   import { formatMessageTime } from '@/lib/helper/format';
   import { getInfo } from '@/lib/api/gateway';
   import { isNativeAdmin } from '@/lib/store/auth.svelte';
-  import { ChannelSocket, channelTitle, mergeMessages, toggleReaction, snippetParts, channelRoute, channelPlace, type MentionCandidate, type SocketEvent } from '@/lib/helper/channels';
+  import { judgeChoices, type JudgeChoice, ChannelSocket, channelTitle, mergeMessages, toggleReaction, snippetParts, channelRoute, channelPlace, type MentionCandidate, type SocketEvent } from '@/lib/helper/channels';
   import ChannelMessageList from '@/lib/components/channels/ChannelMessageList.svelte';
   import ChannelComposer from '@/lib/components/channels/ChannelComposer.svelte';
   import ChannelNotifications from '@/lib/components/channels/ChannelNotifications.svelte';
+  import ChannelNotesPanel from '@/lib/components/channels/ChannelNotesPanel.svelte';
 
   interface Props { params?: { id?: string } }
   let { params = {} }: Props = $props();
@@ -56,8 +57,62 @@
   let loadingThread = $state(false);
   let threadEl = $state<HTMLDivElement | null>(null);
 
+  // Thread panel width (desktop only), resizable from its left edge.
+  const THREAD_WIDTH_KEY = 'at.channels.thread-width';
+  const THREAD_WIDTH_DEFAULT = 448;
+  const THREAD_WIDTH_MIN = 320;
+  let threadPanel = $state<HTMLElement | null>(null);
+  let threadWidth = $state(readThreadWidth());
+  let resizingThread = $state(false);
+
+  function readThreadWidth(): number {
+    const n = Number(localStorage.getItem(THREAD_WIDTH_KEY));
+    return Number.isFinite(n) && n >= THREAD_WIDTH_MIN ? n : THREAD_WIDTH_DEFAULT;
+  }
+
+  function clampThreadWidth(w: number): number {
+    // Keep at least 320px for the channel timeline next to it.
+    const room = (threadPanel?.parentElement?.clientWidth ?? window.innerWidth) - 320;
+    return Math.round(Math.max(THREAD_WIDTH_MIN, Math.min(w, Math.max(THREAD_WIDTH_MIN, room))));
+  }
+
+  function setThreadWidth(w: number) {
+    threadWidth = clampThreadWidth(w);
+    localStorage.setItem(THREAD_WIDTH_KEY, String(threadWidth));
+  }
+
+  function startThreadResize(e: PointerEvent) {
+    if (e.button !== 0 || !threadPanel) return;
+    e.preventDefault();
+    const handle = e.currentTarget as HTMLElement;
+    handle.setPointerCapture(e.pointerId);
+    const right = threadPanel.getBoundingClientRect().right;
+    resizingThread = true;
+    const move = (ev: PointerEvent) => setThreadWidth(right - ev.clientX);
+    const end = () => {
+      resizingThread = false;
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', end);
+      handle.removeEventListener('pointercancel', end);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  }
+
+  function threadResizeKey(e: KeyboardEvent) {
+    const step = e.shiftKey ? 64 : 16;
+    if (e.key === 'ArrowLeft') setThreadWidth(threadWidth + step);
+    else if (e.key === 'ArrowRight') setThreadWidth(threadWidth - step);
+    else if (e.key === 'Home') setThreadWidth(THREAD_WIDTH_DEFAULT);
+    else return;
+    e.preventDefault();
+  }
+
   let progress = $state<Record<string, string>>({});
   let showMembers = $state(false);
+  let showNotes = $state(false);
+  let notesRefresh = $state(0);
   let dialog = $state<'' | 'create' | 'dm' | 'browse' | 'add' | 'settings' | 'notifications'>('');
   let showInbox = $state(false);
   // Message search results (null: not searching).
@@ -71,7 +126,8 @@
   let settings = $state<ChannelSettings | null>(null);
   let judgeDraft = $state('');
   let routerDraft = $state(true);
-  let judgeOptions = $state<string[]>([]);
+  let judgeOptions = $state<JudgeChoice[]>([]);
+  const selectedJudge = $derived(judgeOptions.find(o => o.value === judgeDraft));
   let savingSettings = $state(false);
   const canConfigure = $derived(isNativeAdmin() || can('workspace.write'));
   let editingTopic = $state(false);
@@ -146,6 +202,7 @@
     if (!id) { current = null; messages = []; return; }
     threadRoot = null;
     showMembers = false;
+    showNotes = false;
     editingTopic = false;
     loadingMessages = true;
     stickToBottom = true;
@@ -201,6 +258,7 @@
     if (threadRoot?.id !== root.id) threadMessages = [];
     threadRoot = root;
     showMembers = false;
+    showNotes = false;
     loadingThread = true;
     try {
       const list = await listChannelMessages(root.channel_id, { thread: root.id, limit: 100 });
@@ -295,6 +353,7 @@
       case 'member.changed':
       case 'channel.updated':
         scheduleChannelRefresh();
+        if (current && chID === current.id) notesRefresh++;
         if (current && chID === current.id) {
           const ch = await getChannel(chID).catch(() => null);
           if (ch) current = ch;
@@ -531,7 +590,10 @@
       settings = null;
     }
     try {
-      judgeOptions = ((await getInfo()).providers || []).filter(p => p.type === 'systemone' || p.type === 'openai').map(p => p.key);
+      // Decision providers first: they answer in one fast call; any other
+      // provider answers through its chat model.
+      const providers = (await getInfo()).providers || [];
+      judgeOptions = judgeChoices(providers);
     } catch {
       judgeOptions = [];
     }
@@ -876,7 +938,10 @@
             </button>
           {/if}
         {:else}<div class="flex-1"></div>{/if}
-        <button onclick={() => { showMembers = !showMembers; threadRoot = null; }} aria-pressed={showMembers} class="ml-auto inline-flex h-9 items-center gap-1.5 px-2 text-xs text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text" title="Members">
+        <button onclick={() => { showNotes = !showNotes; showMembers = false; threadRoot = null; }} aria-pressed={showNotes} class={['ml-auto inline-flex h-9 items-center gap-1.5 px-2 text-xs hover:bg-dark-elevated hover:text-dark-text', showNotes ? 'text-dark-text' : 'text-dark-text-secondary']} title="Channel notes: standing context every agent here reads">
+          <NotebookPen size={14} /><span class="hidden lg:inline">Notes</span>
+        </button>
+        <button onclick={() => { showMembers = !showMembers; showNotes = false; threadRoot = null; }} aria-pressed={showMembers} class="inline-flex h-9 items-center gap-1.5 px-2 text-xs text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text" title="Members">
           <Users size={14} /> {current.members?.length ?? current.member_count}
         </button>
       </header>
@@ -921,7 +986,21 @@
         </div>
 
         {#if threadRoot}
-          <aside class="flex w-full min-w-0 flex-col border-l border-dark-border md:w-96 lg:w-[28rem] max-md:absolute max-md:inset-0 max-md:z-20 max-md:bg-dark-base" aria-label="Thread">
+          <aside bind:this={threadPanel} style:--thread-w={`${threadWidth}px`} class="flex w-full min-w-0 shrink-0 flex-col border-l border-dark-border md:relative md:w-(--thread-w) max-md:absolute max-md:inset-0 max-md:z-20 max-md:bg-dark-base" aria-label="Thread">
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize thread"
+              aria-valuenow={threadWidth}
+              aria-valuemin={THREAD_WIDTH_MIN}
+              tabindex="0"
+              title="Drag to resize · double-click to reset"
+              onpointerdown={startThreadResize}
+              ondblclick={() => setThreadWidth(THREAD_WIDTH_DEFAULT)}
+              onkeydown={threadResizeKey}
+              class={['absolute inset-y-0 -left-1 z-10 hidden w-2 cursor-col-resize touch-none select-none md:block hover:bg-accent/40 focus-visible:bg-accent/40 focus-visible:outline-none', resizingThread ? 'bg-accent/60' : '']}
+            ></div>
             <header class="flex h-11 shrink-0 items-center justify-between border-b border-dark-border px-3">
               <h2 class="text-sm font-medium text-dark-text">Thread</h2>
               <button onclick={() => { threadRoot = null; }} aria-label="Close thread" class="flex size-8 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated"><X size={15} /></button>
@@ -940,6 +1019,10 @@
             {#if !current.archived_at && !threadRoot.deleted_at && threadRoot.created_at}
               {#key threadRoot.id}<ChannelComposer members={mentionMembers} placeholder="Reply…" label="Reply in thread" channelId={current?.id} onsend={(content, mentions, files) => send(content, mentions, files, threadRoot?.id)} />{/key}
             {/if}
+          </aside>
+        {:else if showNotes}
+          <aside style:--thread-w={`${threadWidth}px`} class="flex w-full min-w-0 shrink-0 flex-col border-l border-dark-border md:w-(--thread-w) max-md:absolute max-md:inset-0 max-md:z-20 max-md:bg-dark-base" aria-label="Channel notes">
+            {#key current.id}<ChannelNotesPanel channel={current} refresh={notesRefresh} onclose={() => { showNotes = false; }} />{/key}
           </aside>
         {:else if showMembers}
           <aside class="flex w-full min-w-0 flex-col border-l border-dark-border md:w-72 max-md:absolute max-md:inset-0 max-md:z-20 max-md:bg-dark-base" aria-label="Members">
@@ -1042,13 +1125,13 @@
               <p><span class="text-dark-text">Agents</span> may hand work to each other by mentioning one; after 4 hand-offs without a person, mentions stop waking agents.</p>
               <p><span class="text-dark-text">Messages that mention nobody</span> go to agent members marked <em>auto</em> in the member list, if the judge reads the message as theirs. Without a judge, only a reply in a thread an agent answered, or a person alone with one auto agent, gets an answer. Agents picked this way may stay silent.</p>
             </div>
-            <label class="block space-y-1"><span class="text-xs text-dark-text-secondary">Judge (System 1 decision provider)</span>
+            <label class="block space-y-1"><span class="text-xs text-dark-text-secondary">Judge</span>
               <select bind:value={judgeDraft} disabled={!canConfigure} class="h-9 w-full border border-dark-border bg-dark-base px-2 text-sm text-dark-text">
                 <option value="">None — rules only</option>
-                {#each judgeOptions as key (key)}<option value={key}>{key}</option>{/each}
-                {#if judgeDraft && !judgeOptions.includes(judgeDraft)}<option value={judgeDraft}>{judgeDraft}</option>{/if}
+                {#each judgeOptions as o (o.value)}<option value={o.value}>{o.value} — {o.label}</option>{/each}
+                {#if judgeDraft && !judgeOptions.some(o => o.value === judgeDraft)}<option value={judgeDraft}>{judgeDraft}</option>{/if}
               </select>
-              <span class="text-[11px] text-dark-text-muted">A decision provider: type <code>systemone</code> (Laya or TypeSafe Jev), or an OpenAI provider with an API key (gpt-6-luna; ChatGPT sign-in cannot be used). Each decision is one fast call billed like any other.{judgeOptions.length ? '' : ' None is configured yet; add one under Model Providers.'}</span>
+              <span class="text-[11px] text-dark-text-muted">Fastest with a decision provider: type <code>systemone</code> (Laya or TypeSafe Jev), or an OpenAI provider with an API key (gpt-6-luna). Any other provider or model works too: it answers through a short chat call, so pick a small, fast model. Each judgement is billed like any other call.{judgeOptions.length ? '' : ' No provider is configured yet; add one under Model Providers.'}{#if selectedJudge} <span class="block mt-1 text-dark-text-secondary">{selectedJudge.label}: {selectedJudge.hint}</span>{/if}</span>
             </label>
             <label class="flex items-start gap-2 text-sm">
               <input type="checkbox" bind:checked={routerDraft} disabled={!canConfigure} class="mt-1" />

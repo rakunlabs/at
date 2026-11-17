@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -441,4 +442,230 @@ func (p *channelEchoProvider) requestFor(role string) (system, transcript string
 		}
 	}
 	return system, transcript
+}
+
+// TestChannelHistoryIncludesThreadAnswers: a mention in a channel is answered
+// in a thread, so the next mention from the timeline must still see that
+// answer (as the agent's own turn), and a long newest message is shortened
+// rather than leaving the agent with no history.
+func TestChannelHistoryIncludesThreadAnswers(t *testing.T) {
+	f := newMachineFixture(t)
+	if _, err := f.store.CreateProvider(f.ctx, service.ProviderRecord{Key: "test", Config: config.LLMConfig{Type: "openai", Model: "test", APIKey: "fixture"}}); err != nil {
+		t.Fatal(err)
+	}
+	llm := &channelEchoProvider{}
+	f.s.providerFactory = func(config.LLMConfig) (service.LLMProvider, error) { return llm, nil }
+	tester, err := f.store.CreateAgent(f.ctx, service.Agent{Name: "tester", Config: service.AgentConfig{Provider: "test", Model: "test", SystemPrompt: "ROLE=tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewer, err := f.store.CreateAgent(f.ctx, service.Agent{Name: "reviewer", Config: service.AgentConfig{Provider: "test", Model: "test", SystemPrompt: "ROLE=reviewer"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.channelHub = newChannelHub()
+	admin, _ := service.AccessPrincipalFromContext(f.ctx)
+	browser := service.WithAccessPrincipal(t.Context(), admin)
+	ch, err := f.store.CreateChannel(browser, service.Channel{Kind: service.ChannelPublic, Name: "memory"},
+		[]service.ChannelRef{{Kind: service.ChannelMemberAgent, ID: tester.ID}, {Kind: service.ChannelMemberAgent, ID: reviewer.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(content string, mentions ...*service.Agent) {
+		t.Helper()
+		refs := []map[string]string{}
+		for _, a := range mentions {
+			refs = append(refs, map[string]string{"kind": "agent", "id": a.ID})
+		}
+		w := channelRequest(t, browser, f.s.PostChannelMessageAPI, http.MethodPost, "/", map[string]any{"content": content, "mentions": refs}, map[string]string{"id": ch.ID})
+		var out struct {
+			Runs []service.ChannelMessage `json:"runs"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		if len(out.Runs) != len(mentions) {
+			t.Fatalf("runs: %s", w.Body.String())
+		}
+		for _, r := range out.Runs {
+			if msg := waitChannelMessage(t, f.store, browser, ch.ID, r.ID); msg.Status != service.ChannelMessagePosted {
+				t.Fatalf("run failed: %+v", msg)
+			}
+		}
+	}
+
+	post("@tester run the smoke tests", tester)
+	post("@reviewer look at the diff", reviewer)
+	post("@tester what did you find?", tester)
+	_, transcript := llm.requestFor("ROLE=tester")
+	if !strings.Contains(transcript, "[machine-admin]: @tester run the smoke tests\nassistant: answer from ROLE=tester") {
+		t.Fatalf("own thread answer missing: %s", transcript)
+	}
+	if !strings.Contains(transcript, "[reviewer (agent)]: answer from ROLE=reviewer") {
+		t.Fatalf("other agent's thread answer missing: %s", transcript)
+	}
+
+	post(strings.Repeat("x", channelHistoryBytes+4096))
+	post("@tester summarise", tester)
+	_, transcript = llm.requestFor("ROLE=tester")
+	if !strings.Contains(transcript, strings.TrimPrefix(channelClippedNote, "\n")) {
+		t.Fatalf("long newest message was not shortened: %.200s", transcript)
+	}
+	if len(transcript) > channelHistoryBytes+1024 {
+		t.Fatalf("history exceeds budget: %d bytes", len(transcript))
+	}
+}
+
+// TestChannelNotes: members edit the notes with a version check, every agent
+// run gets them in its system prompt, and an agent can update them (written
+// as the agent).
+func TestChannelNotes(t *testing.T) {
+	f := newMachineFixture(t)
+	if _, err := f.store.CreateProvider(f.ctx, service.ProviderRecord{Key: "test", Config: config.LLMConfig{Type: "openai", Model: "test", APIKey: "fixture"}}); err != nil {
+		t.Fatal(err)
+	}
+	llm := &channelNotesProvider{}
+	f.s.providerFactory = func(config.LLMConfig) (service.LLMProvider, error) { return llm, nil }
+	scribe, err := f.store.CreateAgent(f.ctx, service.Agent{Name: "scribe", Config: service.AgentConfig{Provider: "test", Model: "test", SystemPrompt: "ROLE=scribe"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.channelHub = newChannelHub()
+	admin, _ := service.AccessPrincipalFromContext(f.ctx)
+	browser := service.WithAccessPrincipal(t.Context(), admin)
+	ch, err := f.store.CreateChannel(browser, service.Channel{Kind: service.ChannelPublic, Name: "notes"}, []service.ChannelRef{{Kind: service.ChannelMemberAgent, ID: scribe.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{"id": ch.ID}
+
+	w := channelRequest(t, browser, f.s.GetChannelNotesAPI, http.MethodGet, "/", nil, ids)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"version":0`) {
+		t.Fatalf("empty notes: %d %s", w.Code, w.Body.String())
+	}
+	w = channelRequest(t, browser, f.s.SaveChannelNotesAPI, http.MethodPut, "/", map[string]any{"content": "Answer in Turkish.", "version": 0}, ids)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"version":1`) {
+		t.Fatalf("save: %d %s", w.Code, w.Body.String())
+	}
+	if w = channelRequest(t, browser, f.s.SaveChannelNotesAPI, http.MethodPut, "/", map[string]any{"content": "stale", "version": 0}, ids); w.Code != http.StatusConflict {
+		t.Fatalf("stale save: %d", w.Code)
+	}
+
+	w = channelRequest(t, browser, f.s.PostChannelMessageAPI, http.MethodPost, "/", map[string]any{
+		"content": "@scribe remember that releases are on Fridays", "mentions": []map[string]string{{"kind": "agent", "id": scribe.ID}},
+	}, ids)
+	var out struct {
+		Runs []service.ChannelMessage `json:"runs"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if len(out.Runs) != 1 {
+		t.Fatalf("runs: %s", w.Body.String())
+	}
+	if msg := waitChannelMessage(t, f.store, browser, ch.ID, out.Runs[0].ID); msg.Status != service.ChannelMessagePosted {
+		t.Fatalf("run: %+v", msg)
+	}
+	if !strings.Contains(llm.system(), "<channel_notes>\nAnswer in Turkish.\n</channel_notes>") {
+		t.Fatalf("notes not in system prompt: %s", llm.system())
+	}
+	notes, err := f.store.GetChannelNotes(browser, ch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notes.Content != "Answer in Turkish.\n- Releases are on Fridays." || notes.UpdatedByKind != service.ChannelMemberAgent || notes.UpdatedByID != scribe.ID || notes.Version != 2 {
+		t.Fatalf("agent update: %+v", notes)
+	}
+}
+
+// channelNotesProvider calls channel_notes_update once, then answers.
+type channelNotesProvider struct {
+	mu   sync.Mutex
+	sys  string
+	done bool
+}
+
+func (p *channelNotesProvider) Chat(_ context.Context, _ string, messages []service.Message, tools []service.Tool, _ *service.ChatOptions) (*service.LLMResponse, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, m := range messages {
+		if text, _ := m.Content.(string); m.Role == "system" {
+			p.sys = text
+		}
+	}
+	if !p.done {
+		for _, tool := range tools {
+			if tool.Name == channelNotesToolName {
+				p.done = true
+				return &service.LLMResponse{ToolCalls: []service.ToolCall{{ID: "c1", Name: channelNotesToolName, Arguments: map[string]any{"content": "Answer in Turkish.\n- Releases are on Fridays."}}}}, nil
+			}
+		}
+	}
+	return &service.LLMResponse{Content: "Noted.", Finished: true}, nil
+}
+
+func (p *channelNotesProvider) system() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sys
+}
+
+func TestChannelRecallTerms(t *testing.T) {
+	got := channelRecallTerms("@ops-bot Kubernetes migration'ı ne zaman yapıyorduk? https://x.io/a bir de 2024")
+	want := []string{"kuberne", "yapıyor", "migrati", "zaman"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("terms = %v, want %v", got, want)
+	}
+	if got := channelRecallTerms("tamam, teşekkürler!"); len(got) != 0 {
+		t.Fatalf("stopwords only: %v", got)
+	}
+}
+
+// TestChannelRecall: a subject discussed before the history window is
+// brought back into the prompt when a new message returns to it, and an
+// unrelated message brings nothing.
+func TestChannelRecall(t *testing.T) {
+	f := newMachineFixture(t)
+	if _, err := f.store.CreateProvider(f.ctx, service.ProviderRecord{Key: "test", Config: config.LLMConfig{Type: "openai", Model: "test", APIKey: "fixture"}}); err != nil {
+		t.Fatal(err)
+	}
+	llm := &channelNotesProvider{done: true}
+	f.s.providerFactory = func(config.LLMConfig) (service.LLMProvider, error) { return llm, nil }
+	ops, err := f.store.CreateAgent(f.ctx, service.Agent{Name: "ops", Config: service.AgentConfig{Provider: "test", Model: "test", SystemPrompt: "ROLE=ops"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.channelHub = newChannelHub()
+	admin, _ := service.AccessPrincipalFromContext(f.ctx)
+	browser := service.WithAccessPrincipal(t.Context(), admin)
+	ch, err := f.store.CreateChannel(browser, service.Channel{Kind: service.ChannelPublic, Name: "recall"}, []service.ChannelRef{{Kind: service.ChannelMemberAgent, ID: ops.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.PostChannelMessage(browser, service.ChannelMessage{ChannelID: ch.ID, Content: "We decided to run the postgres migration on the staging cluster every Friday."}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < channelHistoryMessages+5; i++ {
+		if _, err := f.store.PostChannelMessage(browser, service.ChannelMessage{ChannelID: ch.ID, Content: fmt.Sprintf("lunch order number %d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask := func(content string) string {
+		t.Helper()
+		w := channelRequest(t, browser, f.s.PostChannelMessageAPI, http.MethodPost, "/", map[string]any{
+			"content": content, "mentions": []map[string]string{{"kind": "agent", "id": ops.ID}},
+		}, map[string]string{"id": ch.ID})
+		var out struct {
+			Runs []service.ChannelMessage `json:"runs"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		if len(out.Runs) != 1 {
+			t.Fatalf("runs: %s", w.Body.String())
+		}
+		waitChannelMessage(t, f.store, browser, ch.ID, out.Runs[0].ID)
+		return llm.system()
+	}
+	sys := ask("@ops when does the staging migration happen?")
+	if !strings.Contains(sys, "## Earlier in this channel") || !strings.Contains(sys, "postgres migration on the staging cluster every Friday") {
+		t.Fatalf("recall missing: %s", sys)
+	}
+	if sys := ask("@ops what is the weather like?"); strings.Contains(sys, "## Earlier in this channel") {
+		t.Fatalf("unrelated message recalled: %s", sys)
+	}
 }
