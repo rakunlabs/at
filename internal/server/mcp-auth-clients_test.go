@@ -70,7 +70,7 @@ func TestMCPAuthClientMetadataDocument(t *testing.T) {
 	doc := service.MCPAuthClientMetadata{ClientID: clientID, ClientName: "Example App", RedirectURIs: []string{redirect}, TokenEndpointAuthMethod: "none"}
 	var fail atomic.Bool
 	prev := mcpAuthMetadataFetch
-	mcpAuthMetadataFetch = func(_ context.Context, id string) (*mcpAuthMetadataResult, error) {
+	mcpAuthMetadataFetch = func(_ context.Context, _ string, id string) (*mcpAuthMetadataResult, error) {
 		fetches.Add(1)
 		if fail.Load() {
 			return nil, errors.New("unreachable")
@@ -197,7 +197,7 @@ func TestMCPAuthClientMetadataRefusesPrivateAddresses(t *testing.T) {
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	defer internal.Close()
-	if _, err := fetchMCPAuthClientMetadata(t.Context(), internal.URL+"/client.json"); err == nil || !strings.Contains(err.Error(), "non-public") {
+	if _, err := fetchMCPAuthClientMetadata(t.Context(), "", internal.URL+"/client.json"); err == nil || !strings.Contains(err.Error(), "non-public") {
 		t.Fatalf("loopback metadata fetched: %v", err)
 	}
 }

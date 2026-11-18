@@ -291,6 +291,11 @@ type LLMConfig struct {
 	// split a call to satisfy an upstream's mandatory batch size.
 	EmbeddingMaxInputs int `cfg:"embedding_max_inputs" json:"embedding_max_inputs,omitempty"`
 
+	// Compatibility describes request/response quirks of an OpenAI-compatible
+	// endpoint (OpenCode's `compatibility`). Read by the `openai` type with
+	// API-key auth; cache_ttl also by `anthropic`. Nil keeps every default.
+	Compatibility *ProviderCompatibility `cfg:"compatibility" json:"compatibility,omitempty"`
+
 	// ExtraHeaders allows setting additional HTTP headers sent with each request.
 	// Useful for providers that require custom headers (e.g., GitHub Models).
 	ExtraHeaders map[string]string `cfg:"extra_headers" json:"extra_headers"`
@@ -373,6 +378,63 @@ type ModelLimit struct {
 
 // ModelPrice is a provider-supplied price in USD per 1M tokens. All-zero
 // declares the model free, which is different from having no price.
+// ProviderCompatibility mirrors OpenCode's `compatibility` block. Empty
+// strings and nil pointers keep AT's default behaviour.
+type ProviderCompatibility struct {
+	// CacheFormat "anthropic" adds cache_control breakpoints, for Claude
+	// served through OpenAI-compatible proxies that cache only marked prefixes.
+	CacheFormat string `cfg:"cache_format" json:"cache_format,omitempty"`
+	// CacheTTL requests a cache lifetime ("5m" or "1h") on the breakpoints.
+	CacheTTL string `cfg:"cache_ttl" json:"cache_ttl,omitempty"`
+	// ReasoningField is the assistant-message field carrying reasoning
+	// (reasoning_content, reasoning, reasoning_text or a custom name).
+	ReasoningField string `cfg:"reasoning_field" json:"reasoning_field,omitempty"`
+	// RequireReasoning sends the reasoning field on every prior assistant
+	// message ("" when there was none). Defaults to true when ReasoningField
+	// is set.
+	RequireReasoning *bool `cfg:"require_reasoning" json:"require_reasoning,omitempty"`
+	// MaxTokensField forces max_tokens or max_completion_tokens.
+	MaxTokensField string `cfg:"max_tokens_field" json:"max_tokens_field,omitempty"`
+	// StreamUsage false omits stream_options.include_usage.
+	StreamUsage *bool `cfg:"stream_usage" json:"stream_usage,omitempty"`
+	// PromptCacheKey forces prompt_cache_key on (true) or off (false);
+	// nil sends it only to hosts known to accept it.
+	PromptCacheKey *bool `cfg:"prompt_cache_key" json:"prompt_cache_key,omitempty"`
+	// RequireAssistantAfterTool inserts an assistant message between a tool
+	// result and the next user message (Mistral-family endpoints).
+	RequireAssistantAfterTool *bool `cfg:"require_assistant_after_tool" json:"require_assistant_after_tool,omitempty"`
+}
+
+// Validate reports the first invalid field.
+func (c *ProviderCompatibility) Validate() error {
+	if c == nil {
+		return nil
+	}
+	switch c.CacheFormat {
+	case "", "anthropic":
+	default:
+		return fmt.Errorf(`compatibility.cache_format must be empty or "anthropic"`)
+	}
+	switch c.CacheTTL {
+	case "", "5m", "1h":
+	default:
+		return fmt.Errorf(`compatibility.cache_ttl must be empty, "5m" or "1h"`)
+	}
+	switch c.MaxTokensField {
+	case "", "max_tokens", "max_completion_tokens":
+	default:
+		return fmt.Errorf(`compatibility.max_tokens_field must be empty, "max_tokens" or "max_completion_tokens"`)
+	}
+	switch c.ReasoningField {
+	case "role", "content", "refusal", "tool_calls", "tool_call_id", "name":
+		return fmt.Errorf("compatibility.reasoning_field cannot be %q", c.ReasoningField)
+	}
+	if len(c.ReasoningField) > 64 || strings.ContainsAny(c.ReasoningField, " \t\r\n\"") {
+		return fmt.Errorf("compatibility.reasoning_field must be a plain field name")
+	}
+	return nil
+}
+
 type ModelPrice struct {
 	Input      float64 `cfg:"input" json:"input"`
 	Output     float64 `cfg:"output" json:"output"`

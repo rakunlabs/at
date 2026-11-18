@@ -244,7 +244,7 @@
   }
 
   /** `cost_cents` is absent when the model has no installation price. */
-  interface CallUsage { prompt: number; completion: number; cost_cents?: number }
+  interface CallUsage { prompt: number; completion: number; cache_read?: number; cache_write?: number; cost_cents?: number }
 
   // ─── Constants ───
 
@@ -1316,7 +1316,12 @@
   function storedUsage(data: Record<string, unknown> | undefined): CallUsage | undefined {
     const u = data?.at_usage as CallUsage | undefined;
     if (!u || typeof u.prompt !== 'number') return undefined;
-    return { prompt: u.prompt, completion: Number(u.completion) || 0, ...(typeof u.cost_cents === 'number' ? { cost_cents: u.cost_cents } : {}) };
+    return {
+      prompt: u.prompt, completion: Number(u.completion) || 0,
+      ...(Number(u.cache_read) > 0 ? { cache_read: Number(u.cache_read) } : {}),
+      ...(Number(u.cache_write) > 0 ? { cache_write: Number(u.cache_write) } : {}),
+      ...(typeof u.cost_cents === 'number' ? { cost_cents: u.cost_cents } : {}),
+    };
   }
 
   function toChatMessage(m: PlaygroundMessage): ChatMessage {
@@ -2817,8 +2822,30 @@
   /** The browser sees `at_cost_cents` only from the Chats endpoint, and only for priced models. */
   function callUsage(u: ChatUsage): CallUsage {
     const cost = (u as ChatUsage & { at_cost_cents?: number }).at_cost_cents;
-    return { prompt: u.prompt_tokens, completion: u.completion_tokens, ...(typeof cost === 'number' ? { cost_cents: cost } : {}) };
+    const read = Number(u.prompt_tokens_details?.cached_tokens) || 0;
+    const write = Number(u.prompt_tokens_details?.cache_write_tokens) || 0;
+    return { prompt: u.prompt_tokens, completion: u.completion_tokens, ...(read ? { cache_read: read } : {}), ...(write ? { cache_write: write } : {}), ...(typeof cost === 'number' ? { cost_cents: cost } : {}) };
   }
+
+  /** Prompt-cache use: the latest call (is caching working right now?) and the loaded conversation. */
+  let cacheStats = $derived.by(() => {
+    let read = 0, write = 0, prompt = 0, calls = 0;
+    let last: CallUsage | undefined;
+    for (const m of meta) {
+      if (!m?.usage) continue;
+      calls++;
+      last = m.usage;
+      read += m.usage.cache_read ?? 0;
+      write += m.usage.cache_write ?? 0;
+      prompt += m.usage.prompt;
+    }
+    const pct = (r: number, p: number) => (p > 0 ? Math.round((r / p) * 100) : 0);
+    return {
+      calls,
+      last: last ? { read: last.cache_read ?? 0, write: last.cache_write ?? 0, hit: pct(last.cache_read ?? 0, last.prompt) } : undefined,
+      read, write, hit: pct(read, prompt),
+    };
+  });
 
   /** Spend of the calls in this page: loaded history plus this session. */
   let conversationCost = $derived.by(() => {
@@ -5549,6 +5576,23 @@
         </div>
         {#if historyTruncated}<p class="mt-1 text-dark-text-faint">cost covers loaded messages</p>{/if}
       </section>
+
+      {#if cacheStats.calls > 0}
+        <section class="mb-6">
+          <h2 class="mb-1.5 font-bold text-dark-text">Cache</h2>
+          {#if cacheStats.last}
+            <div class="flex justify-between text-dark-text-muted" title="Prompt tokens of the latest model call served from the provider's cache."><span>read (last)</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.last.read.toLocaleString()}</span></div>
+            <div class="flex justify-between text-dark-text-muted" title="Prompt tokens of the latest model call written to the provider's cache."><span>write (last)</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.last.write.toLocaleString()}</span></div>
+            <div class="flex justify-between text-dark-text-muted"><span>hit (last)</span><span class={['tabular-nums', cacheStats.last.hit > 0 ? 'text-[var(--oc-green)]' : 'text-dark-text-faint']}>{cacheStats.last.hit}%</span></div>
+          {/if}
+          <div class="mt-1.5 flex justify-between border-t border-dark-border pt-1.5 text-dark-text-muted"><span>read total</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.read.toLocaleString()}</span></div>
+          <div class="flex justify-between text-dark-text-muted"><span>write total</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.write.toLocaleString()}</span></div>
+          <div class="flex justify-between text-dark-text-muted"><span>hit total</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.hit}%</span></div>
+          {#if cacheStats.calls > 1 && cacheStats.read === 0 && cacheStats.write === 0}
+            <p class="mt-1 text-[var(--oc-peach)]">no cache use reported; for Claude behind an OpenAI-compatible endpoint set the provider's cache format to Anthropic</p>
+          {/if}
+        </section>
+      {/if}
 
       <section class="mb-6">
         <div class="mb-1.5 flex items-baseline justify-between">

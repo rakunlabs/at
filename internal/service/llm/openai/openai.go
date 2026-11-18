@@ -35,6 +35,35 @@ type Provider struct {
 	limiter *ratelimit.Limiter
 
 	embeddingMaxInputs int
+
+	compat Compatibility
+}
+
+// Compatibility holds endpoint quirks (OpenCode's `compatibility`); the zero
+// value keeps the default behaviour. See config.ProviderCompatibility.
+type Compatibility struct {
+	CacheFormat               string
+	CacheTTL                  string
+	ReasoningField            string
+	RequireReasoning          *bool
+	MaxTokensField            string
+	StreamUsage               *bool
+	PromptCacheKey            *bool
+	RequireAssistantAfterTool *bool
+}
+
+// WithCompatibility sets endpoint quirks.
+func WithCompatibility(c Compatibility) Option {
+	return func(p *Provider) {
+		p.compat = c
+	}
+}
+
+func (c Compatibility) requireReasoning() bool {
+	if c.RequireReasoning != nil {
+		return *c.RequireReasoning
+	}
+	return c.ReasoningField != ""
 }
 
 // Option configures the Provider.
@@ -206,6 +235,8 @@ type Choice struct {
 type ChoiceMessage struct {
 	Content          string     `json:"content"`
 	ReasoningContent string     `json:"reasoning_content"`
+	Reasoning        rawString  `json:"reasoning"`
+	ReasoningText    string     `json:"reasoning_text"`
 	ToolCalls        []ToolCall `json:"tool_calls"`
 	// Refusal is set instead of Content when the model declines to answer,
 	// typically under structured outputs. finish_reason stays "stop", so
@@ -244,7 +275,7 @@ func (p *Provider) Chat(ctx context.Context, model string, messages []service.Me
 
 	reqBody := p.buildRequestBody(model, messages, tools, opts)
 	cacheHeader := http.Header{}
-	applyPromptCacheKey(ctx, p.BaseURL, reqBody, cacheHeader)
+	applyPromptCacheKey(ctx, p.BaseURL, p.compat.PromptCacheKey, reqBody, cacheHeader)
 
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
@@ -347,7 +378,7 @@ func (p *Provider) Chat(ctx context.Context, model string, messages []service.Me
 	choice := result.Choices[0]
 	llmResp := &service.LLMResponse{
 		Content:           choice.Message.Content,
-		ReasoningContent:  choice.Message.ReasoningContent,
+		ReasoningContent:  p.compat.reasoningOf(choice.Message.ReasoningContent, string(choice.Message.Reasoning), choice.Message.ReasoningText, []byte(rawBody), "message"),
 		Refusal:           choice.Message.Refusal,
 		Finished:          choice.FinishReason != "tool_calls",
 		FinishReason:      choice.FinishReason,
@@ -395,6 +426,8 @@ type streamDelta struct {
 	Role             string     `json:"role,omitempty"`
 	Content          string     `json:"content,omitempty"`
 	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	Reasoning        rawString  `json:"reasoning,omitempty"`
+	ReasoningText    string     `json:"reasoning_text,omitempty"`
 	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
 }
 
@@ -427,9 +460,11 @@ func (p *Provider) ChatStream(ctx context.Context, model string, messages []serv
 
 	reqBody := p.buildRequestBody(model, messages, tools, opts)
 	reqBody["stream"] = true
-	reqBody["stream_options"] = map[string]any{"include_usage": true}
+	if p.compat.StreamUsage == nil || *p.compat.StreamUsage {
+		reqBody["stream_options"] = map[string]any{"include_usage": true}
+	}
 	cacheHeader := http.Header{}
-	applyPromptCacheKey(ctx, p.BaseURL, reqBody, cacheHeader)
+	applyPromptCacheKey(ctx, p.BaseURL, p.compat.PromptCacheKey, reqBody, cacheHeader)
 
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
@@ -637,7 +672,7 @@ func (p *Provider) ChatStream(ctx context.Context, model string, messages []serv
 
 			chunk := service.StreamChunk{
 				Content:          choice.Delta.Content,
-				ReasoningContent: choice.Delta.ReasoningContent,
+				ReasoningContent: p.compat.reasoningOf(choice.Delta.ReasoningContent, string(choice.Delta.Reasoning), choice.Delta.ReasoningText, []byte(data), "delta"),
 			}
 			if chunk.Content != "" || chunk.ReasoningContent != "" {
 				sawText = true
@@ -831,6 +866,11 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 	// edited message history can otherwise produce a body that OpenAI
 	// rejects with "tool id (call_xxxx) not found".
 	reqMessages = common.RepairOpenAIToolPairs(reqMessages)
+	reqMessages = p.compat.adaptMessages(reqMessages)
+	if p.compat.CacheFormat == "anthropic" {
+		reqMessages = installAnthropicCacheMarkers(reqMessages, p.compat.CacheTTL)
+		markLastTool(openaiTools, p.compat.CacheTTL)
+	}
 
 	reqBody := map[string]any{
 		"model":    model,
@@ -908,6 +948,7 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 		if opts.ServiceTier != "" {
 			reqBody["service_tier"] = opts.ServiceTier
 		}
+		p.compat.applyMaxTokensField(reqBody)
 		// extra_body is merged last so callers can override our keys.
 		for k, v := range opts.ExtraBody {
 			reqBody[k] = v

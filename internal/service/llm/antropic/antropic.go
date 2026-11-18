@@ -86,7 +86,17 @@ type Provider struct {
 	// caching IS applied (best-effort, no behaviour change if the model
 	// doesn't support it — the field is ignored).
 	promptCachingDisabled bool
-	extraHeaders          http.Header
+	// cacheTTL "5m"/"1h" requests a cache lifetime on AT's markers.
+	cacheTTL     string
+	extraHeaders http.Header
+}
+
+// WithCacheTTL requests a prompt-cache lifetime ("5m" or "1h") on the
+// markers AT installs; empty keeps Anthropic's five-minute default.
+func WithCacheTTL(ttl string) Option {
+	return func(p *Provider) {
+		p.cacheTTL = ttl
+	}
 }
 
 // Option configures the Provider.
@@ -1322,7 +1332,7 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 	// enables prompt caching through a beta header, but still requires explicit
 	// cache_control breakpoints in the request body.
 	if !p.promptCachingDisabled {
-		installPromptCacheMarkers(reqBody)
+		installPromptCacheMarkers(reqBody, p.cacheTTL)
 	}
 
 	// extra_body is merged last so callers can override our keys. This is
@@ -1340,8 +1350,11 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 // installPromptCacheMarkers attaches `cache_control: {type: "ephemeral"}`
 // to the system block, the last tool, and the last message content block.
 // Idempotent — re-running does nothing if a marker is already present.
-func installPromptCacheMarkers(reqBody map[string]any) {
+func installPromptCacheMarkers(reqBody map[string]any, ttl string) {
 	cacheMark := map[string]any{"type": "ephemeral"}
+	if ttl != "" {
+		cacheMark["ttl"] = ttl
+	}
 
 	// System: convert string to [{type:"text", text:"...", cache_control: ...}]
 	switch sys := reqBody["system"].(type) {

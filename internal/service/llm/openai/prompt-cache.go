@@ -43,8 +43,18 @@ func promptCacheRoutingFor(baseURL string) promptCacheRouting {
 
 // applyPromptCacheKey adds the conversation identity as a cache routing key
 // for hosts that accept one. An explicit prompt_cache_key (extra_body) wins.
-func applyPromptCacheKey(ctx context.Context, baseURL string, reqBody map[string]any, header http.Header) {
+// force true sends the body key to any host, false never sends one, nil uses
+// the host allowlist.
+func applyPromptCacheKey(ctx context.Context, baseURL string, force *bool, reqBody map[string]any, header http.Header) {
 	routing := promptCacheRoutingFor(baseURL)
+	if force != nil {
+		if !*force {
+			return
+		}
+		if routing == promptCacheNone {
+			routing = promptCacheBody
+		}
+	}
 	if routing == promptCacheNone {
 		return
 	}

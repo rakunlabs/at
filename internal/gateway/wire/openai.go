@@ -165,7 +165,10 @@ type ChatCompletionUsage struct {
 
 type ChatCompletionPromptTokensDetails struct {
 	CachedTokens int `json:"cached_tokens,omitempty"`
-	AudioTokens  int `json:"audio_tokens,omitempty"`
+	// CacheWriteTokens are prompt tokens written to the provider's cache
+	// (Anthropic cache creation); the OpenRouter field name.
+	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
+	AudioTokens      int `json:"audio_tokens,omitempty"`
 }
 
 type ChatCompletionCompletionTokensDetails struct {
@@ -746,10 +749,11 @@ func ChatCompletionUsageFromService(usage service.Usage) ChatCompletionUsage {
 		CompletionTokens: usage.CompletionTokens,
 		TotalTokens:      usage.TotalTokenCount(),
 	}
-	if usage.CacheReadTokens > 0 || usage.AudioPromptTokens > 0 {
+	if usage.CacheReadTokens > 0 || usage.CacheWriteTokens > 0 || usage.AudioPromptTokens > 0 {
 		out.PromptTokensDetails = &ChatCompletionPromptTokensDetails{
-			CachedTokens: usage.CacheReadTokens,
-			AudioTokens:  usage.AudioPromptTokens,
+			CachedTokens:     usage.CacheReadTokens,
+			CacheWriteTokens: usage.CacheWriteTokens,
+			AudioTokens:      usage.AudioPromptTokens,
 		}
 	}
 	if usage.ReasoningTokens > 0 || usage.AudioCompletionTokens > 0 {

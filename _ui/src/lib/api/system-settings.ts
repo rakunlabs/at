@@ -25,6 +25,8 @@ export interface SystemSettings {
   external_url: string;
   log_level: string;
   workspace_ttl_hours: number;
+  mcp_client_metadata_disabled?: boolean;
+  mcp_client_metadata_proxy?: string;
   sandbox: { backend: string; kubernetes?: KubernetesSandbox };
 }
 

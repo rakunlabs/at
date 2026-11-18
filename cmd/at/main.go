@@ -196,10 +196,20 @@ func newProvider(cfg config.LLMConfig) (service.LLMProvider, error) {
 		}
 
 		opts = append(opts, antropic.WithExtraHeaders(cfg.ExtraHeaders))
+		if cfg.Compatibility != nil && cfg.Compatibility.CacheTTL != "" {
+			opts = append(opts, antropic.WithCacheTTL(cfg.Compatibility.CacheTTL))
+		}
 		return antropic.New(cfg.APIKey, cfg.Model, cfg.BaseURL, cfg.Proxy, cfg.InsecureSkipVerify, opts...)
 	case "openai":
 		var opts []openai.Option
 		opts = append(opts, openai.WithEmbeddingMaxInputs(cfg.EmbeddingMaxInputs))
+		if c := cfg.Compatibility; c != nil {
+			opts = append(opts, openai.WithCompatibility(openai.Compatibility{
+				CacheFormat: c.CacheFormat, CacheTTL: c.CacheTTL, ReasoningField: c.ReasoningField,
+				RequireReasoning: c.RequireReasoning, MaxTokensField: c.MaxTokensField, StreamUsage: c.StreamUsage,
+				PromptCacheKey: c.PromptCacheKey, RequireAssistantAfterTool: c.RequireAssistantAfterTool,
+			}))
+		}
 
 		// Clone extra headers so we don't mutate the original config map.
 		headers := make(map[string]string, len(cfg.ExtraHeaders)+4)

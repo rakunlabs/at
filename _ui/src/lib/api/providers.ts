@@ -48,6 +48,18 @@ export interface ModelCapabilityConfig {
   features?: Record<string, boolean>;
 }
 
+/** Endpoint quirks (OpenCode's `compatibility`); unset fields keep the defaults. */
+export interface ProviderCompatibility {
+  cache_format?: '' | 'anthropic';
+  cache_ttl?: '' | '5m' | '1h';
+  reasoning_field?: string;
+  require_reasoning?: boolean;
+  max_tokens_field?: '' | 'max_tokens' | 'max_completion_tokens';
+  stream_usage?: boolean;
+  prompt_cache_key?: boolean;
+  require_assistant_after_tool?: boolean;
+}
+
 export interface LLMConfig {
   quota?: ProviderQuotaConfig;
   free_tier?: string;
@@ -74,6 +86,7 @@ export interface LLMConfig {
   embedding_models?: string[];
   // Optional operator cap for texts in one embedding request. Omitted = unlimited.
   embedding_max_inputs?: number;
+  compatibility?: ProviderCompatibility;
   extra_headers?: Record<string, string>;
   auth_type?: string;
   // OAuth refresh token managed by provider auth flows; redacted by the server.

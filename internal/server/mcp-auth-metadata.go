@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,29 @@ const (
 // mcpAuthMetadataFetch fetches a document. Tests replace it.
 var mcpAuthMetadataFetch = fetchMCPAuthClientMetadata
 
+// mcpAuthMetadataClient returns the public-only client, or, when an
+// administrator configured a forward proxy, a client that goes through it.
+// The proxy resolves the destination, so the public-address dial check
+// cannot apply there; the proxy is installation configuration.
+func mcpAuthMetadataClient(proxy string) *http.Client {
+	if proxy == "" {
+		return publicImageClient
+	}
+	proxyURL, err := url.Parse(proxy)
+	if err != nil {
+		return publicImageClient
+	}
+	return &http.Client{
+		Timeout: publicImageClient.Timeout,
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyURL(proxyURL),
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 20 * time.Second,
+		},
+		CheckRedirect: publicImageClient.CheckRedirect,
+	}
+}
+
 var (
 	mcpAuthMetadataGroup    singleflight.Group
 	mcpAuthMetadataFailures sync.Map // client_id → time.Time (retry after)
@@ -51,7 +75,7 @@ type mcpAuthMetadataResult struct {
 	ttl      time.Duration
 }
 
-func fetchMCPAuthClientMetadata(ctx context.Context, clientID string) (*mcpAuthMetadataResult, error) {
+func fetchMCPAuthClientMetadata(ctx context.Context, proxy, clientID string) (*mcpAuthMetadataResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, mcpAuthMetadataTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clientID, nil)
@@ -59,7 +83,7 @@ func fetchMCPAuthClientMetadata(ctx context.Context, clientID string) (*mcpAuthM
 		return nil, fmt.Errorf("invalid client_id URL")
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := publicImageClient.Do(req)
+	resp, err := mcpAuthMetadataClient(proxy).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch client metadata: %w", err)
 	}
@@ -122,6 +146,9 @@ func (s *Server) resolveMCPAuthClient(r *http.Request, clientID string) (*servic
 	if cached != nil && !cached.MetadataDocument {
 		return cached, nil
 	}
+	if s.activeSystemSettings().MCPClientMetadataDisabled {
+		return nil, &mcpAuthMetadataError{err: errors.New("client metadata documents are disabled on this server (Settings → System); the client must register dynamically")}
+	}
 	if cached != nil {
 		if exp, err := time.Parse(time.RFC3339, cached.MetadataExpiresAt); err == nil && time.Now().Before(exp) {
 			return cached, nil
@@ -133,8 +160,9 @@ func (s *Server) resolveMCPAuthClient(r *http.Request, clientID string) (*servic
 	if cached == nil && !mcpAuthMetadataLimiter.Allow(s.clientIPs.LimitKey(r)) {
 		return nil, nil
 	}
+	proxy := s.activeSystemSettings().MCPClientMetadataProxy
 	v, err, _ := mcpAuthMetadataGroup.Do(clientID, func() (any, error) {
-		res, err := mcpAuthMetadataFetch(context.WithoutCancel(r.Context()), clientID)
+		res, err := mcpAuthMetadataFetch(context.WithoutCancel(r.Context()), proxy, clientID)
 		if err == nil {
 			err = service.ValidateMCPAuthClientMetadata(clientID, res.metadata)
 		}

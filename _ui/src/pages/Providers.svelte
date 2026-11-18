@@ -29,6 +29,7 @@
     type ProviderRecord,
     type ProviderScope,
     type LLMConfig,
+    type ProviderCompatibility,
     type ModelCapabilityConfig,
   } from '@/lib/api/providers';
   import { providerReasoningEfforts } from '@/lib/helper/reasoning';
@@ -1156,6 +1157,27 @@
   let formAuthType = $state('');
   let formProxy = $state('');
   let formInsecureSkipVerify = $state(false);
+  // Compatibility: booleans are tri-state selects ('' = default).
+  let formCompat = $state(emptyCompat());
+  function emptyCompat() {
+    return { cache_format: '', cache_ttl: '', reasoning_field: '', require_reasoning: '', max_tokens_field: '', stream_usage: '', prompt_cache_key: '', require_assistant_after_tool: '' };
+  }
+  function triState(v: boolean | undefined): string { return v === undefined ? '' : v ? 'on' : 'off'; }
+  function compatFromForm(): ProviderCompatibility | undefined {
+    const c: ProviderCompatibility = {};
+    const openaiKey = formType === 'openai' && !formAuthType;
+    if ((openaiKey || formType === 'anthropic') && formCompat.cache_ttl) c.cache_ttl = formCompat.cache_ttl as ProviderCompatibility['cache_ttl'];
+    if (openaiKey) {
+      if (formCompat.cache_format === 'anthropic') c.cache_format = 'anthropic';
+      if (formCompat.reasoning_field.trim()) c.reasoning_field = formCompat.reasoning_field.trim();
+      if (formCompat.max_tokens_field) c.max_tokens_field = formCompat.max_tokens_field as ProviderCompatibility['max_tokens_field'];
+      for (const k of ['require_reasoning', 'stream_usage', 'prompt_cache_key', 'require_assistant_after_tool'] as const) {
+        if (formCompat[k]) c[k] = formCompat[k] === 'on';
+      }
+    }
+    return Object.keys(c).length ? c : undefined;
+  }
+  let showCompatSection = $state(false);
   let formHasStoredKey = $state(false);
   let formExtraHeaders = $state<{ key: string; value: string }[]>([]);
 
@@ -1283,6 +1305,8 @@
     formAuthType = '';
     formProxy = '';
     formInsecureSkipVerify = false;
+    formCompat = emptyCompat();
+    showCompatSection = false;
     formHasStoredKey = false;
     formExtraHeaders = [];
     formCredentialsJSON = '';
@@ -1382,6 +1406,16 @@
     formAuthType = rec.config.auth_type || '';
     formProxy = rec.config.proxy || '';
     formInsecureSkipVerify = rec.config.insecure_skip_verify || false;
+    {
+      const c = rec.config.compatibility ?? {};
+      formCompat = {
+        cache_format: c.cache_format || '', cache_ttl: c.cache_ttl || '', reasoning_field: c.reasoning_field || '',
+        require_reasoning: triState(c.require_reasoning), max_tokens_field: c.max_tokens_field || '',
+        stream_usage: triState(c.stream_usage), prompt_cache_key: triState(c.prompt_cache_key),
+        require_assistant_after_tool: triState(c.require_assistant_after_tool),
+      };
+      showCompatSection = Object.keys(c).length > 0;
+    }
     formExtraHeaders = Object.entries(rec.config.extra_headers || {}).map(
       ([key, value]) => ({ key, value })
     );
@@ -1448,6 +1482,8 @@
     if (formEmbeddingMaxInputs.trim() !== '' && Number.isInteger(embeddingMaxInputs) && embeddingMaxInputs > 0) {
       cfg.embedding_max_inputs = embeddingMaxInputs;
     }
+    const compatibility = compatFromForm();
+    if (compatibility) cfg.compatibility = compatibility;
 
     const headers: Record<string, string> = {};
     for (const h of formExtraHeaders) {
@@ -2797,6 +2833,98 @@
             <span class="text-sm text-dark-text-secondary">Disable certificate verification (insecure)</span>
           </label>
         </div>
+
+        {#if (formType === 'openai' && !formAuthType) || formType === 'anthropic'}
+          {@const sel = 'col-span-3 border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text'}
+          {@const openaiKey = formType === 'openai' && !formAuthType}
+          <!-- Compatibility (collapsible): endpoint quirks, OpenCode's `compatibility`. -->
+          <div class="border-t border-dark-border pt-4">
+            <button type="button" onclick={() => (showCompatSection = !showCompatSection)} class="flex items-center gap-2 text-sm font-medium text-dark-text-secondary hover:text-dark-text">
+              <ChevronDown size={14} class={showCompatSection ? '' : '-rotate-90'} />
+              Compatibility (optional)
+            </button>
+            <p class="text-xs text-dark-text-faint mt-1 ml-6">Request and response quirks of this endpoint, like OpenCode's <code>compatibility</code>. Leave a field on Default unless the endpoint needs it.</p>
+            {#if showCompatSection}
+              <div class="mt-3 ml-6 space-y-3">
+                {#if openaiKey}
+                  <div class="grid grid-cols-4 gap-3 items-start">
+                    <label for="form-cache-format" class="pt-1.5 text-sm font-medium text-dark-text-secondary">Cache format</label>
+                    <div class="col-span-3 space-y-1">
+                      <select id="form-cache-format" bind:value={formCompat.cache_format} class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text">
+                        <option value="">OpenAI (automatic, no markers)</option>
+                        <option value="anthropic">Anthropic (cache_control markers)</option>
+                      </select>
+                      <p class="text-xs text-dark-text-muted">Choose Anthropic when this endpoint serves Claude through the OpenAI format (LiteLLM, OpenRouter, a company gateway): without cache_control markers nothing is cached.</p>
+                    </div>
+                  </div>
+                {/if}
+                {#if formType === 'anthropic' || formCompat.cache_format === 'anthropic'}
+                  <div class="grid grid-cols-4 gap-3 items-start">
+                    <label for="form-cache-ttl" class="pt-1.5 text-sm font-medium text-dark-text-secondary">Cache lifetime</label>
+                    <div class="col-span-3 space-y-1">
+                      <select id="form-cache-ttl" bind:value={formCompat.cache_ttl} class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text">
+                        <option value="">Default (5 minutes)</option>
+                        <option value="5m">5 minutes</option>
+                        <option value="1h">1 hour</option>
+                      </select>
+                      <p class="text-xs text-dark-text-muted">A longer lifetime survives longer pauses but costs more to write (Anthropic: 2× input price for 1 hour, 1.25× for 5 minutes).</p>
+                    </div>
+                  </div>
+                {/if}
+                {#if openaiKey}
+                  <div class="grid grid-cols-4 gap-3 items-start">
+                    <label for="form-reasoning-field" class="pt-1.5 text-sm font-medium text-dark-text-secondary">Reasoning field</label>
+                    <div class="col-span-3 space-y-1">
+                      <input id="form-reasoning-field" list="reasoning-fields" bind:value={formCompat.reasoning_field} placeholder="Default (reasoning_content, reasoning, reasoning_text)" spellcheck="false" class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text placeholder-dark-text-muted" />
+                      <datalist id="reasoning-fields"><option value="reasoning_content"></option><option value="reasoning"></option><option value="reasoning_text"></option></datalist>
+                      <p class="text-xs text-dark-text-muted">The assistant-message field carrying the model's thinking. It is read first and used when prior thinking is sent back.</p>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-4 gap-3 items-center">
+                    <label for="form-require-reasoning" class="text-sm font-medium text-dark-text-secondary">Send reasoning back</label>
+                    <select id="form-require-reasoning" bind:value={formCompat.require_reasoning} class={sel}>
+                      <option value="">Default (on when a reasoning field is set)</option>
+                      <option value="on">Always, empty when there was none</option>
+                      <option value="off">Only when present</option>
+                    </select>
+                  </div>
+                  <div class="grid grid-cols-4 gap-3 items-center">
+                    <label for="form-max-tokens-field" class="text-sm font-medium text-dark-text-secondary">Output limit field</label>
+                    <select id="form-max-tokens-field" bind:value={formCompat.max_tokens_field} class={sel}>
+                      <option value="">Default (as the caller sends it)</option>
+                      <option value="max_tokens">max_tokens</option>
+                      <option value="max_completion_tokens">max_completion_tokens</option>
+                    </select>
+                  </div>
+                  <div class="grid grid-cols-4 gap-3 items-center">
+                    <label for="form-stream-usage" class="text-sm font-medium text-dark-text-secondary">Usage in stream</label>
+                    <select id="form-stream-usage" bind:value={formCompat.stream_usage} class={sel}>
+                      <option value="">Default (send stream_options.include_usage)</option>
+                      <option value="on">Send</option>
+                      <option value="off">Do not send (endpoint rejects it)</option>
+                    </select>
+                  </div>
+                  <div class="grid grid-cols-4 gap-3 items-center">
+                    <label for="form-prompt-cache-key" class="text-sm font-medium text-dark-text-secondary">Prompt cache key</label>
+                    <select id="form-prompt-cache-key" bind:value={formCompat.prompt_cache_key} class={sel}>
+                      <option value="">Default (only to hosts known to accept it)</option>
+                      <option value="on">Send prompt_cache_key</option>
+                      <option value="off">Never send</option>
+                    </select>
+                  </div>
+                  <div class="grid grid-cols-4 gap-3 items-center">
+                    <label for="form-assistant-after-tool" class="text-sm font-medium text-dark-text-secondary">Assistant after tool</label>
+                    <select id="form-assistant-after-tool" bind:value={formCompat.require_assistant_after_tool} class={sel}>
+                      <option value="">Default (off)</option>
+                      <option value="on">Insert an assistant turn between a tool result and the next user message (Mistral)</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
 
         <ProviderQuota bind:value={formQuota} providerKey={editingPersonalId || editingKey || ''} personal={!!editingPersonalId} prefix="provider-quota" />
 

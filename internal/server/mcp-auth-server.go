@@ -147,7 +147,7 @@ func (s *Server) mcpAuthServerMetadata(r *http.Request) map[string]any {
 		"code_challenge_methods_supported":               []string{"S256"},
 		"token_endpoint_auth_methods_supported":          []string{"none", "client_secret_post", "client_secret_basic"},
 		"scopes_supported":                               []string{"mcp"},
-		"client_id_metadata_document_supported":          true,
+		"client_id_metadata_document_supported":          !s.activeSystemSettings().MCPClientMetadataDisabled,
 		"authorization_response_iss_parameter_supported": true,
 	}
 }

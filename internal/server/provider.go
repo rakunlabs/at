@@ -143,6 +143,9 @@ func validateEmbeddingConfig(cfg config.LLMConfig) string {
 	if cfg.EmbeddingMaxInputs < 0 {
 		return "config.embedding_max_inputs must be >= 0"
 	}
+	if err := cfg.Compatibility.Validate(); err != nil {
+		return err.Error()
+	}
 	return ""
 }
 

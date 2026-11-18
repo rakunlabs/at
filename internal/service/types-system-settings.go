@@ -23,6 +23,13 @@ type SystemSettings struct {
 	LogLevel          string  `json:"log_level"`
 	WorkspaceTTLHours int     `json:"workspace_ttl_hours"`
 	Sandbox           Sandbox `json:"sandbox"`
+	// MCPClientMetadataDisabled stops advertising Client ID Metadata
+	// Documents, so MCP clients register dynamically instead of making AT
+	// fetch a client document from the internet.
+	MCPClientMetadataDisabled bool `json:"mcp_client_metadata_disabled"`
+	// MCPClientMetadataProxy is an optional HTTP(S) forward proxy used to
+	// fetch client metadata documents when the server has no direct egress.
+	MCPClientMetadataProxy string `json:"mcp_client_metadata_proxy"`
 }
 
 type Sandbox struct {
@@ -65,6 +72,13 @@ func (s *SystemSettings) Normalize() error {
 	}
 	if s.WorkspaceTTLHours < -1 || s.WorkspaceTTLHours > 87600 {
 		return fmt.Errorf("workspace retention must be -1 (disabled) or 0–87600 hours; 0 uses 24 hours")
+	}
+	s.MCPClientMetadataProxy = strings.TrimSpace(s.MCPClientMetadataProxy)
+	if s.MCPClientMetadataProxy != "" {
+		u, err := url.Parse(s.MCPClientMetadataProxy)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("MCP client metadata proxy must be an http(s)://host:port URL without credentials or path")
+		}
 	}
 	if s.ExternalURL != "" {
 		u, err := url.Parse(s.ExternalURL)

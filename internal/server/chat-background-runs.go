@@ -346,7 +346,13 @@ func (c *chatRun) execute(ctx context.Context) error {
 		if content == "" && resp.Refusal != "" {
 			content = resp.Refusal
 		}
-		usage := map[string]any{"prompt": resp.Usage.PromptTokens, "completion": resp.Usage.CompletionTokens}
+		usage := map[string]any{"prompt": resp.Usage.TotalInputTokens(), "completion": resp.Usage.CompletionTokens}
+		if resp.Usage.CacheReadTokens > 0 {
+			usage["cache_read"] = resp.Usage.CacheReadTokens
+		}
+		if resp.Usage.CacheWriteTokens > 0 {
+			usage["cache_write"] = resp.Usage.CacheWriteTokens
+		}
 		if cost, ok := s.estimateGatewayUsageCost(context.WithoutCancel(ctx), c.providerKey, c.model, fullModel, resp.Usage); ok {
 			usage["cost_cents"] = cost
 		}

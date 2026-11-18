@@ -34,7 +34,7 @@ func TestApplyPromptCacheKey(t *testing.T) {
 				body = map[string]any{}
 			}
 			header := http.Header{}
-			applyPromptCacheKey(tt.ctx, tt.baseURL, body, header)
+			applyPromptCacheKey(tt.ctx, tt.baseURL, nil, body, header)
 			if body["prompt_cache_key"] != tt.wantKey {
 				t.Fatalf("prompt_cache_key = %#v, want %#v", body["prompt_cache_key"], tt.wantKey)
 			}

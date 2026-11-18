@@ -76,6 +76,8 @@ export interface ChatUsage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  /** cached_tokens = read from the provider's prompt cache; cache_write_tokens = written to it. */
+  prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
 }
 
 // ─── Content Helpers ───
