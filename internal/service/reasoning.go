@@ -43,11 +43,13 @@ func ProviderReasoningEfforts(providerType string) []string {
 		// extended-thinking generation.
 		return []string{"low", "medium", "high", "xhigh", "max"}
 	case "minimax":
-		// Anthropic-compatible API with extended-thinking budgets only.
-		return []string{"low", "medium", "high"}
+		// Anthropic-compatible API: output_config.effort on M3.1-Flash,
+		// extended-thinking budgets on older models.
+		return []string{"low", "medium", "high", "xhigh", "max"}
 	case "gemini", "vertex-gemini":
-		// thinkingLevel on Gemini 3+, thinkingBudget on 2.5.
-		return []string{"minimal", "low", "medium", "high"}
+		// thinkingLevel on Gemini 3+ (XHIGH on Gemini 4 Neon/Hydrogen),
+		// thinkingBudget on 2.5.
+		return []string{"minimal", "low", "medium", "high", "xhigh"}
 	}
 
 	return nil
@@ -120,12 +122,14 @@ func DetectModelReasoningEfforts(providerType, model string) ([]string, bool) {
 		return claudeReasoningEfforts(id)
 	case "gemini", "vertex-gemini":
 		return geminiReasoningEfforts(id)
+	case "minimax":
+		return minimaxReasoningEfforts(id)
 	case "vertex":
 		// The OpenAI-compatible Vertex endpoint maps reasoning_effort onto
 		// Gemini thinking with the OpenAI low/medium/high vocabulary.
 		if strings.HasPrefix(id, "gemini-") {
 			efforts, known := geminiReasoningEfforts(id)
-			return slices.DeleteFunc(efforts, func(e string) bool { return e == "minimal" }), known
+			return slices.DeleteFunc(efforts, func(e string) bool { return e == "minimal" || e == "xhigh" }), known
 		}
 		return openAIReasoningEfforts(id)
 	case "openai", "azure":
@@ -279,8 +283,12 @@ var geminiLevels = []struct {
 	efforts []string
 }{
 	// Most specific prefixes first.
+	{"gemini-4-carbon", []string{"low", "medium", "high"}},
 	{"gemini-4-argon", []string{"low", "medium", "high"}},
+	{"gemini-4-neon", []string{"low", "medium", "high", "xhigh"}},
+	{"gemini-4-hydrogen", []string{"low", "medium", "high", "xhigh"}},
 	{"gemini-3.1-flash-lite-image", []string{"minimal", "high"}},
+	{"gemini-3.1-flash-lite", []string{"minimal", "low", "medium", "high"}},
 	{"gemini-3.1-pro", []string{"low", "medium", "high"}},
 	{"gemini-3-pro", []string{"low", "high"}},
 	{"gemini-3-flash", []string{"minimal", "low", "medium", "high"}},
@@ -321,6 +329,9 @@ func openAIReasoningEfforts(id string) ([]string, bool) {
 	if id == "deepseek-flash" || id == "deepseek-v4-pro" {
 		return []string{"low", "high", "max"}, true
 	}
+	if efforts, ok := grokReasoningEfforts(id); ok {
+		return efforts, true
+	}
 	if m := oRe.FindStringSubmatch(id); m != nil {
 		if m[1] == "1" && (strings.HasPrefix(id, "o1-mini") || strings.HasPrefix(id, "o1-preview")) {
 			return []string{}, true
@@ -344,7 +355,17 @@ func openAIReasoningEfforts(id string) ([]string, bool) {
 	if strings.Contains(id, "-chat") {
 		return []string{}, true
 	}
-	// Pro and Codex variants publish their own, differing tables; do not guess.
+	if variant == "pro" {
+		// Pro models publish their own, narrower tables.
+		switch {
+		case major == 5 && minor == 0:
+			return []string{"high"}, true
+		case major == 5 && (minor == 2 || minor == 4 || minor == 5):
+			return []string{"medium", "high", "xhigh"}, true
+		}
+		return nil, false
+	}
+	// Codex and other variants publish differing tables; do not guess.
 	if strings.Contains(id, "-pro") || strings.Contains(id, "-codex") {
 		return nil, false
 	}
@@ -365,7 +386,64 @@ func openAIReasoningEfforts(id string) ([]string, bool) {
 		return []string{"none", "low", "medium", "high", "xhigh", "max"}, true
 	case major == 6 && minor == 1 && variant == "sol":
 		return []string{"low", "medium", "high", "xhigh", "max"}, true
+	case major == 6 && minor == 1 && variant == "terra":
+		return []string{"none", "low", "medium", "high", "xhigh", "max"}, true
+	case major == 6 && minor == 2 && (variant == "astra" || variant == "sol"):
+		// The API rejects none; Codex's catalog lists low..max.
+		return []string{"low", "medium", "high", "xhigh", "max"}, true
 	}
 
 	return nil, false
+}
+
+// ─── xAI ───
+
+// grokReasoningEfforts follows the "Reasoning efforts (supported)" line on
+// docs.x.ai model pages. Grok 4.20 reasons without a configurable effort and
+// is left unknown.
+func grokReasoningEfforts(id string) ([]string, bool) {
+	id = strings.TrimSuffix(id, "-latest")
+	switch id {
+	case "grok-4.7", "grok-4.6", "grok-4.5":
+		return []string{"low", "medium", "high", "xhigh"}, true
+	case "grok-4.3":
+		return []string{"none", "low", "medium", "high", "xhigh"}, true
+	}
+
+	return nil, false
+}
+
+// ─── MiniMax ───
+
+// minimaxReasoningEfforts follows platform.minimax.io's Anthropic API
+// reference: only MiniMax-M3.1-Flash tunes depth with output_config.effort
+// (none is a 400). MiniMax-M3 only switches adaptive thinking on, so it has
+// no effort table and stays unknown.
+func minimaxReasoningEfforts(id string) ([]string, bool) {
+	if strings.HasPrefix(id, "minimax-m3.1-flash") {
+		return []string{"low", "medium", "high", "xhigh", "max"}, true
+	}
+
+	return nil, false
+}
+
+// MiniMaxThinkingMode classifies how a MiniMax model on the
+// Anthropic-compatible API expresses reasoning:
+//
+//	effort    adaptive thinking steered by output_config.effort (M3.1-Flash)
+//	adaptive  adaptive thinking switched on, no depth control (M3)
+//	""        older models, which take extended-thinking budgets
+func MiniMaxThinkingMode(model string) string {
+	id := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndex(id, "/"); i >= 0 {
+		id = id[i+1:]
+	}
+	switch {
+	case strings.HasPrefix(id, "minimax-m3.1-flash"):
+		return "effort"
+	case id == "minimax-m3" || strings.HasPrefix(id, "minimax-m3-"):
+		return "adaptive"
+	}
+
+	return ""
 }

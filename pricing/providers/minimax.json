@@ -1,6 +1,9 @@
 {
   "provider":"minimax",
   "models":[
+    {"model":"MiniMax-M3.1-Flash","source_url":"https://platform.minimax.io/docs/guides/pricing-paygo","verified_at":"2026-11-28","notes":"Standard pay-as-you-go API. Automatic caching; cache creation is billed as ordinary input, so there is no separate cache-write charge.","input":0.15,"output":0.6,"cache_read":0.015,"cache_write":0},
+    {"model":"MiniMax-M3@short","manual_only":true,"source_url":"https://platform.minimax.io/docs/guides/pricing-paygo","verified_at":"2026-11-28","notes":"Standard tier (permanent 50% discount), prompts up to 512K input tokens. Cache creation is billed as ordinary input (no separate write charge). Excludes Priority tier.","input":0.3,"output":1.2,"cache_read":0.06,"cache_write":0},
+    {"model":"MiniMax-M3@long","manual_only":true,"source_url":"https://platform.minimax.io/docs/guides/pricing-paygo","verified_at":"2026-11-28","notes":"Standard tier (permanent 50% discount), prompts over 512K input tokens; all tokens at this rate. Cache creation is billed as ordinary input (no separate write charge).","input":0.6,"output":2.4,"cache_read":0.12,"cache_write":0},
     {"model":"MiniMax-M2.7","source_url":"https://platform.minimax.io/docs/guides/pricing-paygo","verified_at":"2026-09-13","notes":"Standard pay-as-you-go API, not Token Plan subscription pricing.","input":0.3,"output":1.2,"cache_read":0.06,"cache_write":0.375},
     {"model":"MiniMax-M2.7-highspeed","source_url":"https://platform.minimax.io/docs/guides/pricing-paygo","verified_at":"2026-09-13","notes":"Highspeed pay-as-you-go API; cache prices are not multiplied with input/output.","input":0.6,"output":2.4,"cache_read":0.06,"cache_write":0.375},
     {"model":"MiniMax-M2.5","source_url":"https://platform.minimax.io/docs/guides/pricing-paygo","verified_at":"2026-09-13","notes":"Legacy model, pay-as-you-go API.","input":0.3,"output":1.2,"cache_read":0.03,"cache_write":0.375},

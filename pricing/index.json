@@ -9,7 +9,7 @@
         {
           "model": "claude-fable-5-2",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-11-11",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API, full 1M context; 5-minute cache writes. Cache hits are 0.025x input for this model. Excludes fast mode and US residency uplift.",
           "input": 8,
           "output": 40,
@@ -19,7 +19,7 @@
         {
           "model": "claude-mythos-5-2",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-11-11",
+          "verified_at": "2026-11-28",
           "notes": "Limited availability; standard global API; 5-minute cache writes; 0.025x cache hits. Excludes fast mode and US residency uplift.",
           "input": 8,
           "output": 40,
@@ -29,7 +29,7 @@
         {
           "model": "claude-fable-5-1",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API; 5-minute cache writes. Cache hits are 0.025x input for this model.",
           "input": 10,
           "output": 50,
@@ -39,7 +39,7 @@
         {
           "model": "claude-mythos-5-1",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Limited availability; standard global API; 5-minute cache writes; 0.025x cache hits.",
           "input": 10,
           "output": 50,
@@ -49,7 +49,7 @@
         {
           "model": "claude-fable-5",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API; 5-minute cache writes.",
           "input": 10,
           "output": 50,
@@ -59,7 +59,7 @@
         {
           "model": "claude-mythos-5",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Limited availability; standard global API; 5-minute cache writes.",
           "input": 10,
           "output": 50,
@@ -69,7 +69,7 @@
         {
           "model": "claude-opus-5-5",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API, full context; 5-minute cache writes. Cache hits are 0.05x input for this model. Excludes fast mode and US residency uplift.",
           "input": 4,
           "output": 20,
@@ -79,7 +79,7 @@
         {
           "model": "claude-opus-5",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API, full context; 5-minute cache writes. Excludes fast mode and US residency uplift.",
           "input": 5,
           "output": 25,
@@ -89,7 +89,7 @@
         {
           "model": "claude-opus-4-8",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API, full context; 5-minute cache writes. Excludes fast mode and US residency uplift.",
           "input": 5,
           "output": 25,
@@ -99,7 +99,7 @@
         {
           "model": "claude-opus-4-7",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API, full context; 5-minute cache writes.",
           "input": 5,
           "output": 25,
@@ -109,7 +109,7 @@
         {
           "model": "claude-opus-4-6",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API, full context; 5-minute cache writes.",
           "input": 5,
           "output": 25,
@@ -122,7 +122,7 @@
             "claude-opus-4-5-20251101"
           ],
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API; 5-minute cache writes.",
           "input": 5,
           "output": 25,
@@ -132,7 +132,7 @@
         {
           "model": "claude-sonnet-5-5",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-11-11",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API, full context; 5-minute cache writes. Cache hits are 0.05x input for this model.",
           "input": 2,
           "output": 10,
@@ -142,7 +142,7 @@
         {
           "model": "claude-sonnet-5",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API; 5-minute cache writes. The announced September price increase was cancelled.",
           "input": 2,
           "output": 10,
@@ -152,7 +152,7 @@
         {
           "model": "claude-sonnet-4-6",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API, full context; 5-minute cache writes.",
           "input": 3,
           "output": 15,
@@ -165,7 +165,7 @@
             "claude-sonnet-4-5-20250929"
           ],
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API; 5-minute cache writes. Does not represent legacy long-context beta pricing.",
           "input": 3,
           "output": 15,
@@ -175,7 +175,7 @@
         {
           "model": "claude-haiku-5-5@short",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-11-11",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API rate for prompts up to 100K tokens (cache reads and writes count toward prompt length); 5-minute cache writes. Fixed profile.",
           "manual_only": true,
           "input": 0.1,
@@ -186,7 +186,7 @@
         {
           "model": "claude-haiku-5-5@long",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-11-11",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API rate for prompts over 100K tokens; all tokens of the request use this rate; 5-minute cache writes. Fixed profile.",
           "manual_only": true,
           "input": 0.5,
@@ -200,7 +200,7 @@
             "claude-haiku-4-5-20251001"
           ],
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-10-02",
+          "verified_at": "2026-11-28",
           "notes": "Standard global API; 5-minute cache writes.",
           "input": 1,
           "output": 5,
@@ -240,7 +240,7 @@
         {
           "model": "deepseek-flash@peak",
           "source_url": "https://api-docs.deepseek.com/quick_start/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Peak: Mon-Fri 01:00-04:00 and 06:00-10:00 UTC. Cache misses billed as input, no separate write fee. Also serves legacy deepseek-v4-flash names.",
           "manual_only": true,
           "input": 0.3,
@@ -251,7 +251,7 @@
         {
           "model": "deepseek-flash@off-peak",
           "source_url": "https://api-docs.deepseek.com/quick_start/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Off-peak: outside Mon-Fri 01:00-04:00 and 06:00-10:00 UTC. No separate cache-write fee. Mapping does not switch rates by time.",
           "manual_only": true,
           "input": 0.15,
@@ -262,7 +262,7 @@
         {
           "model": "deepseek-v4-pro@peak",
           "source_url": "https://api-docs.deepseek.com/quick_start/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Peak: Mon-Fri 01:00-04:00 and 06:00-10:00 UTC. Cache misses billed as input, no separate write fee.",
           "manual_only": true,
           "input": 1.32,
@@ -273,7 +273,7 @@
         {
           "model": "deepseek-v4-pro@off-peak",
           "source_url": "https://api-docs.deepseek.com/quick_start/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Off-peak: outside Mon-Fri 01:00-04:00 and 06:00-10:00 UTC. No separate cache-write fee. Mapping does not switch rates by time.",
           "manual_only": true,
           "input": 0.66,
@@ -287,10 +287,70 @@
       "provider": "google-vertex",
       "models": [
         {
+          "model": "gemini-4-carbon",
+          "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Vertex AI global Standard rate from 2026-12-01 (promotional credits halve it before then). No cache-write charge; non-global endpoints and tools excluded.",
+          "input": 4,
+          "output": 20,
+          "cache_read": 0.2,
+          "cache_write": 0
+        },
+        {
+          "model": "gemini-4-argon",
+          "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Vertex AI global Standard rate from 2026-12-01 (promotional credits halve it before then). No cache-write charge; non-global endpoints and tools excluded.",
+          "input": 4,
+          "output": 20,
+          "cache_read": 0.2,
+          "cache_write": 0
+        },
+        {
+          "model": "gemini-4-neon",
+          "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Vertex AI global Standard rate. Cache writes ($3.75) are billed only from 2027-01-12; non-global endpoints and tools excluded.",
+          "input": 3,
+          "output": 15,
+          "cache_read": 0.15,
+          "cache_write": 0
+        },
+        {
+          "model": "gemini-4-hydrogen",
+          "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Vertex AI global Standard rate. Cache writes ($1.875) are billed only from 2027-01-12; non-global endpoints and tools excluded.",
+          "input": 1.5,
+          "output": 7.5,
+          "cache_read": 0.075,
+          "cache_write": 0
+        },
+        {
           "model": "gemini-3.8-flash",
           "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Vertex AI Standard global-endpoint promotional rate through 2026-12-31. Non-global endpoints, cache storage and tools can cost more and are excluded.",
+          "input": 0.75,
+          "output": 3.75,
+          "cache_read": 0.075,
+          "cache_write": 0
+        },
+        {
+          "model": "gemini-3.7-flash",
+          "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Vertex AI global Standard promotional rate through 2026-12-31; non-global endpoints excluded.",
+          "input": 0.75,
+          "output": 3.75,
+          "cache_read": 0.075,
+          "cache_write": 0
+        },
+        {
+          "model": "gemini-3.6-flash",
+          "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Vertex AI global Standard promotional rate through 2026-12-31; non-global endpoints excluded.",
           "input": 0.75,
           "output": 3.75,
           "cache_read": 0.075,
@@ -299,7 +359,7 @@
         {
           "model": "gemini-3.5-flash",
           "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Vertex AI Standard global-endpoint rate. Non-global endpoints, cache storage and tools can cost more and are excluded.",
           "input": 1.5,
           "output": 9,
@@ -307,9 +367,39 @@
           "cache_write": 0
         },
         {
+          "model": "gemini-3.5-flash-lite",
+          "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Vertex AI global Standard rate; non-global endpoints excluded.",
+          "input": 0.3,
+          "output": 2.5,
+          "cache_read": 0.03,
+          "cache_write": 0
+        },
+        {
+          "model": "gemini-3.1-flash-lite",
+          "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Vertex AI global Standard text/image/video rate; audio and non-global endpoints excluded.",
+          "input": 0.25,
+          "output": 1.5,
+          "cache_read": 0.025,
+          "cache_write": 0
+        },
+        {
+          "model": "gemini-3-flash-preview",
+          "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Vertex AI global Standard text/image/video rate; audio excluded.",
+          "input": 0.5,
+          "output": 3,
+          "cache_read": 0.05,
+          "cache_write": 0
+        },
+        {
           "model": "gemini-3.1-pro-preview@short",
           "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Vertex AI Standard global-endpoint rate for prompts up to 200K tokens. Fixed profile; cache storage and tools are excluded.",
           "manual_only": true,
           "input": 2,
@@ -320,7 +410,7 @@
         {
           "model": "gemini-3.1-pro-preview@long",
           "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Vertex AI Standard global-endpoint rate for prompts over 200K tokens; all tokens use this rate. Fixed profile; cache storage and tools are excluded.",
           "manual_only": true,
           "input": 4,
@@ -331,7 +421,7 @@
         {
           "model": "gemini-2.5-pro@short",
           "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Vertex AI Standard rate for prompts up to 200K tokens. Fixed profile; cache storage and grounding are excluded.",
           "manual_only": true,
           "input": 1.25,
@@ -342,7 +432,7 @@
         {
           "model": "gemini-2.5-pro@long",
           "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Vertex AI Standard rate for prompts over 200K tokens; all tokens use this rate. Fixed profile; cache storage and grounding are excluded.",
           "manual_only": true,
           "input": 2.5,
@@ -353,7 +443,7 @@
         {
           "model": "gemini-2.5-flash",
           "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Vertex AI Standard text/image/video rate. Audio, cache storage and grounding have separate prices and are excluded.",
           "input": 0.3,
           "output": 2.5,
@@ -363,7 +453,7 @@
         {
           "model": "gemini-2.5-flash-lite",
           "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Vertex AI Standard text/image/video rate. Audio, cache storage and grounding have separate prices and are excluded.",
           "input": 0.1,
           "output": 0.4,
@@ -373,7 +463,7 @@
         {
           "model": "gemini-2.0-flash",
           "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Vertex AI Standard text rate. Audio has a separate price; no cache token rate is listed.",
           "input": 0.15,
           "output": 0.6,
@@ -386,9 +476,49 @@
       "provider": "google",
       "models": [
         {
+          "model": "gemini-4-carbon",
+          "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Gemini Developer API paid Standard rate from 2026-12-01 (promotional $2/$10/$0.20 before then). Implicit caching only, no cache-write charge; cache storage and tools excluded.",
+          "input": 4,
+          "output": 20,
+          "cache_read": 0.2,
+          "cache_write": 0
+        },
+        {
+          "model": "gemini-4-argon",
+          "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Gemini Developer API paid Standard rate from 2026-12-01 (promotional $2/$10/$0.20 before then). Implicit caching only, no cache-write charge; cache storage and tools excluded.",
+          "input": 4,
+          "output": 20,
+          "cache_read": 0.2,
+          "cache_write": 0
+        },
+        {
+          "model": "gemini-4-neon",
+          "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Gemini Developer API paid Standard rate. Implicit caching only, no cache-write charge; tools excluded.",
+          "input": 3,
+          "output": 15,
+          "cache_read": 0.15,
+          "cache_write": 0
+        },
+        {
+          "model": "gemini-4-hydrogen",
+          "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Gemini Developer API paid Standard rate. Implicit caching only, no cache-write charge; tools excluded.",
+          "input": 1.5,
+          "output": 7.5,
+          "cache_read": 0.075,
+          "cache_write": 0
+        },
+        {
           "model": "gemini-3.8-flash",
           "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Gemini Developer API paid Standard promotional rate through 2026-12-31. Hourly cache storage and tools are excluded.",
           "input": 0.75,
           "output": 3.75,
@@ -399,6 +529,16 @@
           "model": "gemini-3.7-flash",
           "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
           "verified_at": "2026-09-23",
+          "notes": "Gemini Developer API paid Standard promotional rate through 2026-12-31. Hourly cache storage and tools are excluded.",
+          "input": 0.75,
+          "output": 3.75,
+          "cache_read": 0.075,
+          "cache_write": 0
+        },
+        {
+          "model": "gemini-3.6-flash",
+          "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+          "verified_at": "2026-11-28",
           "notes": "Gemini Developer API paid Standard promotional rate through 2026-12-31. Hourly cache storage and tools are excluded.",
           "input": 0.75,
           "output": 3.75,
@@ -418,7 +558,7 @@
         {
           "model": "gemini-3.5-flash-lite",
           "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Gemini Developer API paid Standard rate. Hourly cache storage and tools are excluded.",
           "input": 0.3,
           "output": 2.5,
@@ -426,9 +566,29 @@
           "cache_write": 0
         },
         {
+          "model": "gemini-3.1-flash-lite",
+          "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Gemini Developer API paid Standard text/image/video rate. Audio, cache storage and tools have separate prices and are excluded.",
+          "input": 0.25,
+          "output": 1.5,
+          "cache_read": 0.025,
+          "cache_write": 0
+        },
+        {
+          "model": "gemini-3-flash-preview",
+          "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Gemini Developer API paid Standard text/image/video rate. Audio, cache storage and tools have separate prices and are excluded.",
+          "input": 0.5,
+          "output": 3,
+          "cache_read": 0.05,
+          "cache_write": 0
+        },
+        {
           "model": "gemini-3.1-pro-preview@short",
           "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Gemini Developer API paid Standard rate for prompts up to 200K tokens. Fixed profile; cache storage and tools are excluded.",
           "manual_only": true,
           "input": 2,
@@ -439,7 +599,7 @@
         {
           "model": "gemini-3.1-pro-preview@long",
           "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Gemini Developer API paid Standard rate for prompts over 200K tokens; all tokens use this rate. Fixed profile; cache storage and tools are excluded.",
           "manual_only": true,
           "input": 4,
@@ -450,7 +610,7 @@
         {
           "model": "gemini-2.5-pro@short",
           "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Gemini Developer API paid Standard rate for prompts up to 200K tokens. Fixed profile; cache storage and tools are excluded.",
           "manual_only": true,
           "input": 1.25,
@@ -461,7 +621,7 @@
         {
           "model": "gemini-2.5-pro@long",
           "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Gemini Developer API paid Standard rate for prompts over 200K tokens; all tokens use this rate. Fixed profile; cache storage and tools are excluded.",
           "manual_only": true,
           "input": 2.5,
@@ -472,7 +632,7 @@
         {
           "model": "gemini-2.5-flash",
           "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Gemini Developer API paid Standard text/image/video rate. Audio, cache storage and tools have separate prices and are excluded.",
           "input": 0.3,
           "output": 2.5,
@@ -482,7 +642,7 @@
         {
           "model": "gemini-2.5-flash-lite",
           "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-          "verified_at": "2026-09-23",
+          "verified_at": "2026-11-28",
           "notes": "Gemini Developer API paid Standard text/image/video rate. Audio, cache storage and tools have separate prices and are excluded.",
           "input": 0.1,
           "output": 0.4,
@@ -514,6 +674,38 @@
     {
       "provider": "minimax",
       "models": [
+        {
+          "model": "MiniMax-M3.1-Flash",
+          "source_url": "https://platform.minimax.io/docs/guides/pricing-paygo",
+          "verified_at": "2026-11-28",
+          "notes": "Standard pay-as-you-go API. Automatic caching; cache creation is billed as ordinary input, so there is no separate cache-write charge.",
+          "input": 0.15,
+          "output": 0.6,
+          "cache_read": 0.015,
+          "cache_write": 0
+        },
+        {
+          "model": "MiniMax-M3@short",
+          "source_url": "https://platform.minimax.io/docs/guides/pricing-paygo",
+          "verified_at": "2026-11-28",
+          "notes": "Standard tier (permanent 50% discount), prompts up to 512K input tokens. Cache creation is billed as ordinary input (no separate write charge). Excludes Priority tier.",
+          "manual_only": true,
+          "input": 0.3,
+          "output": 1.2,
+          "cache_read": 0.06,
+          "cache_write": 0
+        },
+        {
+          "model": "MiniMax-M3@long",
+          "source_url": "https://platform.minimax.io/docs/guides/pricing-paygo",
+          "verified_at": "2026-11-28",
+          "notes": "Standard tier (permanent 50% discount), prompts over 512K input tokens; all tokens at this rate. Cache creation is billed as ordinary input (no separate write charge).",
+          "manual_only": true,
+          "input": 0.6,
+          "output": 2.4,
+          "cache_read": 0.12,
+          "cache_write": 0
+        },
         {
           "model": "MiniMax-M2.7",
           "source_url": "https://platform.minimax.io/docs/guides/pricing-paygo",
@@ -590,9 +782,53 @@
       "provider": "openai",
       "models": [
         {
+          "model": "gpt-6.2-astra@short",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-6.2 Astra standard, short context (up to 272K input tokens); 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
+          "manual_only": true,
+          "input": 8,
+          "output": 40,
+          "cache_read": 0.4,
+          "cache_write": 10
+        },
+        {
+          "model": "gpt-6.2-astra@long",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-6.2 Astra standard, long context (over 272K input tokens); all tokens at this rate; 30-minute cache writes. This mapping does not switch rates per request.",
+          "manual_only": true,
+          "input": 16,
+          "output": 60,
+          "cache_read": 0.8,
+          "cache_write": 20
+        },
+        {
+          "model": "gpt-6.2-sol@short",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-6.2 Sol standard, short context (up to 272K input tokens); 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
+          "manual_only": true,
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.1,
+          "cache_write": 2.5
+        },
+        {
+          "model": "gpt-6.2-sol@long",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-6.2 Sol standard, long context (over 272K input tokens); all tokens at this rate; 30-minute cache writes. This mapping does not switch rates per request.",
+          "manual_only": true,
+          "input": 4,
+          "output": 15,
+          "cache_read": 0.2,
+          "cache_write": 5
+        },
+        {
           "model": "gpt-6-astra@short",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "GPT-6 Astra standard, short context. Select only for workloads within the provider's short-context band.",
           "manual_only": true,
           "input": 10,
@@ -603,7 +839,7 @@
         {
           "model": "gpt-6-astra@long",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "GPT-6 Astra standard, long context; all tokens at this rate. This mapping does not switch rates per request.",
           "manual_only": true,
           "input": 20,
@@ -612,10 +848,98 @@
           "cache_write": 25
         },
         {
+          "model": "gpt-6.1-sol@short",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-6.1 Sol standard, short context (up to 272K input tokens); 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
+          "manual_only": true,
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.1,
+          "cache_write": 2.5
+        },
+        {
+          "model": "gpt-6.1-sol@long",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-6.1 Sol standard, long context (over 272K input tokens); all tokens at this rate; 30-minute cache writes. This mapping does not switch rates per request.",
+          "manual_only": true,
+          "input": 4,
+          "output": 15,
+          "cache_read": 0.2,
+          "cache_write": 5
+        },
+        {
+          "model": "gpt-6.1-terra@short",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-6.1 Terra standard, short context (up to 272K input tokens); 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
+          "manual_only": true,
+          "input": 1,
+          "output": 5,
+          "cache_read": 0.05,
+          "cache_write": 1.25
+        },
+        {
+          "model": "gpt-6.1-terra@long",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-6.1 Terra standard, long context (over 272K input tokens); all tokens at this rate; 30-minute cache writes. This mapping does not switch rates per request.",
+          "manual_only": true,
+          "input": 2,
+          "output": 7.5,
+          "cache_read": 0.1,
+          "cache_write": 2.5
+        },
+        {
+          "model": "gpt-6-sol@short",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-6 Sol standard, short context (up to 272K input tokens); 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
+          "manual_only": true,
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        {
+          "model": "gpt-6-sol@long",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-6 Sol standard, long context (over 272K input tokens); all tokens at this rate; 30-minute cache writes. This mapping does not switch rates per request.",
+          "manual_only": true,
+          "input": 4,
+          "output": 15,
+          "cache_read": 0.4,
+          "cache_write": 5
+        },
+        {
+          "model": "gpt-6-luna@short",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-6 Luna standard, short context (up to 272K input tokens); 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
+          "manual_only": true,
+          "input": 0.1,
+          "output": 0.5,
+          "cache_read": 0.01,
+          "cache_write": 0.125
+        },
+        {
+          "model": "gpt-6-luna@long",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-6 Luna standard, long context (over 272K input tokens); all tokens at this rate; 30-minute cache writes. This mapping does not switch rates per request.",
+          "manual_only": true,
+          "input": 0.2,
+          "output": 0.75,
+          "cache_read": 0.02,
+          "cache_write": 0.25
+        },
+        {
           "model": "gpt-5.6-sol@short",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
-          "notes": "Standard short context; promotional price available at least through 2026-11-21.",
+          "verified_at": "2026-11-28",
+          "notes": "Standard short context; promotional price available until 2026-11-30.",
           "manual_only": true,
           "input": 4,
           "output": 20,
@@ -625,8 +949,8 @@
         {
           "model": "gpt-5.6-sol@long",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
-          "notes": "Standard long context; promotional price available at least through 2026-11-21.",
+          "verified_at": "2026-11-28",
+          "notes": "Standard long context; promotional price available until 2026-11-30.",
           "manual_only": true,
           "input": 8,
           "output": 30,
@@ -636,7 +960,7 @@
         {
           "model": "gpt-5.6-terra@short",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard short-context profile; excludes fast mode and residency uplift.",
           "manual_only": true,
           "input": 2,
@@ -647,7 +971,7 @@
         {
           "model": "gpt-5.6-terra@long",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard long-context profile; excludes fast mode and residency uplift.",
           "manual_only": true,
           "input": 4,
@@ -658,7 +982,7 @@
         {
           "model": "gpt-5.6-luna@short",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard short-context profile; excludes fast mode and residency uplift.",
           "manual_only": true,
           "input": 0.2,
@@ -669,7 +993,7 @@
         {
           "model": "gpt-5.6-luna@long",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard long-context profile; excludes fast mode and residency uplift.",
           "manual_only": true,
           "input": 0.4,
@@ -680,7 +1004,7 @@
         {
           "model": "gpt-5.5@short",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard context below 272K. Cache writes have no separate charge.",
           "manual_only": true,
           "input": 5,
@@ -691,7 +1015,7 @@
         {
           "model": "gpt-5.5@long",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard long-context band at 272K and above. Cache writes have no separate charge.",
           "manual_only": true,
           "input": 10,
@@ -700,9 +1024,31 @@
           "cache_write": 0
         },
         {
+          "model": "gpt-5.5-pro@short",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-5.5 Pro standard, context below 272K. Prompt caching is not offered, so cache prices are zero.",
+          "manual_only": true,
+          "input": 30,
+          "output": 180,
+          "cache_read": 0,
+          "cache_write": 0
+        },
+        {
+          "model": "gpt-5.5-pro@long",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-5.5 Pro standard long-context band at 272K and above. Prompt caching is not offered, so cache prices are zero.",
+          "manual_only": true,
+          "input": 60,
+          "output": 270,
+          "cache_read": 0,
+          "cache_write": 0
+        },
+        {
           "model": "gpt-5.4@short",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard context below 272K. Cache writes have no separate charge.",
           "manual_only": true,
           "input": 2.5,
@@ -713,7 +1059,7 @@
         {
           "model": "gpt-5.4@long",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard long-context band at 272K and above. Cache writes have no separate charge.",
           "manual_only": true,
           "input": 5,
@@ -722,9 +1068,31 @@
           "cache_write": 0
         },
         {
+          "model": "gpt-5.4-pro@short",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-5.4 Pro standard, context below 272K. Prompt caching is not offered, so cache prices are zero.",
+          "manual_only": true,
+          "input": 30,
+          "output": 180,
+          "cache_read": 0,
+          "cache_write": 0
+        },
+        {
+          "model": "gpt-5.4-pro@long",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "GPT-5.4 Pro standard long-context band at 272K and above. Prompt caching is not offered, so cache prices are zero.",
+          "manual_only": true,
+          "input": 60,
+          "output": 270,
+          "cache_read": 0,
+          "cache_write": 0
+        },
+        {
           "model": "gpt-5.4-mini",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text tokens; no separate cache-write charge. Excludes fast mode and residency uplift.",
           "input": 0.75,
           "output": 4.5,
@@ -734,7 +1102,7 @@
         {
           "model": "gpt-5.4-nano",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text tokens; no separate cache-write charge.",
           "input": 0.2,
           "output": 1.25,
@@ -744,7 +1112,7 @@
         {
           "model": "gpt-5.3-codex",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard API token rates, not ChatGPT/Codex subscription cost; no separate cache-write charge.",
           "input": 1.75,
           "output": 14,
@@ -754,7 +1122,7 @@
         {
           "model": "gpt-5.2",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text tokens; no separate cache-write charge.",
           "input": 1.75,
           "output": 14,
@@ -762,9 +1130,19 @@
           "cache_write": 0
         },
         {
+          "model": "gpt-5.2-pro",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Standard text tokens. Prompt caching is not offered, so cache prices are zero.",
+          "input": 21,
+          "output": 168,
+          "cache_read": 0,
+          "cache_write": 0
+        },
+        {
           "model": "gpt-5.1",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text tokens; no separate cache-write charge.",
           "input": 1.25,
           "output": 10,
@@ -774,7 +1152,7 @@
         {
           "model": "gpt-5",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text tokens; no separate cache-write charge.",
           "input": 1.25,
           "output": 10,
@@ -784,7 +1162,7 @@
         {
           "model": "gpt-5-mini",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text tokens; no separate cache-write charge.",
           "input": 0.25,
           "output": 2,
@@ -794,7 +1172,7 @@
         {
           "model": "gpt-5-nano",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text tokens; no separate cache-write charge.",
           "input": 0.05,
           "output": 0.4,
@@ -802,9 +1180,19 @@
           "cache_write": 0
         },
         {
+          "model": "gpt-5-pro",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Standard text tokens. Prompt caching is not offered, so cache prices are zero.",
+          "input": 15,
+          "output": 120,
+          "cache_read": 0,
+          "cache_write": 0
+        },
+        {
           "model": "gpt-4.1",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text tokens; no separate cache-write charge.",
           "input": 2,
           "output": 8,
@@ -814,7 +1202,7 @@
         {
           "model": "gpt-4.1-mini",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text tokens; no separate cache-write charge.",
           "input": 0.4,
           "output": 1.6,
@@ -834,7 +1222,7 @@
         {
           "model": "gpt-4o",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text tokens; no separate cache-write charge. The 2024-05-13 snapshot has different prices.",
           "input": 2.5,
           "output": 10,
@@ -844,7 +1232,7 @@
         {
           "model": "gpt-4o-mini",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text tokens; no separate cache-write charge.",
           "input": 0.15,
           "output": 0.6,
@@ -854,7 +1242,7 @@
         {
           "model": "o3",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text tokens; no separate cache-write charge.",
           "input": 2,
           "output": 8,
@@ -870,6 +1258,36 @@
           "output": 4.4,
           "cache_read": 0.275,
           "cache_write": 0
+        },
+        {
+          "model": "o3-pro",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Standard text tokens. Prompt caching is not offered, so cache prices are zero.",
+          "input": 20,
+          "output": 80,
+          "cache_read": 0,
+          "cache_write": 0
+        },
+        {
+          "model": "chat-latest",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "ChatGPT model alias; standard text tokens; no separate cache-write charge.",
+          "input": 5,
+          "output": 30,
+          "cache_read": 0.5,
+          "cache_write": 0
+        },
+        {
+          "model": "gpt-5-search-api",
+          "source_url": "https://developers.openai.com/api/docs/pricing",
+          "verified_at": "2026-11-28",
+          "notes": "Standard text tokens; web search tool calls are billed separately and excluded. No separate cache-write charge.",
+          "input": 1.25,
+          "output": 10,
+          "cache_read": 0.125,
+          "cache_write": 0
         }
       ]
     },
@@ -877,9 +1295,31 @@
       "provider": "xai",
       "models": [
         {
+          "model": "grok-4.7@short",
+          "source_url": "https://docs.x.ai/developers/models",
+          "verified_at": "2026-11-28",
+          "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
+          "manual_only": true,
+          "input": 2,
+          "output": 6,
+          "cache_read": 0.5,
+          "cache_write": 0
+        },
+        {
+          "model": "grok-4.7@long",
+          "source_url": "https://docs.x.ai/developers/models",
+          "verified_at": "2026-11-28",
+          "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
+          "manual_only": true,
+          "input": 4,
+          "output": 12,
+          "cache_read": 1,
+          "cache_write": 0
+        },
+        {
           "model": "grok-4.6@short",
           "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
           "manual_only": true,
           "input": 2,
@@ -890,7 +1330,7 @@
         {
           "model": "grok-4.6@long",
           "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
           "manual_only": true,
           "input": 4,
@@ -901,7 +1341,7 @@
         {
           "model": "grok-4.5@short",
           "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
           "manual_only": true,
           "input": 2,
@@ -912,7 +1352,7 @@
         {
           "model": "grok-4.5@long",
           "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
           "manual_only": true,
           "input": 4,
@@ -923,7 +1363,7 @@
         {
           "model": "grok-4.3@short",
           "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
           "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
           "manual_only": true,
           "input": 1.25,
@@ -934,7 +1374,73 @@
         {
           "model": "grok-4.3@long",
           "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-09-13",
+          "verified_at": "2026-11-28",
+          "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
+          "manual_only": true,
+          "input": 2.5,
+          "output": 5,
+          "cache_read": 0.4,
+          "cache_write": 0
+        },
+        {
+          "model": "grok-4.20-0309-reasoning@short",
+          "source_url": "https://docs.x.ai/developers/models",
+          "verified_at": "2026-11-28",
+          "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
+          "manual_only": true,
+          "input": 1.25,
+          "output": 2.5,
+          "cache_read": 0.2,
+          "cache_write": 0
+        },
+        {
+          "model": "grok-4.20-0309-reasoning@long",
+          "source_url": "https://docs.x.ai/developers/models",
+          "verified_at": "2026-11-28",
+          "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
+          "manual_only": true,
+          "input": 2.5,
+          "output": 5,
+          "cache_read": 0.4,
+          "cache_write": 0
+        },
+        {
+          "model": "grok-4.20-0309-non-reasoning@short",
+          "source_url": "https://docs.x.ai/developers/models",
+          "verified_at": "2026-11-28",
+          "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
+          "manual_only": true,
+          "input": 1.25,
+          "output": 2.5,
+          "cache_read": 0.2,
+          "cache_write": 0
+        },
+        {
+          "model": "grok-4.20-0309-non-reasoning@long",
+          "source_url": "https://docs.x.ai/developers/models",
+          "verified_at": "2026-11-28",
+          "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
+          "manual_only": true,
+          "input": 2.5,
+          "output": 5,
+          "cache_read": 0.4,
+          "cache_write": 0
+        },
+        {
+          "model": "grok-4.20-multi-agent-0309@short",
+          "source_url": "https://docs.x.ai/developers/models",
+          "verified_at": "2026-11-28",
+          "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
+          "manual_only": true,
+          "input": 1.25,
+          "output": 2.5,
+          "cache_read": 0.2,
+          "cache_write": 0
+        },
+        {
+          "model": "grok-4.20-multi-agent-0309@long",
+          "source_url": "https://docs.x.ai/developers/models",
+          "verified_at": "2026-11-28",
           "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
           "manual_only": true,
           "input": 2.5,

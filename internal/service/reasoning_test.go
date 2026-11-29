@@ -24,9 +24,9 @@ func TestValidateProviderReasoningEffort(t *testing.T) {
 		"azure":         ReasoningEffortLevels,
 		"vertex":        ReasoningEffortLevels,
 		"anthropic":     {"low", "medium", "high", "xhigh", "max"},
-		"minimax":       {"low", "medium", "high"},
-		"gemini":        {"minimal", "low", "medium", "high"},
-		"vertex-gemini": {"minimal", "low", "medium", "high"},
+		"minimax":       {"low", "medium", "high", "xhigh", "max"},
+		"gemini":        {"minimal", "low", "medium", "high", "xhigh"},
+		"vertex-gemini": {"minimal", "low", "medium", "high", "xhigh"},
 	}
 	for _, provider := range []string{"openai", "azure", "vertex", "anthropic", "gemini", "vertex-gemini", "minimax", "bedrock", "cohere", "unknown", "", "OpenAI"} {
 		for _, effort := range append([]string{"", "HIGH", " high"}, ReasoningEffortLevels...) {
@@ -84,6 +84,12 @@ func TestDetectModelReasoningEfforts(t *testing.T) {
 		{"gemini", "gemini-3-flash-preview", []string{"minimal", "low", "medium", "high"}, true},
 		{"gemini", "gemini-3.8-flash", budget, true},
 		{"gemini", "gemini-4-argon", budget, true},
+		{"gemini", "gemini-4-carbon", budget, true},
+		{"gemini", "gemini-4-neon", []string{"low", "medium", "high", "xhigh"}, true},
+		{"vertex-gemini", "gemini-4-hydrogen", []string{"low", "medium", "high", "xhigh"}, true},
+		{"vertex", "google/gemini-4-hydrogen", budget, true},
+		{"gemini", "gemini-3.6-flash", []string{"minimal", "low", "medium", "high"}, true},
+		{"gemini", "gemini-3.1-flash-lite", []string{"minimal", "low", "medium", "high"}, true},
 		{"gemini", "gemini-3.5-flash-lite", []string{"minimal", "low", "medium", "high"}, true},
 		{"gemini", "gemini-3.1-flash-lite-image", []string{"minimal", "high"}, true},
 		{"vertex-gemini", "gemini-2.5-pro", budget, true},
@@ -99,6 +105,26 @@ func TestDetectModelReasoningEfforts(t *testing.T) {
 		{"openai", "gpt-6-astra", all5, true},
 		{"openai", "gpt-6-luna", []string{"none", "low", "medium", "high", "xhigh", "max"}, true},
 		{"openai", "gpt-6.1-sol", all5, true},
+		{"openai", "gpt-6.1-terra", []string{"none", "low", "medium", "high", "xhigh", "max"}, true},
+		{"openai", "gpt-6-sol", []string{"none", "low", "medium", "high", "xhigh", "max"}, true},
+		{"openai", "gpt-6.2-astra", all5, true},
+		{"openai", "gpt-6.2-sol", all5, true},
+		{"openai", "gpt-5-pro", []string{"high"}, true},
+		{"openai", "gpt-5.2-pro", []string{"medium", "high", "xhigh"}, true},
+		{"openai", "gpt-5.4-pro", []string{"medium", "high", "xhigh"}, true},
+		{"openai", "gpt-5.5-pro", []string{"medium", "high", "xhigh"}, true},
+		{"openai", "gpt-6.2-pro", nil, false},
+		{"openai", "o3-pro", nil, false},
+		// xAI (OpenAI-compatible)
+		{"openai", "grok-4.7", []string{"low", "medium", "high", "xhigh"}, true},
+		{"openai", "grok-4.7-latest", []string{"low", "medium", "high", "xhigh"}, true},
+		{"openai", "grok-4.6", []string{"low", "medium", "high", "xhigh"}, true},
+		{"openai", "grok-4.3", []string{"none", "low", "medium", "high", "xhigh"}, true},
+		{"openai", "grok-4.20-0309-reasoning", nil, false},
+		// MiniMax (Anthropic-compatible)
+		{"minimax", "MiniMax-M3.1-Flash", all5, true},
+		{"minimax", "MiniMax-M3", nil, false},
+		{"minimax", "MiniMax-M2.7", nil, false},
 		{"azure", "o4-mini", budget, true},
 		{"openai", "o3", budget, true},
 		{"openai", "openai/gpt-oss-120b", budget, true},
@@ -157,7 +183,9 @@ func TestValidateModelReasoningEffortOverride(t *testing.T) {
 		{"anthropic", []string{"low", "max"}, true},
 		{"anthropic", []string{}, true},
 		{"anthropic", []string{"none"}, false},
-		{"gemini", []string{"xhigh"}, false},
+		{"gemini", []string{"xhigh"}, true},
+		{"gemini", []string{"max"}, false},
+		{"minimax", []string{"none"}, false},
 		{"openai", []string{"low", "low"}, false},
 		{"openai", []string{""}, false},
 		{"bedrock", []string{"low"}, false},
@@ -186,6 +214,20 @@ func TestAnthropicThinkingMode(t *testing.T) {
 		"MiniMax-M2":                 "",
 	} {
 		if got := AnthropicThinkingMode(model); got != want {
+			t.Errorf("%s = %q, want %q", model, got, want)
+		}
+	}
+}
+
+func TestMiniMaxThinkingMode(t *testing.T) {
+	for model, want := range map[string]string{
+		"MiniMax-M3.1-Flash":         "effort",
+		"minimax/MiniMax-M3.1-Flash": "effort",
+		"MiniMax-M3":                 "adaptive",
+		"MiniMax-M2.7":               "",
+		"claude-opus-5":              "",
+	} {
+		if got := MiniMaxThinkingMode(model); got != want {
 			t.Errorf("%s = %q, want %q", model, got, want)
 		}
 	}

@@ -235,8 +235,8 @@ func TestProviderReasoningValidators(t *testing.T) {
 		{"codex", &openai.CodexProvider{}, service.ReasoningEffortLevels},
 		{"vertex", &vertex.Provider{}, service.ReasoningEffortLevels},
 		{"anthropic", &antropic.Provider{}, []string{"low", "medium", "high", "xhigh", "max"}},
-		{"gemini", &gemini.Provider{}, []string{"minimal", "low", "medium", "high"}},
-		{"minimax", &minimax.Provider{}, []string{"low", "medium", "high"}},
+		{"gemini", &gemini.Provider{}, []string{"minimal", "low", "medium", "high", "xhigh"}},
+		{"minimax", &minimax.Provider{}, []string{"low", "medium", "high", "xhigh", "max"}},
 		{"bedrock", &bedrock.Provider{}, nil},
 		{"cohere", &cohere.Provider{}, nil},
 	} {

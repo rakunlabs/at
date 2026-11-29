@@ -133,3 +133,32 @@ func TestOAuthDefaultThinkingUsesModelMode(t *testing.T) {
 		})
 	}
 }
+
+// MiniMax serves its chat through this adapter. M3.1-Flash takes
+// output_config.effort with adaptive thinking; M3 only accepts adaptive
+// thinking; older models keep extended-thinking budgets.
+func TestMiniMaxReasoningEffort(t *testing.T) {
+	p := &Provider{MaxTokens: 32768}
+
+	body := p.buildRequestBody("MiniMax-M3.1-Flash", nil, nil, &service.ChatOptions{ReasoningEffort: "xhigh"})
+	thinking, _ := body["thinking"].(map[string]any)
+	cfg, _ := body["output_config"].(map[string]any)
+	if thinking["type"] != "adaptive" || cfg["effort"] != "xhigh" {
+		t.Fatalf("M3.1-Flash body = %+v", body)
+	}
+
+	body = p.buildRequestBody("MiniMax-M3", nil, nil, &service.ChatOptions{ReasoningEffort: "high"})
+	thinking, _ = body["thinking"].(map[string]any)
+	if thinking["type"] != "adaptive" || thinking["budget_tokens"] != nil {
+		t.Fatalf("M3 thinking = %+v", body["thinking"])
+	}
+	if _, ok := body["output_config"]; ok {
+		t.Fatalf("M3 got output_config: %+v", body)
+	}
+
+	body = p.buildRequestBody("MiniMax-M2.7", nil, nil, &service.ChatOptions{ReasoningEffort: "medium"})
+	thinking, _ = body["thinking"].(map[string]any)
+	if thinking["type"] != "enabled" || thinking["budget_tokens"] != 8192 {
+		t.Fatalf("M2.7 thinking = %+v", body["thinking"])
+	}
+}

@@ -178,6 +178,14 @@ func geminiThinkingConfig(model string, opts *service.ChatOptions) *thinkingConf
 			budget = thinkingBudgetMinimal
 			break
 		}
+		if opts.ReasoningEffort == "xhigh" {
+			// XHIGH exists only as a Gemini 3+ thinkingLevel (Gemini 4 Neon
+			// and Hydrogen); 2.5 budgets have no equivalent.
+			if usesThinkingLevel(model) {
+				return &thinkingConfig{ThinkingLevel: "XHIGH", IncludeThoughts: true}
+			}
+			return nil
+		}
 		switch opts.ReasoningEffort {
 		case "low":
 			budget = thinkingBudgetLow

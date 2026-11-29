@@ -151,6 +151,13 @@ func TestUnsupportedReasoningEffortLeavesDefault(t *testing.T) {
 	}
 }
 
+func TestXHighReasoningEffort(t *testing.T) {
+	cfg := geminiThinkingConfig("gemini-4-hydrogen", &service.ChatOptions{ReasoningEffort: "xhigh"})
+	if cfg == nil || cfg.ThinkingLevel != "XHIGH" || cfg.ThinkingBudget != nil || !cfg.IncludeThoughts {
+		t.Fatalf("gemini 4 xhigh = %+v", cfg)
+	}
+}
+
 func TestMinimalReasoningEffort(t *testing.T) {
 	cfg := geminiThinkingConfig("gemini-3-flash-preview", &service.ChatOptions{ReasoningEffort: "minimal"})
 	if cfg == nil || cfg.ThinkingLevel != "MINIMAL" || cfg.ThinkingBudget != nil {

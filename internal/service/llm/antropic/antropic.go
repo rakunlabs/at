@@ -1210,13 +1210,19 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 				reqBody["max_tokens"] = budget + 1024
 			}
 		} else if opts.ReasoningEffort != "" {
-			if service.AnthropicThinkingMode(model) == "adaptive" {
+			switch {
+			case service.AnthropicThinkingMode(model) == "adaptive" || service.MiniMaxThinkingMode(model) == "effort":
 				// Claude 4.6+ steers thinking with output_config.effort; 4.7+
 				// rejects {type: enabled} outright. Adaptive thinking is
-				// accepted by every model in this class.
+				// accepted by every model in this class. MiniMax-M3.1-Flash
+				// takes the same pair on its Anthropic-compatible API.
 				reqBody["thinking"] = map[string]any{"type": "adaptive"}
 				reqBody["output_config"] = map[string]any{"effort": opts.ReasoningEffort}
-			} else {
+			case service.MiniMaxThinkingMode(model) == "adaptive":
+				// MiniMax-M3 can only switch adaptive thinking on; it has no
+				// depth control and thinking budgets are not accepted.
+				reqBody["thinking"] = map[string]any{"type": "adaptive"}
+			default:
 				// Extended-thinking models take a token budget instead.
 				var budget int
 				switch opts.ReasoningEffort {
@@ -1648,7 +1654,7 @@ func oauthBetaHeader(model string, _ map[string]any) string {
 // Anthropic bumps the CLI before we publish a new release. A refusal naming
 // a newer required version is also adopted automatically and the request
 // retried once (adoptRequiredClaudeCodeVersion).
-const claudeCodeCLIVersion = "2.1.322"
+const claudeCodeCLIVersion = "2.1.332"
 
 // claudeCodeEntrypoint is the cc_entrypoint value embedded in the
 // billing system text block. Plugin uses "sdk-cli" (not "cli") so we

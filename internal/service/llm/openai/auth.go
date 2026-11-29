@@ -643,8 +643,8 @@ type copilotTokenResponse struct {
 // requires on every request, including the model catalog. GitHub rejects calls
 // without them, so both the provider factory and model discovery apply them.
 var CopilotDefaultHeaders = map[string]string{
-	"Editor-Version":         "vscode/1.95.0",
-	"Editor-Plugin-Version":  "copilot/1.0.0",
+	"Editor-Version":         "vscode/1.148.0",
+	"Editor-Plugin-Version":  "copilot-chat/0.48.1",
 	"User-Agent":             "GithubCopilot/1.0",
 	"Copilot-Integration-Id": "vscode-chat",
 }

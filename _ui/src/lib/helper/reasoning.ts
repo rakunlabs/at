@@ -13,10 +13,10 @@ export function providerReasoningEfforts(type: string): string[] {
     case 'anthropic':
       return ['low', 'medium', 'high', 'xhigh', 'max'];
     case 'minimax':
-      return ['low', 'medium', 'high'];
+      return ['low', 'medium', 'high', 'xhigh', 'max'];
     case 'gemini':
     case 'vertex-gemini':
-      return ['minimal', 'low', 'medium', 'high'];
+      return ['minimal', 'low', 'medium', 'high', 'xhigh'];
     default:
       return [];
   }
