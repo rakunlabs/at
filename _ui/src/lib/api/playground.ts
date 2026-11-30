@@ -255,6 +255,8 @@ export interface PlaygroundDefaults {
   mcp_code_mode?: boolean;
   /** Offer the dev_* tools that work in the reader's Developer Space. */
   developer_tools?: boolean;
+  /** Model/tool steps per turn; 0 or absent means the default (20). */
+  max_iterations?: number;
 }
 
 /** An account that never saved a preset reads the shipped defaults, not a 404. */
@@ -263,7 +265,7 @@ export async function getPlaygroundDefaults(): Promise<PlaygroundDefaults> {
   return res.data || {};
 }
 
-const DEFAULTS_FIELDS = ['model', 'reasoning_effort', 'system_prompt', 'mcp_sets', 'skills', 'builtin_tools', 'frontend_tools', 'mcp_code_mode', 'developer_tools'] as const;
+const DEFAULTS_FIELDS = ['model', 'reasoning_effort', 'system_prompt', 'mcp_sets', 'skills', 'builtin_tools', 'frontend_tools', 'mcp_code_mode', 'developer_tools', 'max_iterations'] as const;
 
 /** Bodies are rebuilt from the allowlist: the endpoint rejects unknown fields. */
 export async function savePlaygroundDefaults(input: PlaygroundDefaults): Promise<PlaygroundDefaults> {

@@ -1514,6 +1514,16 @@ for Sessions, bots and automation; Chats does not read or write `agent_id`.
 Tool discovery waits for catalogs and discards stale results. Regression:
 `_ui/tests/chat-workbench.test.mjs`.
 
+**Step budget** (`ChatWorkbenchSetup.MaxIterations`, `max_iterations`;
+workbench → Chat tools → *Max tool steps per answer*). It is part of the
+setup, so it is saved in the conversation config, presets and account
+defaults. `0` means `service.ChatDefaultMaxIterations` (20). Values above
+`ChatMaxIterationsCeiling` (240, the loopgov ceiling) are refused on save and
+clamped at use. The browser loop snapshots the value per turn, background runs
+read it from the stored config, and the workflow builder's chat panel uses the
+account default. Regressions: `TestChatMaxIterations`, the `max_iterations`
+case in `_ui/tests/chat-workbench.test.mjs`.
+
 **Slash commands and compaction.** Typing `/` on an empty composer lists
 commands (↑↓ select, Enter run, Tab fill, Esc close); `/name args` on Enter
 runs one, and an unknown name is sent as ordinary text so a message that only

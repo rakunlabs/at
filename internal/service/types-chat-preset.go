@@ -42,6 +42,37 @@ type ChatWorkbenchSetup struct {
 	// restored setup keeps the same switches.
 	// Preserve an explicit empty selection; nil means use the UI defaults.
 	FrontendTools []string `json:"frontend_tools,omitzero"`
+	// MaxIterations bounds the model/tool steps of one Chats turn, in the
+	// browser loop and in background runs. 0 means ChatDefaultMaxIterations.
+	MaxIterations int `json:"max_iterations,omitempty"`
+}
+
+const (
+	// ChatDefaultMaxIterations is the step budget of a Chats turn that sets none.
+	ChatDefaultMaxIterations = 20
+	// ChatMaxIterationsCeiling matches the agent loops' platform ceiling
+	// (loopgov.DefaultMaxIterCeiling).
+	ChatMaxIterationsCeiling = 240
+)
+
+// ValidateChatMaxIterations accepts 0 (default) through the ceiling.
+func ValidateChatMaxIterations(n int) error {
+	if n < 0 || n > ChatMaxIterationsCeiling {
+		return fmt.Errorf("max_iterations must be between 0 and %d", ChatMaxIterationsCeiling)
+	}
+	return nil
+}
+
+// EffectiveChatMaxIterations resolves a stored value to the budget a turn uses.
+func EffectiveChatMaxIterations(n int) int {
+	switch {
+	case n <= 0:
+		return ChatDefaultMaxIterations
+	case n > ChatMaxIterationsCeiling:
+		return ChatMaxIterationsCeiling
+	default:
+		return n
+	}
 }
 
 // ChatPreset is one named setup. Unlike the singleton default — which only
@@ -134,6 +165,9 @@ func NormalizeChatPresets(presets []ChatPreset) ([]ChatPreset, error) {
 		}
 		p.Model = strings.TrimSpace(p.Model)
 		if err := ValidateReasoningEffort(p.ReasoningEffort); err != nil {
+			return nil, fmt.Errorf("preset %q: %w", p.Name, err)
+		}
+		if err := ValidateChatMaxIterations(p.MaxIterations); err != nil {
 			return nil, fmt.Errorf("preset %q: %w", p.Name, err)
 		}
 		var err error

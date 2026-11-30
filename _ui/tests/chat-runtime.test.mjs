@@ -31,7 +31,7 @@ export function fixture() {
   let streaming = false, saving = false, disposed = false, abortController = null, loadingTools = false;
   let queuedMessages = [], activeTurn = null;
   let conversationId = '', scratchSessionId = '', routedId = '', conversation = null, savedSettings = null;
-  let historyTruncated = false, historyCursor = '', sideQuestion = null, warmCache = false;
+  let historyTruncated = false, historyCursor = '', sideQuestion = null, warmCache = false, maxIterations = 0;
   const cacheWarmer = { activity() {}, reset() {}, destroy() {} };
   const callUsage = u => u;
   let messages = [], meta = [], conversations = [], rawMessages = {}, pendingImages = [], pendingRefusals = [];
@@ -41,7 +41,7 @@ export function fixture() {
   let chatRecording = false, chatTranscribing = false, voiceContext = 0, todos = [], pendingQuestion = null, pendingDeveloperApproval = null, developerProject = "", developerApprovals = [];
   let createImpl = async input => ({ id: 'created', ...input }), streamImpl, toolImpl, uploadImpl = async data => data;
   const creates = [], appends = [], streams = [], tools = [], toasts = [], routes = [];
-  const MAX_TOOL_ITERATIONS = 20, PLAYGROUND_MESSAGE_BATCH_MAX = 200, INLINE_IMAGE_TYPES = [];
+  const effectiveMaxIterations = n => n > 0 ? n : 20, PLAYGROUND_MESSAGE_BATCH_MAX = 200, INLINE_IMAGE_TYPES = [];
   const setupReady = () => true, scrollToBottom = () => {};
   const runSlashCommand = () => false;
   const scheduleSettingsSave = () => {};

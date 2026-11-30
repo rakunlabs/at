@@ -20,6 +20,8 @@
   import { canvasInputHandle } from '@/lib/workflow/ports';
   import { summarizeWorkflowToolCall } from '@/lib/workflow/chat-tool-summary';
   import { toolResultsByMessage } from '@/lib/helper/tool-activity';
+  import { getPlaygroundDefaults } from '@/lib/api/playground';
+  import { effectiveMaxIterations } from '@/lib/helper/chat-tool-selections';
   import { workspaceTransport } from '@/lib/api/transport';
   import { Send, Square, X, ChevronDown, Bot, Trash2 } from 'lucide-svelte';
   import ToolActivity from '@/lib/components/ToolActivity.svelte';
@@ -54,8 +56,12 @@
     return { update(_value: string) { queueMicrotask(resize); } };
   }
 
-  // ─── Constants ───
-  const MAX_TOOL_ITERATIONS = 20;
+  // ─── Step budget ───
+  // Same setting as Chats ("Max tool steps", saved in the account's Chats defaults).
+  let maxToolIterations = $state(effectiveMaxIterations(0));
+  getPlaygroundDefaults()
+    .then(defaults => { maxToolIterations = effectiveMaxIterations(defaults.max_iterations ?? 0); })
+    .catch(() => {});
 
   // ─── Load models ───
   async function loadModels() {
@@ -576,10 +582,10 @@ The canvas is an infinite, pannable and zoomable surface — it is NOT limited t
 
   async function runCompletion(depth: number = 0) {
     // Guard against infinite tool-call loops
-    if (depth >= MAX_TOOL_ITERATIONS) {
+    if (depth >= maxToolIterations) {
       messages = [...messages, {
         role: 'assistant',
-        content: `Stopped after ${MAX_TOOL_ITERATIONS} tool call iterations to prevent infinite loops.`,
+        content: `Stopped after ${maxToolIterations} tool call iterations to prevent infinite loops. Raise "Max tool steps" in the Chats workbench to allow more.`,
       }];
       return;
     }

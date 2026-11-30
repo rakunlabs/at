@@ -69,6 +69,10 @@ func (s *Server) PlaygroundDefaultsAPI(w http.ResponseWriter, r *http.Request) {
 			nativeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if err := service.ValidateChatMaxIterations(req.MaxIterations); err != nil {
+			nativeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		encoded, err := json.Marshal(req)
 		if err != nil {
 			nativeError(w, http.StatusBadRequest, "invalid playground defaults")

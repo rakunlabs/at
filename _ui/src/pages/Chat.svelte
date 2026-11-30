@@ -25,7 +25,7 @@
   import { listBuiltinTools, callBuiltinTool, runSkill, waitSkillRun, type BuiltinToolDef, type SkillRunStatus, type SkillRunArtifact } from '@/lib/api/mcp';
   import BuiltinToolPicker from '@/lib/components/BuiltinToolPicker.svelte';
   import { builtinDisabledBy } from '@/lib/helper/builtin-tools';
-  import { isChatTodoTool, initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, workbenchSetupsEqual, type WorkbenchSetup } from '@/lib/helper/chat-tool-selections';
+  import { CHAT_DEFAULT_MAX_ITERATIONS, CHAT_MAX_ITERATIONS_CEILING, effectiveMaxIterations, normalizeMaxIterations, isChatTodoTool, initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, workbenchSetupsEqual, type WorkbenchSetup } from '@/lib/helper/chat-tool-selections';
   import { createDebouncedSave } from '@/lib/helper/debounced-save';
   import { createChatTurnLifecycle, runChatIterations, type ChatTurn } from '@/lib/helper/chat-turn';
   import { INTERRUPTED_TOOL_RESULT, isEmptyAssistant, queuedMessage, queuedPreview, takeQueued, unansweredToolCalls, userMessageContent, type QueuedChatMessage } from '@/lib/helper/chat-queue';
@@ -182,6 +182,8 @@
     tools: ToolDefinition[];
     sources: Record<string, ToolSource>;
     sessionId: string;
+    /** Step budget snapshotted at turn start (0 = default). */
+    maxIterations: number;
     /** Set when the turn ended in an error; queued messages then wait for the user. */
     failed?: boolean;
     /** Stopped by "interrupt & send": the queue starts the next turn at once. */
@@ -248,7 +250,6 @@
 
   // ─── Constants ───
 
-  const MAX_TOOL_ITERATIONS = 20;
 
   /** Frontend-only tool definitions (run entirely in the browser). */
   const FRONTEND_TOOLS: ToolDefinition[] = [
@@ -472,6 +473,8 @@
   // they address and the commands the reader allowed are per conversation.
   const developerAvailable = $derived(isFeatureEnabled(FEATURE_DEVELOPER_SPACES));
   let developerTools = $state(false);
+  /** Model/tool steps per turn; 0 = default. Part of the setup (presets, defaults). */
+  let maxIterations = $state(0);
   let developerProject = $state('');
   let developerApprovals = $state<string[]>([]);
   let developerToolDefs = $state<DeveloperToolDef[]>([]);
@@ -1143,7 +1146,7 @@
   // ─── Workbench config round-trip ───
 
   function currentConfig(): Record<string, unknown> {
-    const { model, system_prompt, reasoning_effort, mcp_code_mode, developer_tools, ...setup } = currentSetup();
+    const { model, system_prompt, reasoning_effort, mcp_code_mode, developer_tools, max_iterations, ...setup } = currentSetup();
     return {
       // Preserved, not offered: a conversation saved before direct MCP URLs
       // were removed keeps its record instead of having it rewritten away.
@@ -1153,6 +1156,7 @@
       ...(reasoning_effort ? { reasoning_effort } : {}),
       ...(mcp_code_mode ? { mcp_code_mode } : {}),
       ...(developer_tools ? { developer_tools } : {}),
+      ...(max_iterations ? { max_iterations } : {}),
       // Per conversation: presets and account defaults never carry these.
       ...(developerProject ? { developer_project: developerProject } : {}),
       ...(developerApprovals.length ? { developer_approvals: [...developerApprovals] } : {}),
@@ -1184,6 +1188,7 @@
     selectedMCPSetNames = [...setup.mcp_sets];
     mcpCodeMode = setup.mcp_code_mode;
     developerTools = setup.developer_tools;
+    maxIterations = setup.max_iterations;
     selectedSkillNames = [...setup.skills];
     enabledBuiltinTools = [...setup.builtin_tools];
     enabledFrontendTools = [...setup.frontend_tools];
@@ -1723,6 +1728,7 @@
       frontend_tools: [...enabledFrontendTools],
       mcp_code_mode: mcpCodeMode,
       developer_tools: developerTools,
+      max_iterations: maxIterations,
     });
   }
 
@@ -3362,6 +3368,7 @@
       tools: JSON.parse(JSON.stringify(discoveredTools)) as ToolDefinition[],
       sources: { ...toolSourceMap },
       sessionId: conversationId || scratchSessionId,
+      maxIterations,
     });
     turnTraceId = turn.traceId;
     turnSkillRuns = []; skillRunProgress = {}; turnArtifacts = [];
@@ -3412,10 +3419,11 @@
 
   async function runCompletion(turn: TurnContext) {
     try {
-      const complete = await runChatIterations(MAX_TOOL_ITERATIONS, () => runCompletionStep(turn), () => turnLifecycle.assert(turn));
+      const budget = effectiveMaxIterations(turn.maxIterations);
+      const complete = await runChatIterations(budget, () => runCompletionStep(turn), () => turnLifecycle.assert(turn));
       if (!complete) {
         const pair = splitModel(turn.model);
-        messages = [...messages, { role: 'assistant', content: `Stopped after ${MAX_TOOL_ITERATIONS} tool call iterations to prevent infinite loops.` }];
+        messages = [...messages, { role: 'assistant', content: `Stopped after ${budget} tool call iterations to prevent infinite loops. Raise "Max tool steps" in the workbench (Chat tools) to allow more.` }];
         meta = [...meta, { sequence: null, provider_key: pair.provider_key, model: pair.model, created_at: new Date().toISOString(), imageNames: [] }];
       }
     } catch (e) {
@@ -4772,6 +4780,24 @@
               {/each}
             </div>
             <p class="mt-2 max-w-2xl text-xs text-dark-text-muted">These tools run in this chat interface and help the model manage the conversation while you are here.</p>
+          </div>
+
+          <div role="group" aria-label="Max tool steps" class="block max-w-2xl">
+            <label class="flex items-center gap-2 text-xs text-dark-text">
+              Max tool steps per answer
+              <input
+                type="number"
+                min="1"
+                max={CHAT_MAX_ITERATIONS_CEILING}
+                placeholder={String(CHAT_DEFAULT_MAX_ITERATIONS)}
+                value={maxIterations || ''}
+                onchange={(e) => { maxIterations = normalizeMaxIterations(e.currentTarget.value); e.currentTarget.value = maxIterations ? String(maxIterations) : ''; workbenchChanged(); }}
+                class="w-20 px-2 py-1 text-xs bg-dark-base border border-dark-border-subtle text-dark-text"
+              />
+            </label>
+            <p class="mt-1 text-xs text-dark-text-muted">
+              How many model/tool rounds one answer may take before it stops. Empty uses {CHAT_DEFAULT_MAX_ITERATIONS}; at most {CHAT_MAX_ITERATIONS_CEILING}. Saved with this conversation, presets and your defaults, and also used by background runs.
+            </p>
           </div>
 
           <div role="group" aria-label="Prompt cache warming" class="block max-w-2xl">

@@ -15,6 +15,21 @@ export function normalizeChatToolSelections(builtin: string[], frontend: string[
 
 export interface WorkbenchSetup extends Required<PlaygroundDefaults> {}
 
+/** Step budget of a turn without a setting; the server uses the same values. */
+export const CHAT_DEFAULT_MAX_ITERATIONS = 20;
+export const CHAT_MAX_ITERATIONS_CEILING = 240;
+
+/** 0 means "default"; anything else is clamped to 1..ceiling. */
+export function normalizeMaxIterations(value: unknown): number {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : 0;
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(Math.floor(n), CHAT_MAX_ITERATIONS_CEILING) || 0;
+}
+
+export function effectiveMaxIterations(value: number): number {
+  return normalizeMaxIterations(value) || CHAT_DEFAULT_MAX_ITERATIONS;
+}
+
 function names(value: unknown): string[] {
   return Array.isArray(value)
     ? [...new Set(value.filter((name): name is string => typeof name === 'string'))]
@@ -33,6 +48,7 @@ export function normalizeWorkbenchSetup(input: PlaygroundDefaults | Record<strin
     ...tools,
     mcp_code_mode: input.mcp_code_mode === true,
     developer_tools: input.developer_tools === true,
+    max_iterations: normalizeMaxIterations(input.max_iterations),
   };
 }
 
@@ -61,5 +77,6 @@ export function workbenchSetupsEqual(left: WorkbenchSetup, right: WorkbenchSetup
     && sameSelection(left.builtin_tools, right.builtin_tools)
     && sameSelection(left.frontend_tools, right.frontend_tools)
     && left.mcp_code_mode === right.mcp_code_mode
-    && left.developer_tools === right.developer_tools;
+    && left.developer_tools === right.developer_tools
+    && left.max_iterations === right.max_iterations;
 }

@@ -28,8 +28,6 @@ import (
 // exist here and are never offered.
 
 const (
-	// chatRunMaxIterations matches the browser loop's tool-step budget.
-	chatRunMaxIterations = 20
 	// chatRunToolTimeout bounds one tool call; agent-bound skills and
 	// agent_run are whole agent loops and are bounded by the run instead.
 	chatRunToolTimeout = 5 * time.Minute
@@ -57,6 +55,8 @@ type chatRunSetup struct {
 	// conversation's project.
 	DeveloperTools   bool   `json:"developer_tools"`
 	DeveloperProject string `json:"developer_project"`
+	// MaxIterations is the conversation's step budget (same as the browser loop).
+	MaxIterations int `json:"max_iterations"`
 }
 
 func chatRunSetupFromConfig(config map[string]any) chatRunSetup {
@@ -281,7 +281,8 @@ func (c *chatRun) execute(ctx context.Context) error {
 		}()
 	}
 
-	for iteration := 0; iteration < chatRunMaxIterations; iteration++ {
+	maxIterations := service.EffectiveChatMaxIterations(setup.MaxIterations)
+	for iteration := 0; iteration < maxIterations; iteration++ {
 		if err := ctx.Err(); err != nil {
 			runErr = err
 			return err
@@ -408,7 +409,7 @@ func (c *chatRun) execute(ctx context.Context) error {
 		runOutput = content
 		return nil
 	}
-	notice := fmt.Sprintf("Stopped after %d tool call iterations to prevent infinite loops.", chatRunMaxIterations)
+	notice := fmt.Sprintf("Stopped after %d tool call iterations to prevent infinite loops. Raise \"Max tool steps\" in the chat workbench to allow more.", maxIterations)
 	runOutput = notice
 	data := map[string]any{"content": notice}
 	if len(c.artifacts) > 0 {
