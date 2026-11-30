@@ -25,14 +25,6 @@ func (s *Server) channelNotesStore(w http.ResponseWriter) service.ChannelNotesSt
 	return store
 }
 
-func channelNotesError(w http.ResponseWriter, err error) {
-	if errors.Is(err, service.ErrChannelNotesConflict) {
-		nativeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	channelError(w, err)
-}
-
 func (s *Server) nameChannelNotes(ctx context.Context, notes *service.ChannelNotes) {
 	if notes == nil || notes.UpdatedByID == "" {
 		return
@@ -49,7 +41,7 @@ func (s *Server) GetChannelNotesAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	notes, err := store.GetChannelNotes(r.Context(), r.PathValue("id"))
 	if err != nil {
-		channelNotesError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	s.nameChannelNotes(r.Context(), notes)
@@ -72,7 +64,7 @@ func (s *Server) SaveChannelNotesAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	notes, err := store.SaveChannelNotes(r.Context(), r.PathValue("id"), req.Content, req.Version, "")
 	if err != nil {
-		channelNotesError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	s.nameChannelNotes(r.Context(), notes)

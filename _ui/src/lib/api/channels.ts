@@ -63,6 +63,10 @@ export interface ChannelMessage {
   created_at: string;
   edited_at?: string;
   deleted_at?: string;
+  pinned_at?: string;
+  pinned_by?: string;
+  /** Set only in the browser on a message still being sent. */
+  local?: 'sending';
 }
 
 export interface ChannelRouting {
@@ -192,6 +196,20 @@ export async function setChannelReaction(channelID: string, messageID: string, e
   return (await api.put<{ reactions: ChannelReaction[] }>(`/channels/${channelID}/messages/${messageID}/reactions`, { emoji, on })).data.reactions || [];
 }
 
+export async function setChannelPin(channelID: string, messageID: string, on: boolean): Promise<ChannelMessage> {
+  return (await api.put<ChannelMessage>(`/channels/${channelID}/messages/${messageID}/pin`, { on })).data;
+}
+
+export async function listChannelPins(channelID: string): Promise<ChannelMessage[]> {
+  return (await api.get<{ messages: ChannelMessage[] }>(`/channels/${channelID}/pins`)).data.messages || [];
+}
+
+/** Runs a thread command; message is the command post (summarize) or the
+ *  message answered again (retry), run the agent's running answer. */
+export async function runChannelCommand(channelID: string, body: { command: 'summarize' | 'retry'; thread_root_id?: string; agent_id?: string; focus?: string }): Promise<{ message: ChannelMessage; run: ChannelMessage }> {
+  return (await api.post<{ message: ChannelMessage; run: ChannelMessage }>(`/channels/${channelID}/commands`, body)).data;
+}
+
 export interface ChannelAttachment {
   id: string;
   name: string;
@@ -221,12 +239,15 @@ export async function deletePendingChannelFile(channelID: string, fileID: string
   await api.delete(`/channels/${channelID}/files/${fileID}`);
 }
 
-export async function postChannelMessage(id: string, body: { content: string; thread_root_id?: string; mentions?: ChannelRef[]; file_ids?: string[] }): Promise<{ message: ChannelMessage; runs: ChannelMessage[] }> {
-  return (await api.post<{ message: ChannelMessage; runs: ChannelMessage[] }>(`/channels/${id}/messages`, body)).data;
+export async function postChannelMessage(id: string, body: { content: string; thread_root_id?: string; mentions?: ChannelRef[]; file_ids?: string[] }): Promise<{ message: ChannelMessage; runs: ChannelMessage[]; deciding?: boolean }> {
+  return (await api.post<{ message: ChannelMessage; runs: ChannelMessage[]; deciding?: boolean }>(`/channels/${id}/messages`, body)).data;
 }
 
-export async function editChannelMessage(id: string, messageId: string, content: string): Promise<ChannelMessage> {
-  return (await api.patch<ChannelMessage>(`/channels/${id}/messages/${messageId}`, { content })).data;
+/** fileIds, when given, is the message's full new file list. */
+export async function editChannelMessage(id: string, messageId: string, content: string, fileIds?: string[]): Promise<ChannelMessage> {
+  const body: { content: string; file_ids?: string[] } = { content };
+  if (fileIds) body.file_ids = fileIds;
+  return (await api.patch<ChannelMessage>(`/channels/${id}/messages/${messageId}`, body)).data;
 }
 
 export async function deleteChannelMessage(id: string, messageId: string): Promise<void> {

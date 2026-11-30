@@ -167,3 +167,73 @@ func TestChannelFiles(t *testing.T) {
 		t.Fatalf("sweep: %d %v", len(objs), err)
 	}
 }
+
+// TestChannelEditFiles: editing a message adds pending uploads, keeps or
+// removes its files, refuses someone else's upload and an empty result, and
+// a removed file is no longer readable and is swept.
+func TestChannelEditFiles(t *testing.T) {
+	sc := newChannelScenario(t, service.ChannelPrivate)
+	if _, err := sc.f.store.SaveStorageSettings(t.Context(), service.StorageSettings{
+		Version: 1, Backend: service.StorageBackendFilesystem, Filesystem: service.StorageFilesystemSettings{Root: t.TempDir()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	member, _, err := sc.f.store.ResolveWorkspaceAccess(t.Context(), sc.f.workspace, sc.f.member, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberCtx := service.WithAccessPrincipal(t.Context(), member)
+	if err := sc.f.store.AddChannelMembers(sc.browser, sc.ch.ID, []service.ChannelRef{{Kind: service.ChannelMemberUser, ID: sc.f.member}}); err != nil {
+		t.Fatal(err)
+	}
+	_, a := uploadChannelFile(t, sc.browser, sc.f.s, sc.ch.ID, "a.txt", []byte("first"))
+	w := channelRequest(t, sc.browser, sc.f.s.PostChannelMessageAPI, http.MethodPost, "/", map[string]any{"content": "files", "file_ids": []string{a.ID}}, map[string]string{"id": sc.ch.ID})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("post: %d %s", w.Code, w.Body.String())
+	}
+	var posted struct {
+		Message service.ChannelMessage `json:"message"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &posted)
+	msgID := posted.Message.ID
+	edit := func(ctx context.Context, body map[string]any) (*httptest.ResponseRecorder, service.ChannelMessage) {
+		w := channelRequest(t, ctx, sc.f.s.EditChannelMessageAPI, http.MethodPatch, "/", body, map[string]string{"id": sc.ch.ID, "message": msgID})
+		var m service.ChannelMessage
+		_ = json.Unmarshal(w.Body.Bytes(), &m)
+		return w, m
+	}
+
+	// Add a second file and keep the first, text unchanged.
+	_, b := uploadChannelFile(t, sc.browser, sc.f.s, sc.ch.ID, "b.txt", []byte("second"))
+	w, m := edit(sc.browser, map[string]any{"file_ids": []string{b.ID, a.ID}})
+	if w.Code != http.StatusOK || m.Content != "files" || len(m.Attachments) != 2 || m.Attachments[0].ID != b.ID || m.EditedAt == "" {
+		t.Fatalf("add: %d %s", w.Code, w.Body.String())
+	}
+	// Someone else's pending upload cannot be attached.
+	_, theirs := uploadChannelFile(t, memberCtx, sc.f.s, sc.ch.ID, "c.txt", []byte("theirs"))
+	if w, _ := edit(sc.browser, map[string]any{"file_ids": []string{a.ID, theirs.ID}}); w.Code != http.StatusBadRequest {
+		t.Fatalf("attached another person's upload: %d", w.Code)
+	}
+	// Only the author edits.
+	if w, _ := edit(memberCtx, map[string]any{"file_ids": []string{}}); w.Code != http.StatusNotFound {
+		t.Fatalf("member edited: %d %s", w.Code, w.Body.String())
+	}
+	// Remove the first file and change the text.
+	w, m = edit(sc.browser, map[string]any{"content": "one file", "file_ids": []string{b.ID}})
+	if w.Code != http.StatusOK || m.Content != "one file" || len(m.Attachments) != 1 || m.Attachments[0].ID != b.ID {
+		t.Fatalf("remove: %d %s", w.Code, w.Body.String())
+	}
+	if got := getChannelFile(memberCtx, sc.f.s, sc.ch.ID, a.ID); got.Code != http.StatusNotFound {
+		t.Fatalf("removed file still readable: %d", got.Code)
+	}
+	if got := getChannelFile(memberCtx, sc.f.s, sc.ch.ID, b.ID); got.Code != http.StatusOK {
+		t.Fatalf("kept file: %d", got.Code)
+	}
+	// No text and no files is refused; text alone still works.
+	if w, _ := edit(sc.browser, map[string]any{"content": "", "file_ids": []string{}}); w.Code != http.StatusBadRequest {
+		t.Fatalf("emptied message: %d", w.Code)
+	}
+	if w, m := edit(sc.browser, map[string]any{"content": "text only"}); w.Code != http.StatusOK || len(m.Attachments) != 1 {
+		t.Fatalf("text edit kept files: %d %+v", w.Code, m.Attachments)
+	}
+}

@@ -8,6 +8,7 @@
   } from '@/lib/api/channels';
   import { PUSH_KIND_LABELS, currentPushSubscription, deviceLabel, endpointHash, pushSupport, subscribePush } from '@/lib/helper/channel-push';
   import { formatMessageTime } from '@/lib/helper/format';
+  import { channelErrorMessage } from '@/lib/helper/channels';
 
   interface Props { onclose: () => void }
   let { onclose }: Props = $props();
@@ -34,7 +35,7 @@
       // (removed from another device) stays off until turned on again.
       thisDeviceID = (hash && devices.find(d => d.endpoint_hash === hash)?.id) || '';
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not load notification settings.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not load notification settings.'), 'alert');
     } finally {
       loading = false;
     }
@@ -71,7 +72,7 @@
       thisDeviceID = '';
       endpoint = '';
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not turn notifications off.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not turn notifications off.'), 'alert');
     } finally {
       busy = false;
     }
@@ -87,7 +88,7 @@
       const saved = await updateChannelPushDevice(d.id, nextKinds, preview);
       devices = devices.map(x => (x.id === saved.id ? saved : x));
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not save.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not save.'), 'alert');
     }
   }
 
@@ -102,7 +103,7 @@
         endpoint = '';
       }
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not remove the device.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not remove the device.'), 'alert');
     }
   }
 

@@ -1,7 +1,7 @@
 package server
 
 import (
-	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -18,8 +19,6 @@ import (
 	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/at/internal/service/blob"
 )
-
-const storageFileMaxBytes = 64 << 20
 
 func normalizeStorageFilePath(raw string, rootOK bool) (string, error) {
 	raw = strings.TrimSpace(raw)
@@ -54,27 +53,32 @@ func (s *Server) durableStorage(w http.ResponseWriter, r *http.Request, action, 
 		http.Error(w, "storage requires a selected workspace", http.StatusForbidden)
 		return nil, nil, service.StorageSettings{}, principal, false
 	}
+	objects, target, settings, err := s.openFilesStorage(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return nil, nil, service.StorageSettings{}, principal, false
+	}
+	return objects, target, settings, principal, true
+}
+
+func (s *Server) openFilesStorage(ctx context.Context) (service.StorageObjectStorer, blob.Store, service.StorageSettings, error) {
 	objects, ok := s.store.(service.StorageObjectStorer)
 	if !ok {
-		http.Error(w, "storage object catalog unavailable", http.StatusServiceUnavailable)
-		return nil, nil, service.StorageSettings{}, principal, false
+		return nil, nil, service.StorageSettings{}, errors.New("storage object catalog unavailable")
 	}
 	settingsStore, ok := s.store.(service.StorageSettingsStorer)
 	if !ok {
-		http.Error(w, "storage settings unavailable", http.StatusServiceUnavailable)
-		return nil, nil, service.StorageSettings{}, principal, false
+		return nil, nil, service.StorageSettings{}, errors.New("storage settings unavailable")
 	}
-	settings, err := settingsStore.GetStorageSettings(r.Context())
-	if err != nil || !settings.Enabled() {
-		http.Error(w, "storage is disabled", http.StatusServiceUnavailable)
-		return nil, nil, service.StorageSettings{}, principal, false
+	settings, err := settingsStore.GetStorageSettings(ctx)
+	if err != nil || settings == nil || !settings.Enabled() {
+		return nil, nil, service.StorageSettings{}, errors.New("storage is disabled")
 	}
 	target, err := blob.New(*settings)
 	if err != nil {
-		http.Error(w, "storage is misconfigured", http.StatusServiceUnavailable)
-		return nil, nil, service.StorageSettings{}, principal, false
+		return nil, nil, service.StorageSettings{}, errors.New("storage is misconfigured")
 	}
-	return objects, target, *settings, principal, true
+	return objects, target, *settings, nil
 }
 
 func storageFilesRoot(settings service.StorageSettings, workspace string) string {
@@ -143,9 +147,8 @@ func (s *Server) StorageFileBrowseAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) StorageFileUploadAPI(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, storageFileMaxBytes+(64<<10))
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
-		http.Error(w, "invalid multipart form or file exceeds 64 MiB", http.StatusBadRequest)
+		http.Error(w, "could not read multipart upload", http.StatusBadRequest)
 		return
 	}
 	if r.MultipartForm != nil {
@@ -175,33 +178,48 @@ func (s *Server) StorageFileUploadAPI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(file, storageFileMaxBytes+1))
-	if err != nil || len(data) == 0 {
+	contentType, size, checksum, err := inspectStorageFile(file)
+	if err != nil || size == 0 {
 		http.Error(w, "could not read uploaded file", http.StatusBadRequest)
 		return
 	}
-	if len(data) > storageFileMaxBytes {
-		http.Error(w, "file exceeds 64 MiB", http.StatusRequestEntityTooLarge)
-		return
-	}
-	contentType := strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0])
 	key := storageFilesRoot(settings, principal.WorkspaceID) + logicalPath
-	if err := target.Put(r.Context(), key, contentType, data); err != nil {
+	if err := target.PutReader(r.Context(), key, contentType, file, size, checksum); err != nil {
 		http.Error(w, "storage rejected the upload", http.StatusBadGateway)
 		return
 	}
-	sum := sha256.Sum256(data)
 	stored, err := objects.PutStorageObject(r.Context(), service.StoredObject{
 		WorkspaceID: principal.WorkspaceID, OwnerUserID: principal.UserID,
 		Namespace: service.StorageNamespaceFiles, Path: logicalPath,
 		Backend: settings.Backend, StorageKey: key, ContentType: contentType,
-		SizeBytes: int64(len(data)), Checksum: hex.EncodeToString(sum[:]),
+		SizeBytes: size, Checksum: checksum,
 	})
 	if err != nil {
 		http.Error(w, "could not record uploaded file", http.StatusInternalServerError)
 		return
 	}
 	httpResponseJSON(w, map[string]any{"id": stored.ID, "path": stored.Path, "name": path.Base(stored.Path), "size": stored.SizeBytes}, http.StatusOK)
+}
+
+// inspectStorageFile sniffs and hashes a seekable upload without retaining its
+// contents in memory. The blob backends need the size and checksum before PUT.
+func inspectStorageFile(file io.ReadSeeker) (string, int64, string, error) {
+	var head [512]byte
+	n, err := io.ReadFull(file, head[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return "", 0, "", err
+	}
+	hash := sha256.New()
+	_, _ = hash.Write(head[:n])
+	tail, err := io.Copy(hash, file)
+	if err != nil {
+		return "", 0, "", err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return "", 0, "", err
+	}
+	contentType, _, _ := strings.Cut(http.DetectContentType(head[:n]), ";")
+	return contentType, int64(n) + tail, hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func (s *Server) StorageFileServeAPI(w http.ResponseWriter, r *http.Request) {
@@ -224,24 +242,43 @@ func (s *Server) StorageFileServeAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer reader.Close() //nolint:errcheck
-	data, err := io.ReadAll(io.LimitReader(reader, storageFileMaxBytes+1))
-	if err != nil {
-		http.Error(w, "stored file is incomplete", http.StatusBadGateway)
+	content, ok := reader.(io.ReadSeeker)
+	if !ok {
+		// ServeContent handles ranges and conditionals. Remote readers lack
+		// seeking, so stage them on disk rather than buffering a video in RAM.
+		staged, err := os.CreateTemp("", "at-storage-download-*")
+		if err != nil {
+			http.Error(w, "could not stage stored file", http.StatusServiceUnavailable)
+			return
+		}
+		defer os.Remove(staged.Name()) //nolint:errcheck
+		defer staged.Close()           //nolint:errcheck
+		if _, err := io.Copy(staged, reader); err != nil {
+			http.Error(w, "stored file is incomplete", http.StatusBadGateway)
+			return
+		}
+		content = staged
+	}
+	var header [512]byte
+	if _, err := content.Seek(0, io.SeekStart); err != nil {
+		http.Error(w, "could not read stored file", http.StatusBadGateway)
 		return
 	}
-	if len(data) > storageFileMaxBytes {
-		http.Error(w, "file exceeds the 64 MiB preview/download limit", http.StatusRequestEntityTooLarge)
+	n, err := io.ReadFull(content, header[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		http.Error(w, "could not read stored file", http.StatusBadGateway)
 		return
 	}
-	contentType := http.DetectContentType(data)
-	if contentType != "" {
-		w.Header().Set("Content-Type", contentType)
+	if _, err := content.Seek(0, io.SeekStart); err != nil {
+		http.Error(w, "could not rewind stored file", http.StatusBadGateway)
+		return
 	}
+	w.Header().Set("Content-Type", http.DetectContentType(header[:n]))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", path.Base(logicalPath)))
 	w.Header().Set("Cache-Control", "private, no-store")
-	http.ServeContent(w, r, path.Base(logicalPath), time.Time{}, bytes.NewReader(data))
+	http.ServeContent(w, r, path.Base(logicalPath), time.Time{}, content)
 }
 
 func (s *Server) StorageFileDeleteAPI(w http.ResponseWriter, r *http.Request) {

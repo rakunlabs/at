@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import { push, router } from 'svelte-spa-router';
-  import { Hash, Lock, Plus, Search, X, Loader2, Users, Archive, ArchiveRestore, LogOut, Bot, UserPlus, MessageSquare, PanelLeft, ArrowLeft, Pencil, Settings2, Inbox, ShieldQuestion, AtSign, Bell, NotebookPen } from 'lucide-svelte';
+  import { Hash, Lock, Plus, Search, X, Loader2, Users, Archive, ArchiveRestore, LogOut, Bot, UserPlus, MessageSquare, PanelLeft, ArrowLeft, ArrowDown, Pencil, Settings2, Inbox, Bell, NotebookPen, Pin } from 'lucide-svelte';
   import { storeNavbar } from '@/lib/store/store.svelte';
   import { storeAuth } from '@/lib/store/auth.svelte';
   import { addToast } from '@/lib/store/toast.svelte';
@@ -9,21 +10,24 @@
     listChannels, getChannel, createChannel, openDirectMessage, updateChannel, joinChannel,
     addChannelMembers, removeChannelMember, markChannelRead, listChannelMessages, getChannelMessage,
     postChannelMessage, editChannelMessage, deleteChannelMessage, stopChannelRun, channelSocketURL,
-    setChannelAgentAutoReply, getChannelSettings, saveChannelSettings, decideChannelApproval, getChannelInbox, setChannelReaction, searchChannelMessages, getChannelDirectory,
+    setChannelAgentAutoReply, getChannelSettings, saveChannelSettings, decideChannelApproval, getChannelInbox, setChannelReaction, setChannelPin, listChannelPins, runChannelCommand, searchChannelMessages, getChannelDirectory,
     type ChannelDirectoryEntry,
     type ChannelInboxItem, type ChannelSearchHit,
     type Channel, type ChannelMessage, type ChannelRef, type ChannelSettings,
   } from '@/lib/api/channels';
   import { can } from '@/lib/store/workspace.svelte';
   import { setChannelInboxAttention } from '@/lib/store/channel-inbox.svelte';
-  import { formatMessageTime } from '@/lib/helper/format';
   import { getInfo } from '@/lib/api/gateway';
   import { isNativeAdmin } from '@/lib/store/auth.svelte';
-  import { judgeChoices, type JudgeChoice, ChannelSocket, channelTitle, mergeMessages, toggleReaction, snippetParts, channelRoute, channelPlace, type MentionCandidate, type SocketEvent } from '@/lib/helper/channels';
+  import { judgeChoices, channelErrorMessage, channelReadTarget, draftKey, noteTyping, clearTyping, pruneTyping, typingPlace, typingLabel, type TypingState, readThreadWidth, type JudgeChoice, ChannelSocket, channelTitle, mergeMessages, toggleReaction, channelRoute, applyStreamedText, type StreamedText, type ParsedChannelCommand, type MentionCandidate, type SocketEvent } from '@/lib/helper/channels';
   import ChannelMessageList from '@/lib/components/channels/ChannelMessageList.svelte';
   import ChannelComposer from '@/lib/components/channels/ChannelComposer.svelte';
   import ChannelNotifications from '@/lib/components/channels/ChannelNotifications.svelte';
   import ChannelNotesPanel from '@/lib/components/channels/ChannelNotesPanel.svelte';
+  import ChannelPinsPanel from '@/lib/components/channels/ChannelPinsPanel.svelte';
+  import ChannelThreadPanel from '@/lib/components/channels/ChannelThreadPanel.svelte';
+  import ChannelInbox from '@/lib/components/channels/ChannelInbox.svelte';
+  import ChannelSearchResults from '@/lib/components/channels/ChannelSearchResults.svelte';
 
   interface Props { params?: { id?: string } }
   let { params = {} }: Props = $props();
@@ -51,65 +55,21 @@
   let loadingOlder = $state(false);
   let messagesEl = $state<HTMLDivElement | null>(null);
   let stickToBottom = true;
+  // Reactive copy of stickToBottom for the jump-to-latest button, and the
+  // number of messages that arrived below while scrolled up.
+  let atBottom = $state(true);
+  let newBelow = $state(0);
+  // Where the "New" divider sits: the first unread message on opening.
+  let newFromId = $state('');
 
   let threadRoot = $state<ChannelMessage | null>(null);
   let threadMessages = $state<ChannelMessage[]>([]);
   let loadingThread = $state(false);
   let threadEl = $state<HTMLDivElement | null>(null);
 
-  // Thread panel width (desktop only), resizable from its left edge.
-  const THREAD_WIDTH_KEY = 'at.channels.thread-width';
-  const THREAD_WIDTH_DEFAULT = 448;
-  const THREAD_WIDTH_MIN = 320;
-  let threadPanel = $state<HTMLElement | null>(null);
-  let threadWidth = $state(readThreadWidth());
-  let resizingThread = $state(false);
-
-  function readThreadWidth(): number {
-    const n = Number(localStorage.getItem(THREAD_WIDTH_KEY));
-    return Number.isFinite(n) && n >= THREAD_WIDTH_MIN ? n : THREAD_WIDTH_DEFAULT;
-  }
-
-  function clampThreadWidth(w: number): number {
-    // Keep at least 320px for the channel timeline next to it.
-    const room = (threadPanel?.parentElement?.clientWidth ?? window.innerWidth) - 320;
-    return Math.round(Math.max(THREAD_WIDTH_MIN, Math.min(w, Math.max(THREAD_WIDTH_MIN, room))));
-  }
-
-  function setThreadWidth(w: number) {
-    threadWidth = clampThreadWidth(w);
-    localStorage.setItem(THREAD_WIDTH_KEY, String(threadWidth));
-  }
-
-  function startThreadResize(e: PointerEvent) {
-    if (e.button !== 0 || !threadPanel) return;
-    e.preventDefault();
-    const handle = e.currentTarget as HTMLElement;
-    handle.setPointerCapture(e.pointerId);
-    const right = threadPanel.getBoundingClientRect().right;
-    resizingThread = true;
-    const move = (ev: PointerEvent) => setThreadWidth(right - ev.clientX);
-    const end = () => {
-      resizingThread = false;
-      handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', end);
-      handle.removeEventListener('pointercancel', end);
-    };
-    handle.addEventListener('pointermove', move);
-    handle.addEventListener('pointerup', end);
-    handle.addEventListener('pointercancel', end);
-  }
-
-  function threadResizeKey(e: KeyboardEvent) {
-    const step = e.shiftKey ? 64 : 16;
-    if (e.key === 'ArrowLeft') setThreadWidth(threadWidth + step);
-    else if (e.key === 'ArrowRight') setThreadWidth(threadWidth - step);
-    else if (e.key === 'Home') setThreadWidth(THREAD_WIDTH_DEFAULT);
-    else return;
-    e.preventDefault();
-  }
-
   let progress = $state<Record<string, string>>({});
+  // Text of running answers as the model writes it (run.text).
+  let streamed = $state<Record<string, StreamedText>>({});
   let showMembers = $state(false);
   let showNotes = $state(false);
   let notesRefresh = $state(0);
@@ -155,9 +115,10 @@
   }
   const avatarSeedOf = (id: string) => seedIndex.get(id) || undefined;
 
+  const descriptionIndex = $derived(new Map(directory.filter(e => e.kind === 'agent' && e.description).map(e => [e.id, e.description!])));
   const mentionMembers = $derived<MentionCandidate[]>((current?.members || [])
     .filter(m => !(m.kind === 'user' && m.id === selfId))
-    .map(m => ({ kind: m.kind, id: m.id, name: m.name || nameOf(m.kind, m.id) })));
+    .map(m => ({ kind: m.kind, id: m.id, name: m.name || nameOf(m.kind, m.id), description: m.kind === 'agent' ? descriptionIndex.get(m.id) : undefined })));
 
   const filtered = $derived(channels.filter(ch => !search.trim() || channelTitle(ch, selfId).toLowerCase().includes(search.trim().toLowerCase())));
   const rooms = $derived(filtered.filter(ch => ch.kind !== 'dm' && !ch.archived_at));
@@ -190,38 +151,70 @@
       loadError = '';
       socket.subscribe(channels.map(c => c.id));
     } catch (e: any) {
-      loadError = e?.response?.data?.message || 'Could not load channels.';
+      loadError = channelErrorMessage(e, 'Could not load channels.');
     }
   }
 
   // Async work captures the channel it started in and drops its result when
   // the person has moved on meanwhile.
   const stillOn = (id: string) => current?.id === id;
+  // Takes a fresh copy of a channel only if it is still the open one; an
+  // answer for a channel the person has left must not switch back to it.
+  function adoptChannel(ch: Channel | null | undefined) {
+    if (ch && stillOn(ch.id)) current = ch;
+  }
 
   async function openChannel(id: string) {
     if (!id) { current = null; messages = []; return; }
     threadRoot = null;
     showMembers = false;
     showNotes = false;
+    showPins = false;
+    pins = [];
+    streamed = {};
     editingTopic = false;
     loadingMessages = true;
     stickToBottom = true;
+    newFromId = '';
+    newBelow = 0;
+    hasOlder = false;
+    loadingPins = false;
+    // The previous channel must not take input while this one loads.
+    const previous = current?.id;
     try {
       const [ch, page] = await Promise.all([getChannel(id), listChannelMessages(id, { limit: 50 })]);
       if (params.id !== id) return;
       current = ch;
       messages = page;
+      // Messages posted while the page loaded arrived as events for a
+      // channel that was not open yet; fetch them now.
+      if (previous !== id && page.length) {
+        const missed = await listChannelMessages(id, { after: page[page.length - 1].id, limit: 100 }).catch(() => []);
+        if (stillOn(id) && missed.length) messages = mergeMessages(messages, missed);
+        if (!stillOn(id)) return;
+      }
       hasOlder = page.length >= 50;
       socket.subscribe([id]);
       showListMobile = false;
+      // The first message I have not read, by someone else.
+      const read = ch.last_read_message_id || '';
+      newFromId = read ? page.find(m => m.id > read && !(m.author_kind === 'user' && m.author_id === selfId))?.id || '' : '';
       await tick();
-      scrollToBottom(messagesEl);
+      const first = newFromId ? document.getElementById(`channel-msg-${newFromId}`) : null;
+      if (first && messagesEl && first.offsetTop > messagesEl.clientHeight / 2) {
+        first.scrollIntoView({ block: 'start' });
+        messagesEl.scrollTop -= 32;
+        stickToBottom = isNearBottom(messagesEl);
+        atBottom = stickToBottom;
+      } else {
+        scrollToBottom(messagesEl);
+      }
       void markRead();
     } catch (e: any) {
       if (params.id !== id) return;
       current = null;
       messages = [];
-      addToast(e?.response?.status === 404 ? 'That channel is not available.' : (e?.response?.data?.message || 'Could not open the channel.'), 'alert');
+      addToast(e?.response?.status === 404 ? 'That channel is not available.' : (channelErrorMessage(e, 'Could not open the channel.')), 'alert');
       push('/channels');
     } finally {
       if (params.id === id) loadingMessages = false;
@@ -246,6 +239,12 @@
         messages = mergeMessages(messages, page);
         await tick();
         if (el) el.scrollTop = el.scrollHeight - before;
+      } catch (e: any) {
+        if (stillOn(id)) {
+          // Stop retrying on every scroll; reopening the channel tries again.
+          hasOlder = false;
+          addToast(channelErrorMessage(e, 'Could not load older messages.'), 'alert');
+        }
       } finally {
         loadingOlder = false;
         olderLoad = null;
@@ -259,6 +258,7 @@
     threadRoot = root;
     showMembers = false;
     showNotes = false;
+    showPins = false;
     loadingThread = true;
     try {
       const list = await listChannelMessages(root.channel_id, { thread: root.id, limit: 100 });
@@ -274,6 +274,7 @@
       threadMessages = list.filter(m => m.id !== root.id);
       await tick();
       scrollToBottom(threadEl);
+      void markRead();
     } catch {
       if (threadRoot?.id !== root.id) return;
       threadRoot = null;
@@ -289,7 +290,7 @@
     await loadChannels();
     if (current) {
       const id = current.id;
-      const last = messages.at(-1)?.id;
+      const last = messages.findLast(m => !m.local)?.id;
       const fresh = last ? await listChannelMessages(id, { after: last, limit: 100 }).catch(() => []) : [];
       // Running answers may have finished meanwhile.
       const running = messages.filter(m => m.status === 'running');
@@ -303,6 +304,33 @@
   // ─── Live events ───
 
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let typingState = $state<TypingState>({});
+  let typingTimer: ReturnType<typeof setTimeout> | null = null;
+  // Re-evaluate labels when the next notice expires.
+  function scheduleTypingPrune() {
+    if (typingTimer) clearTimeout(typingTimer);
+    const next = Math.min(...Object.values(typingState).flatMap(u => Object.values(u)));
+    if (!Number.isFinite(next)) return;
+    typingTimer = setTimeout(() => { typingState = pruneTyping(typingState); scheduleTypingPrune(); }, Math.max(100, next - Date.now() + 50));
+  }
+  const typingName = (id: string) => nameOf('user', id);
+  // Last "online" notice per person; repeated every 25s while connected.
+  let presence = $state<Record<string, number>>({});
+  let presenceNow = $state(Date.now());
+  const presenceTick = setInterval(() => { presenceNow = Date.now(); }, 15000);
+  const isOnline = (id: string) => id === selfId || (presence[id] ?? 0) > presenceNow - 60000;
+  // My messages whose answerers are still being decided, shown as "deciding";
+  // openOnAnswer opens the thread once an agent starts answering one.
+  const awaitingAnswer = new SvelteSet<string>();
+  const openOnAnswer = new Set<string>();
+  const awaitTimers = new Set<ReturnType<typeof setTimeout>>();
+  function awaitAnswer(id: string) {
+    awaitingAnswer.add(id);
+    openOnAnswer.add(id);
+    // The decision normally lands within seconds; never wait forever.
+    const t = setTimeout(() => { awaitTimers.delete(t); awaitingAnswer.delete(id); openOnAnswer.delete(id); }, 60000);
+    awaitTimers.add(t);
+  }
   function scheduleChannelRefresh() {
     if (refreshTimer) return;
     refreshTimer = setTimeout(() => { refreshTimer = null; void loadChannels(); }, 400);
@@ -319,15 +347,32 @@
         if (current && chID === current.id && ev.message) {
           const msg = await getChannelMessage(chID, ev.message).catch(() => null);
           if (!msg || !stillOn(chID)) return;
+          // The stored answer replaces the streamed text once the run is done.
+          if (msg.status !== 'running' && streamed[msg.id]) delete streamed[msg.id];
+          // A posted message ends its author's typing notice.
+          if (ev.type === 'message.created' && msg.author_kind === 'user') typingState = clearTyping(typingState, typingPlace(chID, msg.thread_root_id || ''), msg.author_id);
+          if (ev.type === 'message.created' && msg.author_kind === 'user' && msg.author_id === selfId) {
+            // The echo replaces one placeholder: the oldest with that text.
+            const isEcho = (m: ChannelMessage) => !!m.local && m.content === msg.content && (m.thread_root_id || '') === (msg.thread_root_id || '');
+            const echoed = [...messages, ...threadMessages].filter(isEcho).sort((a, b) => (a.id < b.id ? -1 : 1))[0];
+            if (echoed) {
+              messages = messages.filter(m => m.id !== echoed.id);
+              threadMessages = threadMessages.filter(m => m.id !== echoed.id);
+            }
+          }
           if (msg.status === 'passed') {
             messages = messages.filter(m => m.id !== msg.id);
             threadMessages = threadMessages.filter(m => m.id !== msg.id);
             return;
           }
           if (!msg.thread_root_id) {
+            // The decision landed: whoever answers shows up on their own.
+            if (msg.routing || msg.reply_count > 0) awaitingAnswer.delete(msg.id);
             const nearBottom = isNearBottom(messagesEl);
+            const isNew = ev.type === 'message.created' && !messages.some(m => m.id === msg.id);
             messages = mergeMessages(messages, [msg]);
             if (nearBottom) { await tick(); scrollToBottom(messagesEl); }
+            else if (isNew) newBelow++;
             if (document.visibilityState === 'visible') void markRead();
           } else {
             // Reply counters live on the root; refresh it in place.
@@ -335,14 +380,17 @@
             if (rootIdx >= 0 && ev.type === 'message.created') {
               const root = await getChannelMessage(chID, msg.thread_root_id).catch(() => null);
               if (root && stillOn(chID)) messages = mergeMessages(messages, [root]);
+              if (root && stillOn(chID) && msg.author_kind === 'agent' && openOnAnswer.delete(root.id) && !threadRoot) void openThread(root);
             }
             if (threadRoot && msg.thread_root_id === threadRoot.id) {
               const nearBottom = isNearBottom(threadEl);
               threadMessages = mergeMessages(threadMessages, [msg]);
               if (nearBottom) { await tick(); scrollToBottom(threadEl); }
+              if (document.visibilityState === 'visible') void markRead();
             }
           }
           if (threadRoot && msg.id === threadRoot.id) threadRoot = msg;
+          if (showPins && (ev.detail === 'pin' || pins.some(p => p.id === msg.id))) void loadPins();
         }
         if (ev.type === 'message.created' && (!current || chID !== current.id)) scheduleChannelRefresh();
         break;
@@ -350,13 +398,39 @@
       case 'run.progress':
         if (ev.message && ev.detail) progress[ev.message] = ev.detail;
         break;
+      case 'run.text':
+        if (ev.message) {
+          const next = applyStreamedText(streamed[ev.message], ev);
+          if (next && next !== streamed[ev.message]) {
+            streamed[ev.message] = next;
+            // A model call that writes text is not using a tool any more.
+            delete progress[ev.message];
+            const el = threadRoot && ev.thread === threadRoot.id ? threadEl : !ev.thread ? messagesEl : null;
+            if (el && isNearBottom(el)) { await tick(); scrollToBottom(el); }
+          }
+        }
+        break;
+      case 'presence':
+        if (ev.member_id) {
+          const next = { ...presence };
+          if (ev.detail === 'offline') delete next[ev.member_id];
+          else next[ev.member_id] = Date.now();
+          presence = next;
+        }
+        break;
+      case 'typing':
+        if (chID && ev.member_id && ev.member_id !== selfId) {
+          typingState = noteTyping(typingState, typingPlace(chID, ev.thread || ''), ev.member_id);
+          scheduleTypingPrune();
+        }
+        break;
       case 'member.changed':
       case 'channel.updated':
         scheduleChannelRefresh();
         if (current && chID === current.id) notesRefresh++;
         if (current && chID === current.id) {
           const ch = await getChannel(chID).catch(() => null);
-          if (ch) current = ch;
+          adoptChannel(ch);
         }
         break;
       case 'channel.removed':
@@ -371,16 +445,46 @@
 
   // ─── Actions ───
 
+  // '~' sorts after every ULID, so a message being sent stays last.
+  let localSeq = 0;
+  function sendingPlaceholder(channelId: string, content: string, mentions: ChannelRef[], thread?: string): ChannelMessage {
+    return {
+      id: `~sending-${String(++localSeq).padStart(8, '0')}`, channel_id: channelId, thread_root_id: thread, author_kind: 'user', author_id: selfId,
+      content, mentions, referenced: [], hop: 0, status: 'posted', reply_count: 0, created_at: new Date().toISOString(), local: 'sending',
+    };
+  }
+
   async function send(content: string, mentions: ChannelRef[], fileIds: string[], thread?: string): Promise<boolean> {
     if (!current) return false;
     const id = current.id;
+    // Show the message at once; the server's copy replaces it.
+    const local = content ? sendingPlaceholder(id, content, mentions, thread) : null;
+    const dropLocal = () => {
+      if (!local) return;
+      messages = messages.filter(m => m.id !== local.id);
+      threadMessages = threadMessages.filter(m => m.id !== local.id);
+    };
+    if (local) {
+      if (thread) {
+        threadMessages = mergeMessages(threadMessages, [local]);
+        void tick().then(() => scrollToBottom(threadEl));
+      } else {
+        messages = mergeMessages(messages, [local]);
+        stickToBottom = true;
+        void tick().then(() => scrollToBottom(messagesEl));
+      }
+    }
     try {
       const res = await postChannelMessage(id, { content, mentions, thread_root_id: thread, file_ids: fileIds });
+      dropLocal();
       if (!stillOn(id)) return true;
       if (thread) {
-        threadMessages = mergeMessages(threadMessages, [res.message, ...res.runs]);
-        await tick();
-        scrollToBottom(threadEl);
+        // Only into the thread it was sent to; another may be open by now.
+        if (threadRoot?.id === thread) {
+          threadMessages = mergeMessages(threadMessages, [res.message, ...res.runs]);
+          await tick();
+          scrollToBottom(threadEl);
+        }
       } else {
         messages = mergeMessages(messages, [res.message, ...res.runs.filter(r => !r.thread_root_id)]);
         // The decision of who answers lands a moment later; show it when it does.
@@ -388,25 +492,60 @@
         await tick();
         scrollToBottom(messagesEl);
       }
-      if (!current.is_member) current = { ...current, is_member: true };
+      if (!stillOn(id)) return true;
+      if (current && !current.is_member) current = { ...current, is_member: true };
       // A mention in the timeline is answered in a thread under it: open it
       // so the person sees the agent working.
       if (!thread && res.runs.some(r => r.thread_root_id === res.message.id)) void openThread(res.message);
+      // Still deciding who answers: open the thread when an answer starts.
+      else if (!thread && res.deciding) awaitAnswer(res.message.id);
       return true;
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Message not sent.', 'alert');
+      dropLocal();
+      addToast(channelErrorMessage(e, 'Message not sent.'), 'alert');
       return false;
     }
   }
 
-  async function edit(msg: ChannelMessage, content: string) {
+  // Runs /summarize or /retry typed in a composer; thread is the open thread.
+  async function command(cmd: ParsedChannelCommand, thread?: string): Promise<boolean> {
+    if (!current) return false;
+    const id = current.id;
     try {
-      const updated = await editChannelMessage(msg.channel_id, msg.id, content);
-      if (updated.thread_root_id) threadMessages = mergeMessages(threadMessages, [updated]);
+      const res = await runChannelCommand(id, { command: cmd.name, thread_root_id: thread, agent_id: cmd.agentId || undefined, focus: cmd.focus || undefined });
+      if (!stillOn(id)) return true;
+      const shown = cmd.name === 'retry' ? [res.run] : [res.message, res.run];
+      if (thread) {
+        if (threadRoot?.id === thread) {
+          threadMessages = mergeMessages(threadMessages, shown);
+          await tick();
+          scrollToBottom(threadEl);
+        }
+      } else {
+        messages = mergeMessages(messages, shown.filter(m => !m.thread_root_id));
+        stickToBottom = true;
+        await tick();
+        scrollToBottom(messagesEl);
+        // In a channel the answer goes to a thread under the message.
+        const root = res.run.thread_root_id ? messages.find(m => m.id === res.run.thread_root_id) || res.message : null;
+        if (root && !threadRoot) void openThread(root);
+      }
+      return true;
+    } catch (e: any) {
+      addToast(channelErrorMessage(e, cmd.name === 'retry' ? 'Could not retry the answer.' : 'Could not start the summary.'), 'alert');
+      return false;
+    }
+  }
+
+  async function edit(msg: ChannelMessage, content: string, fileIds?: string[]) {
+    try {
+      const updated = await editChannelMessage(msg.channel_id, msg.id, content, fileIds);
+      if (!stillOn(msg.channel_id)) return;
+      if (updated.thread_root_id) { if (threadRoot?.id === updated.thread_root_id) threadMessages = mergeMessages(threadMessages, [updated]); }
       else messages = mergeMessages(messages, [updated]);
       if (threadRoot?.id === updated.id) threadRoot = updated;
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not edit the message.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not edit the message.'), 'alert');
       throw e;
     }
   }
@@ -416,7 +555,7 @@
     try {
       await deleteChannelMessage(msg.channel_id, msg.id);
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not delete the message.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not delete the message.'), 'alert');
     }
   }
 
@@ -436,7 +575,40 @@
       // other people's reactions that arrived meanwhile.
       const fresh = await getChannelMessage(msg.channel_id, msg.id).catch(() => null);
       apply(fresh?.reactions ?? msg.reactions ?? []);
-      addToast(e?.response?.data?.message || 'Could not react.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not react.'), 'alert');
+    }
+  }
+
+  // ─── Pins ───
+
+  let showPins = $state(false);
+  let pins = $state<ChannelMessage[]>([]);
+  let loadingPins = $state(false);
+
+  async function loadPins() {
+    if (!current) return;
+    const id = current.id;
+    loadingPins = true;
+    try {
+      const list = await listChannelPins(id);
+      if (stillOn(id)) pins = list;
+    } catch (e: any) {
+      if (stillOn(id)) addToast(channelErrorMessage(e, 'Could not load pinned messages.'), 'alert');
+    } finally {
+      if (stillOn(id)) loadingPins = false;
+    }
+  }
+
+  async function pin(msg: ChannelMessage, on: boolean) {
+    try {
+      const updated = await setChannelPin(msg.channel_id, msg.id, on);
+      if (!stillOn(msg.channel_id)) return;
+      messages = mergeMessages(messages, [updated]);
+      if (threadRoot?.id === updated.id) threadRoot = updated;
+      if (showPins) void loadPins();
+      if (on) addToast('Pinned to the channel.', 'info');
+    } catch (e: any) {
+      addToast(channelErrorMessage(e, on ? 'Could not pin the message.' : 'Could not unpin the message.'), 'alert');
     }
   }
 
@@ -446,7 +618,7 @@
       await decideChannelApproval(msg.approval.id, approve, remember);
       scheduleInbox();
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not record the decision.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not record the decision.'), 'alert');
     }
   }
 
@@ -454,15 +626,16 @@
     try {
       await stopChannelRun(msg.channel_id, msg.id);
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not stop the answer.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not stop the answer.'), 'alert');
     }
   }
 
   let readTimer: ReturnType<typeof setTimeout> | null = null;
   async function markRead() {
     if (!current?.is_member) return;
-    const last = messages.at(-1);
-    if (!last || (current.last_read_message_id && current.last_read_message_id >= last.id)) return;
+    const target = channelReadTarget(messages.filter(m => !m.local), threadRoot?.channel_id === current.id ? threadMessages.filter(m => !m.local) : [], current.last_read_message_id, stickToBottom);
+    if (!target) return;
+    const last = { id: target };
     if (readTimer) clearTimeout(readTimer);
     const id = current.id;
     readTimer = setTimeout(async () => {
@@ -486,7 +659,7 @@
       await loadChannels();
       push(`/channels/${ch.id}`);
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not create the channel.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not create the channel.'), 'alert');
     } finally {
       creating = false;
     }
@@ -499,7 +672,7 @@
       await loadChannels();
       push(`/channels/${ch.id}`);
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not open the conversation.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not open the conversation.'), 'alert');
     }
   }
 
@@ -507,8 +680,11 @@
     dialog = 'browse';
     try {
       browsable = (await listChannels(true)).filter(c => c.kind === 'public');
-    } catch {
+    } catch (e) {
+      // An empty list would read as "no public channels".
       browsable = [];
+      dialog = '';
+      addToast(channelErrorMessage(e, 'Could not list the channels.'), 'alert');
     }
   }
 
@@ -519,17 +695,18 @@
       await loadChannels();
       push(`/channels/${ch.id}`);
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not join the channel.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not join the channel.'), 'alert');
     }
   }
 
   async function addMember(entry: DirectoryEntry) {
     if (!current) return;
     try {
-      await addChannelMembers(current.id, [{ kind: entry.kind, id: entry.id }]);
-      current = await getChannel(current.id);
+      const id = current.id;
+      await addChannelMembers(id, [{ kind: entry.kind, id: entry.id }]);
+      adoptChannel(await getChannel(id));
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not add the member.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not add the member.'), 'alert');
     }
   }
 
@@ -538,45 +715,48 @@
     const self = ref.kind === 'user' && ref.id === selfId;
     if (!confirm(self ? 'Leave this channel?' : `Remove ${nameOf(ref.kind, ref.id)} from this channel?`)) return;
     try {
-      await removeChannelMember(current.id, ref);
+      const id = current.id;
+      await removeChannelMember(id, ref);
       if (self) {
         await loadChannels();
-        push('/channels');
+        if (stillOn(id)) push('/channels');
       } else {
-        current = await getChannel(current.id);
+        adoptChannel(await getChannel(id));
       }
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not update membership.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not update membership.'), 'alert');
     }
   }
 
   async function setArchived(archivedValue: boolean) {
     if (!current) return;
     try {
-      current = await updateChannel(current.id, { archived: archivedValue });
+      adoptChannel(await updateChannel(current.id, { archived: archivedValue }));
       await loadChannels();
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not update the channel.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not update the channel.'), 'alert');
     }
   }
 
   async function saveTopic() {
     if (!current) return;
     try {
-      current = await updateChannel(current.id, { topic: topicDraft });
-      editingTopic = false;
+      const id = current.id;
+      adoptChannel(await updateChannel(id, { topic: topicDraft }));
+      if (stillOn(id)) editingTopic = false;
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not save the topic.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not save the topic.'), 'alert');
     }
   }
 
   async function toggleAutoReply(agentId: string, on: boolean) {
     if (!current) return;
     try {
-      await setChannelAgentAutoReply(current.id, agentId, on);
-      current = await getChannel(current.id);
+      const id = current.id;
+      await setChannelAgentAutoReply(id, agentId, on);
+      adoptChannel(await getChannel(id));
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not change the setting.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not change the setting.'), 'alert');
     }
   }
 
@@ -586,16 +766,21 @@
       settings = await getChannelSettings();
       judgeDraft = settings.judge_provider;
       routerDraft = settings.router_enabled;
-    } catch {
+    } catch (e) {
       settings = null;
+      dialog = '';
+      addToast(channelErrorMessage(e, 'Could not load the answer settings.'), 'alert');
+      return;
     }
     try {
       // Decision providers first: they answer in one fast call; any other
       // provider answers through its chat model.
       const providers = (await getInfo()).providers || [];
       judgeOptions = judgeChoices(providers);
-    } catch {
+    } catch (e) {
+      // Without the list the form would claim no provider is configured.
       judgeOptions = [];
+      addToast(channelErrorMessage(e, 'Could not list the providers; the judge list is incomplete.'), 'alert');
     }
   }
 
@@ -606,7 +791,7 @@
       dialog = '';
       addToast('Channel settings saved.', 'info');
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not save the settings.', 'alert');
+      addToast(channelErrorMessage(e, 'Could not save the settings.'), 'alert');
     } finally {
       savingSettings = false;
     }
@@ -621,7 +806,8 @@
       inboxAttention = res.attention;
       setChannelInboxAttention(res.attention);
     } catch {
-      /* the inbox is a convenience; channels keep working without it */
+      /* the inbox is a convenience; channels keep working without it, and
+         it is polled, so a toast here would repeat every minute */
     } finally {
       inboxLoading = false;
     }
@@ -644,7 +830,7 @@
     try {
       searchHits = await searchChannelMessages({ q, channel: searchHere && current ? current.id : undefined, limit: 50 });
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Search failed.', 'alert');
+      addToast(channelErrorMessage(e, 'Search failed.'), 'alert');
     } finally {
       searching = false;
     }
@@ -668,12 +854,10 @@
     if (!stillOn(channel)) return;
     await tick();
     document.getElementById(`channel-msg-${id}`)?.scrollIntoView({ block: 'center' });
-    if (!inThread) stickToBottom = false;
+    if (!inThread) { stickToBottom = false; atBottom = isNearBottom(messagesEl); }
     if (highlightTimer) clearTimeout(highlightTimer);
     highlightTimer = setTimeout(() => { if (highlightId === id) highlightId = ''; }, 4000);
   }
-
-  const inboxPlace = (it: { channel: { kind: string; name: string } }) => channelPlace(it.channel);
 
   // ─── Scrolling ───
 
@@ -683,18 +867,26 @@
   }
   function scrollToBottom(el: HTMLElement | null) {
     if (el) el.scrollTop = el.scrollHeight;
+    if (el && el === messagesEl) { atBottom = true; newBelow = 0; }
   }
   function onScroll() {
     stickToBottom = isNearBottom(messagesEl);
+    atBottom = stickToBottom;
+    if (atBottom) newBelow = 0;
     if (messagesEl && messagesEl.scrollTop < 80 && hasOlder) void loadOlder();
     if (stickToBottom) void markRead();
   }
 
   // ─── Lifecycle ───
 
+  // Opening a channel waits for the directory, which says who "self" is:
+  // drafts, the unread divider and own-message checks all depend on it.
+  let resolveDirectory: () => void = () => {};
+  const directoryReady = new Promise<void>(resolve => { resolveDirectory = resolve; });
+
   onMount(async () => {
     socket.start();
-    await loadDirectory();
+    await loadDirectory().finally(resolveDirectory);
     await loadChannels();
     loading = false;
     void loadInbox();
@@ -702,10 +894,13 @@
 
   onDestroy(() => {
     socket.stop();
+    clearInterval(presenceTick);
+    if (typingTimer) clearTimeout(typingTimer);
     if (refreshTimer) clearTimeout(refreshTimer);
     if (inboxTimer) clearTimeout(inboxTimer);
     if (readTimer) clearTimeout(readTimer);
     if (highlightTimer) clearTimeout(highlightTimer);
+    for (const t of awaitTimers) clearTimeout(t);
   });
 
   // `?thread=` (from the inbox or a notification) opens that thread once
@@ -719,6 +914,8 @@
     const message = routeMessage;
     untrack(() => {
       void (async () => {
+        await directoryReady;
+        if ((params.id || '') !== id) return;
         if (current?.id !== id) await openChannel(id);
         if (thread && current?.id === id && threadRoot?.id !== thread) {
           await openThread(messages.find(m => m.id === thread) || ({ id: thread, channel_id: id } as ChannelMessage));
@@ -817,62 +1014,18 @@
       <button onclick={runSearch} class="mx-2 -mt-1 mb-1 flex items-center gap-2 px-1 py-1 text-left text-xs text-dark-text-muted hover:text-dark-text"><Search size={12} /> Search messages for “{search.trim()}” <span class="ml-auto text-[10px]">Enter</span></button>
     {/if}
     {#if searchHits !== null}
-      <div class="flex-1 overflow-y-auto border-t border-dark-border" aria-label="Search results">
-        <div class="flex items-center justify-between gap-2 px-3 py-2 text-[11px] text-dark-text-muted">
-          <span class="truncate">{searchHits.length === 50 ? '50+' : searchHits.length} {searchHits.length === 1 ? 'result' : 'results'} for “{searchedFor}”</span>
-          <button class="shrink-0 hover:text-dark-text" onclick={() => { searchHits = null; search = ''; }}>Clear</button>
-        </div>
-        {#if current}
-          <label class="flex items-center gap-2 px-3 pb-2 text-[11px] text-dark-text-secondary"><input type="checkbox" bind:checked={searchHere} onchange={runSearch} /> Only in {current.kind === 'dm' ? 'this conversation' : '#' + current.name}</label>
-        {/if}
-        {#if !searchHits.length}
-          <p class="px-3 py-6 text-center text-xs text-dark-text-muted">No messages match. Search looks for whole words and word beginnings.</p>
-        {:else}
-          <ul>
-            {#each searchHits as hit (hit.message.id)}
-              <li>
-                <button onclick={() => openSearchHit(hit)} class="block w-full px-3 py-2 text-left hover:bg-dark-surface">
-                  <span class="flex items-baseline gap-1 text-xs">
-                    <span class="truncate font-medium text-dark-text">{nameOf(hit.message.author_kind, hit.message.author_id)}</span>
-                    <span class="truncate text-dark-text-muted">· {inboxPlace(hit)}</span>
-                    <span class="ml-auto shrink-0 text-[10px] text-dark-text-faint">{formatMessageTime(hit.message.created_at)}</span>
-                  </span>
-                  <span class="mt-0.5 line-clamp-3 block text-xs text-dark-text-secondary">{#each snippetParts(hit.snippet) as part, i (i)}{#if part.hit}<mark class="bg-oc-peach/25 text-dark-text">{part.text}</mark>{:else}{part.text}{/if}{/each}</span>
-                </button>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </div>
+      <ChannelSearchResults
+        hits={searchHits}
+        query={searchedFor}
+        scopeLabel={current ? (current.kind === 'dm' ? 'this conversation' : '#' + current.name) : ''}
+        onlyHere={searchHere}
+        {nameOf}
+        onopen={openSearchHit}
+        onclear={() => { searchHits = null; search = ''; }}
+        onscope={(on) => { searchHere = on; void runSearch(); }}
+      />
     {:else if showInbox}
-      <div class="flex-1 overflow-y-auto border-t border-dark-border" aria-label="Inbox">
-        <div class="flex items-center justify-between px-3 py-2 text-[11px] text-dark-text-muted"><span>Inbox</span><button class="hover:text-dark-text" onclick={() => { showInbox = false; }}>Back to channels</button></div>
-        {#if inboxLoading}
-          <div class="flex justify-center py-6"><Loader2 size={14} class="animate-spin text-dark-text-muted" /></div>
-        {:else if !inbox.length}
-          <p class="px-3 py-6 text-center text-xs text-dark-text-muted">Nothing waiting for you.</p>
-        {:else}
-          <ul>
-            {#each inbox as it (it.kind + it.message.id)}
-              <li>
-                <button onclick={() => openInboxItem(it)} class={['flex w-full gap-2 px-3 py-2 text-left hover:bg-dark-surface', it.unread || it.kind === 'approval' ? '' : 'opacity-70']}>
-                  {#if it.kind === 'approval'}<ShieldQuestion size={14} class="mt-0.5 shrink-0 text-oc-peach" />{:else if it.kind === 'mention'}<AtSign size={14} class="mt-0.5 shrink-0 text-accent" />{:else}<MessageSquare size={14} class="mt-0.5 shrink-0 text-dark-text-muted" />{/if}
-                  <span class="min-w-0 flex-1">
-                    <span class="flex items-baseline gap-1 text-xs">
-                      <span class="truncate font-medium text-dark-text">{nameOf(it.message.author_kind, it.message.author_id)}</span>
-                      <span class="truncate text-dark-text-muted">· {inboxPlace(it)}</span>
-                    </span>
-                    <span class="block truncate text-xs text-dark-text-secondary">
-                      {#if it.kind === 'approval'}Wants to run <code>{it.message.approval?.tool}</code> — needs your approval{:else}{it.message.content || (it.message.attachments?.length ? `Shared ${it.message.attachments.length === 1 ? 'a file' : it.message.attachments.length + ' files'}` : '')}{/if}
-                    </span>
-                  </span>
-                  {#if it.unread && it.kind !== 'approval'}<span class="mt-1.5 size-1.5 shrink-0 bg-accent" aria-label="Unread"></span>{/if}
-                </button>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </div>
+      <ChannelInbox items={inbox} loading={inboxLoading} {nameOf} onopen={openInboxItem} onclose={() => { showInbox = false; }} />
     {:else}
     <nav class="flex-1 overflow-y-auto pb-3">
       {#if loading}
@@ -938,10 +1091,13 @@
             </button>
           {/if}
         {:else}<div class="flex-1"></div>{/if}
-        <button onclick={() => { showNotes = !showNotes; showMembers = false; threadRoot = null; }} aria-pressed={showNotes} class={['ml-auto inline-flex h-9 items-center gap-1.5 px-2 text-xs hover:bg-dark-elevated hover:text-dark-text', showNotes ? 'text-dark-text' : 'text-dark-text-secondary']} title="Channel notes: standing context every agent here reads">
+        <button onclick={() => { showNotes = !showNotes; showMembers = false; showPins = false; threadRoot = null; }} aria-pressed={showNotes} class={['ml-auto inline-flex h-9 items-center gap-1.5 px-2 text-xs hover:bg-dark-elevated hover:text-dark-text', showNotes ? 'text-dark-text' : 'text-dark-text-secondary']} title="Channel notes: standing context every agent here reads">
           <NotebookPen size={14} /><span class="hidden lg:inline">Notes</span>
         </button>
-        <button onclick={() => { showMembers = !showMembers; showNotes = false; threadRoot = null; }} aria-pressed={showMembers} class="inline-flex h-9 items-center gap-1.5 px-2 text-xs text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text" title="Members">
+        <button onclick={() => { showPins = !showPins; showNotes = false; showMembers = false; threadRoot = null; if (showPins) void loadPins(); }} aria-pressed={showPins} class={['inline-flex h-9 items-center gap-1.5 px-2 text-xs hover:bg-dark-elevated hover:text-dark-text', showPins ? 'text-dark-text' : 'text-dark-text-secondary']} title="Pinned messages">
+          <Pin size={14} /><span class="hidden lg:inline">Pinned</span>
+        </button>
+        <button onclick={() => { showMembers = !showMembers; showNotes = false; showPins = false; threadRoot = null; }} aria-pressed={showMembers} class="inline-flex h-9 items-center gap-1.5 px-2 text-xs text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text" title="Members">
           <Users size={14} /> {current.members?.length ?? current.member_count}
         </button>
       </header>
@@ -962,11 +1118,21 @@
                 </div>
               {/if}
               <ChannelMessageList
-                {messages} {selfId} {nameOf} {avatarSeedOf} {progress} {canManage}
-                onreply={openThread} onedit={edit} ondelete={remove} onstop={stop} ondecide={decide} onreact={react} {highlightId}
+                {messages} {selfId} {nameOf} {avatarSeedOf} {progress} {streamed} {canManage} {newFromId}
+                onreply={openThread} onedit={edit} ondelete={remove} onstop={stop} ondecide={decide} onreact={react} onpin={current.is_member && !current.archived_at ? pin : undefined} routingPending={awaitingAnswer} {highlightId}
               />
             {/if}
           </div>
+          {#if !atBottom && !loadingMessages}
+            <div class="relative">
+              <button
+                onclick={() => { scrollToBottom(messagesEl); stickToBottom = true; void markRead(); }}
+                class="absolute bottom-2 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 border border-dark-border bg-dark-surface px-3 py-1 text-xs text-dark-text hover:bg-dark-elevated"
+              >
+                <ArrowDown size={12} />{newBelow ? `${newBelow} new ${newBelow === 1 ? 'message' : 'messages'}` : 'Jump to latest'}
+              </button>
+            </div>
+          {/if}
           {#if current.archived_at}
             <div class="border-t border-dark-border px-4 py-3 text-xs text-dark-text-muted">This channel is archived and read-only.
               {#if canManage}<button class="ml-2 underline" onclick={() => setArchived(false)}>Unarchive</button>{/if}
@@ -979,49 +1145,45 @@
                 placeholder={current.kind === 'dm' ? `Message ${channelTitle(current, selfId)}` : `Message #${current.name}`}
                 label={`Message ${channelTitle(current, selfId)}`}
                 channelId={current.id}
+                disabled={loadingMessages}
+                draft={selfId ? draftKey(selfId, current.id) : ''}
+                ontyping={() => socket.typing(current!.id)}
+                typing={typingLabel(typingState, typingPlace(current.id), selfId, typingName)}
                 onsend={(content, mentions, files) => send(content, mentions, files)}
+                oncommand={(cmd) => command(cmd)}
               />
             {/key}
           {/if}
         </div>
 
         {#if threadRoot}
-          <aside bind:this={threadPanel} style:--thread-w={`${threadWidth}px`} class="flex w-full min-w-0 shrink-0 flex-col border-l border-dark-border md:relative md:w-(--thread-w) max-md:absolute max-md:inset-0 max-md:z-20 max-md:bg-dark-base" aria-label="Thread">
-            <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize thread"
-              aria-valuenow={threadWidth}
-              aria-valuemin={THREAD_WIDTH_MIN}
-              tabindex="0"
-              title="Drag to resize · double-click to reset"
-              onpointerdown={startThreadResize}
-              ondblclick={() => setThreadWidth(THREAD_WIDTH_DEFAULT)}
-              onkeydown={threadResizeKey}
-              class={['absolute inset-y-0 -left-1 z-10 hidden w-2 cursor-col-resize touch-none select-none md:block hover:bg-accent/40 focus-visible:bg-accent/40 focus-visible:outline-none', resizingThread ? 'bg-accent/60' : '']}
-            ></div>
-            <header class="flex h-11 shrink-0 items-center justify-between border-b border-dark-border px-3">
-              <h2 class="text-sm font-medium text-dark-text">Thread</h2>
-              <button onclick={() => { threadRoot = null; }} aria-label="Close thread" class="flex size-8 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated"><X size={15} /></button>
-            </header>
-            <div bind:this={threadEl} class="min-h-0 flex-1 overflow-y-auto py-2">
-              {#if threadRoot.created_at}
-                <ChannelMessageList messages={[threadRoot]} {selfId} {nameOf} {avatarSeedOf} {progress} {canManage} thread onedit={edit} ondelete={remove} onstop={stop} ondecide={decide} onreact={react} {highlightId} />
-              {/if}
-              <div class="my-2 flex items-center px-4"><span class="text-[11px] text-dark-text-muted">{threadMessages.length} {threadMessages.length === 1 ? 'reply' : 'replies'}</span><div class="ml-3 h-px flex-1 bg-dark-border-subtle"></div></div>
-              {#if loadingThread}
-                <div class="flex justify-center py-4"><Loader2 size={14} class="animate-spin text-dark-text-muted" /></div>
-              {:else}
-                <ChannelMessageList messages={threadMessages} {selfId} {nameOf} {avatarSeedOf} {progress} {canManage} thread onedit={edit} ondelete={remove} onstop={stop} ondecide={decide} onreact={react} {highlightId} />
-              {/if}
-            </div>
-            {#if !current.archived_at && !threadRoot.deleted_at && threadRoot.created_at}
-              {#key threadRoot.id}<ChannelComposer members={mentionMembers} placeholder="Reply…" label="Reply in thread" channelId={current?.id} onsend={(content, mentions, files) => send(content, mentions, files, threadRoot?.id)} />{/key}
-            {/if}
+          <ChannelThreadPanel
+            root={threadRoot}
+            replies={threadMessages}
+            loading={loadingThread}
+            channelId={current.id}
+            canReply={!current.archived_at && !threadRoot.deleted_at && !!threadRoot.created_at}
+            members={mentionMembers}
+            {selfId} {nameOf} {avatarSeedOf} {progress} {streamed} {canManage} {highlightId}
+            bind:scroller={threadEl}
+            onclose={() => { threadRoot = null; }}
+            onsend={(content, mentions, files) => send(content, mentions, files, threadRoot?.id)}
+            oncommand={(cmd) => command(cmd, threadRoot?.id)}
+            ontyping={() => { if (current && threadRoot) socket.typing(current.id, threadRoot.id); }}
+            typing={typingLabel(typingState, typingPlace(current.id, threadRoot.id), selfId, typingName)}
+            onedit={edit} ondelete={remove} onstop={stop} ondecide={decide} onreact={react}
+          />
+        {:else if showPins}
+          <aside class="flex w-full min-w-0 flex-col border-l border-dark-border md:w-80 max-md:absolute max-md:inset-0 max-md:z-20 max-md:bg-dark-base" aria-label="Pinned messages">
+            <ChannelPinsPanel
+              {pins} loading={loadingPins} {nameOf} canUnpin={!!current.is_member && !current.archived_at}
+              onopen={(m) => { if (current) void revealMessage(m.id, false); }}
+              onunpin={(m) => pin(m, false)}
+              onclose={() => { showPins = false; }}
+            />
           </aside>
         {:else if showNotes}
-          <aside style:--thread-w={`${threadWidth}px`} class="flex w-full min-w-0 shrink-0 flex-col border-l border-dark-border md:w-(--thread-w) max-md:absolute max-md:inset-0 max-md:z-20 max-md:bg-dark-base" aria-label="Channel notes">
+          <aside style:--thread-w={`${readThreadWidth()}px`} class="flex w-full min-w-0 shrink-0 flex-col border-l border-dark-border md:w-(--thread-w) max-md:absolute max-md:inset-0 max-md:z-20 max-md:bg-dark-base" aria-label="Channel notes">
             {#key current.id}<ChannelNotesPanel channel={current} refresh={notesRefresh} onclose={() => { showNotes = false; }} />{/key}
           </aside>
         {:else if showMembers}
@@ -1037,7 +1199,11 @@
               <ul>
                 {#each current.members || [] as m (m.kind + m.id)}
                   <li class="group flex items-center gap-2 px-2 py-1.5 text-sm hover:bg-dark-surface">
-                    {#if m.kind === 'agent'}<Bot size={14} class="text-oc-violet" />{:else}<Users size={14} class="text-dark-text-muted" />{/if}
+                    {#if m.kind === 'agent'}<Bot size={14} class="text-oc-violet" />{:else}
+                      {@const on = isOnline(m.id)}
+                      <span class="relative inline-flex"><Users size={14} class="text-dark-text-muted" /><span class={['absolute -bottom-0.5 -right-0.5 size-1.5 border border-dark-base', on ? 'bg-oc-green' : 'bg-dark-text-faint']} title={on ? 'Online' : 'Away'}></span></span>
+                      <span class="sr-only">{on ? 'online' : 'away'}</span>
+                    {/if}
                     <span class="min-w-0 flex-1 truncate text-dark-text">{m.name || nameOf(m.kind, m.id)}{m.kind === 'user' && m.id === selfId ? ' (you)' : ''}</span>
                     {#if m.role === 'owner'}<span class="text-[10px] text-dark-text-muted">owner</span>{/if}
                     {#if m.kind === 'agent' && current.kind !== 'dm'}

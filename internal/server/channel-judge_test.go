@@ -25,9 +25,12 @@ type fakeChannelJudge struct {
 	def   float64
 	err   error
 	calls int
+	// delay holds every answer, like a slow model.
+	delay time.Duration
 }
 
 func (j *fakeChannelJudge) Noul(_ context.Context, _ string, questions map[string]string) (map[string]float64, error) {
+	time.Sleep(j.delay)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.calls++
@@ -421,6 +424,46 @@ func TestChannelRouterAndPass(t *testing.T) {
 	sc.f.s.channelJudgeOverride = &fakeChannelJudge{def: 0.99}
 	if _, runs = sc.post(t, "another question", ""); len(runs) != 0 {
 		t.Fatalf("router off still routed: %+v", runs)
+	}
+}
+
+// TestChannelPostDoesNotWaitForJudge: a slow judge does not hold the post
+// response; the answer still starts once the decision is made.
+func TestChannelPostDoesNotWaitForJudge(t *testing.T) {
+	sc := newChannelScenario(t, service.ChannelPublic, "billing")
+	if err := sc.f.store.SetChannelAgentAutoReply(sc.browser, sc.ch.ID, sc.agents["billing"].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	prev := channelPostDecisionWait
+	channelPostDecisionWait = 50 * time.Millisecond
+	t.Cleanup(func() { channelPostDecisionWait = prev })
+	sc.f.s.channelJudgeOverride = &fakeChannelJudge{def: 0.9, delay: 600 * time.Millisecond}
+	sc.llm.scripts["ROLE=billing"] = []*service.LLMResponse{{Content: "Refund issued.", Finished: true}}
+
+	start := time.Now()
+	msg, runs := sc.post(t, "why was I charged twice?", "")
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Fatalf("post waited for the judge: %s", took)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("runs before the decision: %+v", runs)
+	}
+	var got []service.ChannelMessage
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(30 * time.Millisecond) {
+		list, err := sc.f.store.ListChannelMessages(sc.browser, sc.ch.ID, service.ChannelMessageQuery{ThreadRootID: msg.ID, Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got = agentAnswers(list, sc.agents["billing"].ID); len(got) == 1 && got[0].Status == service.ChannelMessagePosted {
+			break
+		}
+	}
+	if len(got) != 1 || got[0].Status != service.ChannelMessagePosted {
+		t.Fatalf("answer after detached decision: %+v", got)
+	}
+	root, _ := sc.f.store.GetChannelMessage(sc.browser, sc.ch.ID, msg.ID)
+	if root.Routing == nil || root.Routing.By != "judge" {
+		t.Fatalf("routing not stored: %+v", root.Routing)
 	}
 }
 

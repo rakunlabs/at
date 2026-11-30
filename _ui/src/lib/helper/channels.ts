@@ -10,6 +10,29 @@ export interface SocketEvent {
   member_id?: string;
   detail?: string;
   channels?: string[];
+  /** run.text: part of a running answer (see the server's ChannelEvent). */
+  text?: string;
+  offset?: number;
+  call?: number;
+}
+
+/** A running answer's text as streamed so far. */
+export interface StreamedText {
+  call: number;
+  text: string;
+}
+
+/**
+ * Applies a run.text event. A higher call starts over; a gap (a missed
+ * event) leaves the text as is, so the page waits for the stored answer.
+ */
+export function applyStreamedText(current: StreamedText | undefined, ev: { text?: string; offset?: number; call?: number }): StreamedText | undefined {
+  const call = ev.call ?? 0, offset = ev.offset ?? 0, text = ev.text ?? '';
+  if (!current || call > current.call) return offset === 0 ? { call, text } : current;
+  if (call < current.call) return current;
+  if (offset === current.text.length) return { call, text: current.text + text };
+  if (offset + text.length <= current.text.length) return current; // already have it
+  return current;
 }
 
 interface SocketLike {
@@ -72,6 +95,17 @@ export class ChannelSocket {
     const gone = ids.filter(id => this.subscribed.delete(id));
     if (gone.length) this.send({ type: 'unsubscribe', channels: gone });
   }
+
+  /** Says this person is writing, at most once per 2.5s per place. */
+  typing(channel: string, thread = '', now = Date.now()) {
+    if (!channel || !this.subscribed.has(channel)) return;
+    const key = `${channel}/${thread}`;
+    const last = this.typingSent.get(key);
+    if (last !== undefined && now - last < 2500) return;
+    this.typingSent.set(key, now);
+    this.send({ type: 'typing', channel, thread });
+  }
+  private typingSent = new Map<string, number>();
 
   private send(cmd: object) {
     if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(cmd));
@@ -139,6 +173,8 @@ export interface MentionCandidate {
   kind: 'user' | 'agent';
   id: string;
   name: string;
+  /** What an agent does, shown in the mention menu. */
+  description?: string;
 }
 
 /** Mention handles are names with whitespace collapsed to `-`. */
@@ -254,6 +290,23 @@ export function routingNote(
   if (!r.picked.length) return r.by === 'none' && r.reason?.startsWith('no agent here') ? '' : `No agent will answer${r.reason ? ' — ' + r.reason : ''}`;
   const via = r.by === 'judge' ? 'picked by the judge' : r.by === 'rule:reply' ? 'continuing the thread' : r.by === 'rule:alone' ? 'you are alone with it' : r.by;
   return `Answering: ${names(r.picked)} (${via})`;
+}
+
+/** Tooltip for the routing note: the reason and each agent's score. */
+export function routingTitle(
+  msg: { routing?: { reason?: string; scores?: Record<string, number> } },
+  nameOf: (kind: string, id: string) => string,
+): string {
+  const r = msg.routing;
+  if (!r) return '';
+  const lines: string[] = [];
+  if (r.reason) lines.push(r.reason);
+  const scores = Object.entries(r.scores || {}).sort((a, b) => b[1] - a[1]);
+  for (const [id, p] of scores) {
+    const label = id === '_needs_agent' ? 'Needs an agent' : '@' + nameOf('agent', id);
+    lines.push(`${label}: ${Math.round(p * 100)}%`);
+  }
+  return lines.join('\n');
 }
 
 /** Limits mirrored from the server (service.ChannelFileMaxBytes, …). */
@@ -377,4 +430,210 @@ export function judgeChoices(providers: JudgeProviderLike[]): JudgeChoice[] {
     }
   }
   return out.sort((a, b) => a.rank - b.rank);
+}
+
+/**
+ * The message to show for a failed channel request: the server's reason
+ * when it sent one (400/403/409/503 carry a sentence meant for the person),
+ * otherwise the caller's fallback, which is more specific than the generic
+ * 500 text. Network failures say so, because "could
+ * not save" reads like a refusal when the request never arrived.
+ */
+export function channelErrorMessage(e: unknown, fallback: string): string {
+  const err = e as { response?: { status?: number; data?: { message?: unknown } }; code?: string } | null;
+  const message = err?.response?.data?.message;
+  if (typeof message === 'string' && message.trim() && err?.response?.status !== 500) return message;
+  if (err && !err.response && (err.code === 'ERR_NETWORK' || err.code === 'ECONNABORTED')) {
+    return `${fallback} The server could not be reached.`;
+  }
+  return fallback;
+}
+
+/**
+ * The message a member has now read up to, or '' when the read position
+ * does not move. The open thread counts: its replies sort after the
+ * timeline's last message (IDs are ULIDs), and mentions are answered in
+ * threads, so reading only the timeline left those replies unread forever.
+ * The position is a single ID, so while the timeline is not scrolled to its
+ * end (timelineSeen false) the thread may only advance it up to the first
+ * timeline message the person has not seen yet.
+ */
+export function channelReadTarget(
+  timeline: { id: string }[],
+  thread: { id: string }[],
+  lastRead: string | undefined,
+  timelineSeen = true,
+): string {
+  const read = lastRead || '';
+  let target = timelineSeen ? timeline.at(-1)?.id || '' : '';
+  let threadLast = thread.at(-1)?.id || '';
+  if (!timelineSeen && threadLast) {
+    const firstUnseen = timeline.find(m => m.id > read)?.id;
+    if (firstUnseen && threadLast >= firstUnseen) {
+      // Replies older than that message are still safe to mark.
+      threadLast = [...thread].reverse().find(m => m.id < firstUnseen)?.id || '';
+    }
+  }
+  if (threadLast > target) target = threadLast;
+  if (!target || (read && read >= target)) return '';
+  return target;
+}
+
+export const THREAD_WIDTH_KEY = 'at.channels.thread-width';
+export const THREAD_WIDTH_DEFAULT = 448;
+export const THREAD_WIDTH_MIN = 320;
+
+/** Saved thread panel width, or the default when none (or a bad one) is saved. */
+export function readThreadWidth(storage: Pick<Storage, 'getItem'> = localStorage): number {
+  const n = Number(storage.getItem(THREAD_WIDTH_KEY));
+  return Number.isFinite(n) && n >= THREAD_WIDTH_MIN ? n : THREAD_WIDTH_DEFAULT;
+}
+
+/** Clamps a thread width so the timeline beside it keeps at least 320px. */
+export function clampThreadWidth(w: number, containerWidth: number): number {
+  const room = containerWidth - 320;
+  return Math.round(Math.max(THREAD_WIDTH_MIN, Math.min(w, Math.max(THREAD_WIDTH_MIN, room))));
+}
+
+/** How long a typing notice stays without a repeat (repeated every ~2.5s). */
+export const TYPING_TTL_MS = 6000;
+
+/** Who is typing where: `channel/thread` → user id → expiry (ms). */
+export type TypingState = Record<string, Record<string, number>>;
+
+export function typingPlace(channel: string, thread = ''): string {
+  return `${channel}/${thread}`;
+}
+
+/** Records a typing notice, dropping expired entries. Returns a new object. */
+export function noteTyping(state: TypingState, place: string, user: string, now = Date.now()): TypingState {
+  const next = pruneTyping(state, now);
+  next[place] = { ...(next[place] || {}), [user]: now + TYPING_TTL_MS };
+  return next;
+}
+
+export function clearTyping(state: TypingState, place: string, user: string): TypingState {
+  if (!state[place]?.[user]) return state;
+  const next = { ...state, [place]: { ...state[place] } };
+  delete next[place][user];
+  return next;
+}
+
+export function pruneTyping(state: TypingState, now = Date.now()): TypingState {
+  const next: TypingState = {};
+  for (const [place, users] of Object.entries(state)) {
+    const live = Object.fromEntries(Object.entries(users).filter(([, until]) => until > now));
+    if (Object.keys(live).length) next[place] = live;
+  }
+  return next;
+}
+
+/** "Ada is typing…", "Ada and Bob are typing…", "Several people are typing…" */
+export function typingLabel(state: TypingState, place: string, selfId: string, nameOf: (id: string) => string, now = Date.now()): string {
+  const users = Object.entries(state[place] || {}).filter(([id, until]) => id !== selfId && until > now).map(([id]) => nameOf(id));
+  if (!users.length) return '';
+  if (users.length === 1) return `${users[0]} is typing…`;
+  if (users.length === 2) return `${users[0]} and ${users[1]} are typing…`;
+  return 'Several people are typing…';
+}
+
+// Unsent composer text, per account, channel and thread, kept in this
+// browser only. Bounded so a forgotten draft cannot grow storage forever.
+export const DRAFTS_KEY = 'at.channels.drafts';
+export const DRAFTS_MAX = 50;
+export const DRAFT_MAX_CHARS = 32 * 1024;
+const DRAFT_TTL_MS = 30 * 24 * 3600 * 1000;
+
+type DraftStore = Record<string, { text: string; at: number }>;
+type DraftStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
+export function draftKey(user: string, channel: string, thread = ''): string {
+  return `${user}:${channel}:${thread}`;
+}
+
+function readDrafts(storage: DraftStorage): DraftStore {
+  try {
+    const parsed = JSON.parse(storage.getItem(DRAFTS_KEY) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function loadDraft(key: string, storage: DraftStorage = localStorage, now = Date.now()): string {
+  const d = readDrafts(storage)[key];
+  return d && typeof d.text === 'string' && now - d.at < DRAFT_TTL_MS ? d.text : '';
+}
+
+/** Saves text as the draft for key; empty text removes it. */
+export function saveDraft(key: string, text: string, storage: DraftStorage = localStorage, now = Date.now()): void {
+  const drafts = readDrafts(storage);
+  if (text.trim()) drafts[key] = { text: text.slice(0, DRAFT_MAX_CHARS), at: now };
+  else delete drafts[key];
+  const kept = Object.entries(drafts)
+    .filter(([, d]) => d && typeof d.text === 'string' && now - d.at < DRAFT_TTL_MS)
+    .sort((a, b) => b[1].at - a[1].at)
+    .slice(0, DRAFTS_MAX);
+  try {
+    storage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(kept)));
+  } catch {
+    // Storage full or blocked: drafts are a convenience.
+  }
+}
+
+// ─── Thread commands ───
+
+export type ChannelCommandName = 'summarize' | 'retry';
+
+export interface ChannelCommandInfo {
+  name: ChannelCommandName;
+  usage: string;
+  description: string;
+}
+
+export const CHANNEL_COMMANDS: ChannelCommandInfo[] = [
+  { name: 'summarize', usage: '/summarize [focus] [@agent]', description: 'An agent summarizes this conversation: decisions, open questions, next steps.' },
+  { name: 'retry', usage: '/retry [@agent]', description: "Set the agent's last answer aside and have it answer again." },
+];
+
+export interface ParsedChannelCommand {
+  name: ChannelCommandName;
+  /** The agent named with @handle, if any. */
+  agentId: string;
+  /** The remaining words (the focus of a summary). */
+  focus: string;
+}
+
+/**
+ * Reads a composer text as a thread command. Returns null for anything that
+ * is not exactly a known command, so ordinary messages that start with a
+ * slash are sent as they are.
+ */
+export function parseChannelCommand(text: string, members: MentionCandidate[]): ParsedChannelCommand | null {
+  const m = /^\/(summarize|retry)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (!m) return null;
+  const name = m[1] as ChannelCommandName;
+  let rest = (m[2] || '').trim();
+  let agentId = '';
+  const agents = members.filter(c => c.kind === 'agent');
+  // The first @handle naming an agent member picks the agent.
+  const handles = [...rest.matchAll(/(^|\s)@([^\s@]+)/g)];
+  for (const h of handles) {
+    const want = h[2].replace(/[.,;:!?]+$/, '').toLowerCase();
+    const found = agents.find(a => mentionHandle(a.name).toLowerCase() === want);
+    if (found) {
+      agentId = found.id;
+      rest = (rest.slice(0, h.index) + rest.slice((h.index ?? 0) + h[0].length)).replace(/\s+/g, ' ').trim();
+      break;
+    }
+  }
+  if (name === 'retry' && rest) return null;
+  return { name, agentId, focus: rest };
+}
+
+/** Commands matching what is typed after a leading slash, for the menu. */
+export function channelCommandSuggestions(text: string): ChannelCommandInfo[] {
+  const m = /^\/(\w*)$/.exec(text);
+  if (!m) return [];
+  return CHANNEL_COMMANDS.filter(c => c.name.startsWith(m[1].toLowerCase()));
 }

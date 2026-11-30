@@ -9,7 +9,7 @@
     Folder, File, ArrowLeft, RefreshCw, Trash2, Play, Image, FileText, Upload,
     FileCode, FileAudio, Download, X, ChevronRight, Home, Search, Loader2,
   } from 'lucide-svelte';
-  import { browseStorageFiles, deleteStorageFile, storageFileServeUrl, uploadStorageFile, type FileEntry } from '@/lib/api/files';
+  import { browseFiles, browseStorageFiles, deleteStorageFile, fileServeUrl, storageFileServeUrl, uploadStorageFile, type FileEntry } from '@/lib/api/files';
   import { FEATURE_MEMORY, FEATURE_PLAYGROUND } from '@/lib/api/features';
   import { isFeatureEnabled } from '@/lib/store/features.svelte';
   import MediaLibrary from '@/lib/components/MediaLibrary.svelte';
@@ -24,6 +24,7 @@
   const memoryAvailable = $derived(isFeatureEnabled(FEATURE_MEMORY));
   const view = $derived.by(() => {
     const requested = new URLSearchParams(router.querystring).get('view');
+    if (requested === 'assets') return 'assets';
     if (requested === 'media' && mediaAvailable) return 'media';
     if (requested === 'memory' && memoryAvailable) return 'memory';
     return 'files';
@@ -112,18 +113,28 @@
   let previewError = $state('');
   let previewTruncated = $state(false);
 
-  const routePath = $derived(new URLSearchParams(router.querystring).get('path') || '.');
+  const localAssets = $derived(view === 'assets');
+  const rootPath = $derived(localAssets ? 'assets' : '.');
+  const routePath = $derived(new URLSearchParams(router.querystring).get('path') || rootPath);
+  const serveUrl = $derived(localAssets ? fileServeUrl : storageFileServeUrl);
 
   $effect(() => {
     const path = routePath;
-    if (view !== 'files') return;
-    untrack(() => { void browse(path, true); });
+    const source = view;
+    untrack(() => {
+      if (source === 'files' || source === 'assets') {
+        void browse(path, true);
+      } else {
+        ++browseVersion;
+        closePreview();
+      }
+    });
   });
 
   async function browse(path: string, fromURL = false) {
-    path = path || '.';
+    path = path || rootPath;
     if (!fromURL && path !== routePath) {
-      updateRouteQuery({ path: path === '.' ? null : path });
+      updateRouteQuery({ path: path === rootPath ? null : path });
       return;
     }
     const request = ++browseVersion;
@@ -136,7 +147,11 @@
     deleteConfirm = null;
     closePreview();
     try {
-      const result = await browseStorageFiles(path);
+      if (localAssets && path !== 'assets' && !path.startsWith('assets/')) {
+        browseError = 'Enter a workspace path starting with assets/.';
+        return;
+      }
+      const result = await (localAssets ? browseFiles(path) : browseStorageFiles(path));
       if (request !== browseVersion) return;
       currentPath = result.path;
       parentPath = result.parent || '.';
@@ -156,14 +171,14 @@
   }
 
   async function handleDelete(path: string) {
-    if (deleting) return;
+    if (localAssets || deleting) return;
     deleting = true;
     try {
       await deleteStorageFile(path);
       addToast('Deleted', 'info');
       deleteConfirm = null;
       if (previewFile?.path === path) closePreview();
-      await browse(currentPath);
+      if (view === 'files') await browse(currentPath);
     } catch (e: any) {
       addToast(e?.response?.data?.message || (typeof e?.response?.data === 'string' ? e.response.data : 'Delete failed'), 'alert');
     } finally { deleting = false; }
@@ -171,12 +186,12 @@
 
   async function handleUpload(files: FileList | null) {
     const file = files?.[0];
-    if (!file || uploading) return;
+    if (localAssets || !file || uploading) return;
     uploading = true;
     try {
       await uploadStorageFile(file, currentPath === '.' ? undefined : currentPath);
       addToast(`Uploaded ${file.name}`, 'info');
-      await browse(currentPath);
+      if (view === 'files') await browse(currentPath);
     } catch (e: any) {
       addToast(e?.response?.data?.message || (typeof e?.response?.data === 'string' ? e.response.data : 'Upload failed'), 'alert');
     } finally {
@@ -226,7 +241,7 @@
       previewController = controller;
       previewLoading = true;
       try {
-        const res = await fetch(storageFileServeUrl(entry.path, entry.mod_time), { headers: { Range: 'bytes=0-1048575' }, signal: controller.signal });
+        const res = await fetch(serveUrl(entry.path, entry.mod_time), { headers: { Range: 'bytes=0-1048575' }, signal: controller.signal });
         if (!res.ok) throw new Error((await res.text()).slice(0, 300) || 'File unavailable');
         const text = await res.text();
         if (controller.signal.aborted) return;
@@ -252,9 +267,9 @@
   // Breadcrumb parts
   let breadcrumbs = $derived.by(() => {
     const parts = (currentPath || '').split('/').filter(part => part && part !== '.');
-    const crumbs: { name: string; path: string }[] = [{ name: 'Workspace', path: '.' }];
-    let acc = '';
-    for (const part of parts) {
+    const crumbs = [{ name: localAssets ? 'Studio assets' : 'Workspace', path: rootPath }];
+    let acc = localAssets ? rootPath : '';
+    for (const part of localAssets ? parts.slice(1) : parts) {
       acc = acc ? acc + '/' + part : part;
       crumbs.push({ name: part, path: acc });
     }
@@ -269,13 +284,12 @@
 
 <svelte:head><title>AT | Files</title></svelte:head>
 <div class="flex h-full min-h-0 min-w-0 flex-col bg-dark-base text-dark-text">
-{#if mediaAvailable || memoryAvailable}
-  <div role="tablist" aria-label="File sources" class="flex shrink-0 items-end gap-1 border-b border-dark-border px-2">
-    <button role="tab" aria-selected={view === 'files'} class={tabClass(view === 'files')} onclick={() => updateRouteQuery({ view: null })}>Files</button>
+   <div role="tablist" aria-label="File sources" class="flex shrink-0 flex-wrap items-end gap-1 border-b border-dark-border px-2">
+     <button role="tab" aria-selected={view === 'files'} class={tabClass(view === 'files')} onclick={() => { if (view !== 'files') updateRouteQuery({ view: null, path: null }); }}>Files</button>
+     <button role="tab" aria-selected={localAssets} class={tabClass(localAssets)} onclick={() => { if (!localAssets) updateRouteQuery({ view: 'assets', path: null }); }}>Studio assets</button>
     {#if mediaAvailable}<button role="tab" aria-selected={view === 'media'} class={tabClass(view === 'media')} onclick={() => updateRouteQuery({ view: 'media', path: null })}>Chat media</button>{/if}
     {#if memoryAvailable}<button role="tab" aria-selected={view === 'memory'} class={tabClass(view === 'memory')} onclick={() => updateRouteQuery({ view: 'memory', path: null })}>Memory</button>{/if}
   </div>
-{/if}
 {#if view === 'media'}
   <div class="flex-1 min-h-0"><MediaLibrary /></div>
 {:else if view === 'memory'}
@@ -289,7 +303,7 @@
       <div class="flex items-center gap-2 min-w-0">
         <button
           onclick={() => browse(parentPath)}
-          disabled={loading || currentPath === '.' || !parentPath || parentPath === currentPath}
+          disabled={loading || currentPath === rootPath || !parentPath || parentPath === currentPath}
           class={iconClass}
           title="Go up"
           aria-label="Go to parent directory"
@@ -312,7 +326,7 @@
                   : 'text-dark-text-secondary hover:text-dark-text'
               ]}
               aria-current={i === breadcrumbs.length - 1 ? 'location' : undefined}
-              aria-label={i === 0 ? 'Workspace root' : crumb.name}
+              aria-label={i === 0 ? `${crumb.name} root` : crumb.name}
               title={crumb.path}
             >
               {#if i === 0}
@@ -332,7 +346,7 @@
           type="text"
           bind:value={pathInput}
           onkeydown={goToPathInput}
-          placeholder="Workspace path (e.g. assets/uploads)"
+          placeholder={localAssets ? 'Asset path (e.g. assets/series)' : 'Workspace storage path'}
           aria-label="Workspace directory path"
           class={`${inputClass} basis-full lg:basis-64 lg:flex-1 font-mono`}
         />
@@ -348,14 +362,16 @@
           />
         </div>
         <button
-          onclick={() => browse('.')}
+          onclick={() => browse(rootPath)}
           class={controlClass}
-        >workspace</button>
-        <input bind:this={uploadInput} type="file" class="hidden" onchange={(e) => void handleUpload(e.currentTarget.files)} />
-        <button type="button" onclick={() => uploadInput?.click()} disabled={uploading} class={controlClass}>
-          {#if uploading}<Loader2 size={13} class="animate-spin motion-reduce:animate-none" />{:else}<Upload size={13} />{/if}
-          {uploading ? 'Uploading…' : 'Upload'}
-        </button>
+        >{localAssets ? 'Assets root' : 'Workspace root'}</button>
+        {#if !localAssets}
+          <input bind:this={uploadInput} type="file" class="hidden" onchange={(e) => void handleUpload(e.currentTarget.files)} />
+          <button type="button" onclick={() => uploadInput?.click()} disabled={uploading} class={controlClass}>
+            {#if uploading}<Loader2 size={13} class="animate-spin motion-reduce:animate-none" />{:else}<Upload size={13} />{/if}
+            {uploading ? 'Uploading…' : 'Upload'}
+          </button>
+        {/if}
         <!-- Hidden files toggle -->
         <button
           onclick={() => { showHidden = !showHidden; }}
@@ -371,14 +387,17 @@
     <div class="flex-1 min-h-0 overflow-y-auto bg-dark-surface" aria-busy={loading}>
       {#if loading}
         <div role="status" class="flex items-center justify-center gap-2 py-12 text-sm text-dark-text-secondary"><Loader2 size={16} class="animate-spin motion-reduce:animate-none" />Loading files…</div>
-      {:else if filteredEntries.length === 0}
+      {:else if !browseError && filteredEntries.length === 0}
         <div class="text-center py-12 text-sm text-dark-text-secondary">
           {entries.length > 0 ? 'No matches' : 'Empty directory'}
+          {#if !localAssets && entries.length === 0 && currentPath === '.'}
+            <p class="mt-2 text-xs">Looking for generated videos or images? <button class="text-accent hover:underline" onclick={() => updateRouteQuery({ view: 'assets', path: null })}>Open Studio assets</button></p>
+          {/if}
           {#if entries.length === 0 && mediaAvailable && (currentPath === '.' || currentPath === '')}
             <p class="mt-2 text-xs">Images and files from Chats are not stored here. <button class="text-accent hover:underline" onclick={() => updateRouteQuery({ view: 'media', path: null })}>Open Chat media</button></p>
           {/if}
         </div>
-      {:else}
+      {:else if !browseError}
         <table class="w-full table-fixed text-xs">
           <thead>
             <tr class="border-b border-dark-border bg-dark-base text-xs text-dark-text-secondary">
@@ -425,7 +444,7 @@
                   <div class="flex items-center justify-end">
                     {#if !entry.is_dir}
                       <a
-                        href={storageFileServeUrl(entry.path, entry.mod_time)}
+                        href={serveUrl(entry.path, entry.mod_time)}
                         download={entry.name}
                         class={iconClass}
                         title={`Download ${entry.name}`}
@@ -434,6 +453,7 @@
                         <Download size={14} />
                       </a>
                     {/if}
+                    {#if !localAssets}
                       <button
                         onclick={() => (deleteConfirm = entry.path)}
                         class={`${iconClass} hover:!text-red-400`}
@@ -442,6 +462,7 @@
                       >
                         <Trash2 size={14} />
                       </button>
+                    {/if}
                   </div>
                 </td>
               </tr>
@@ -463,7 +484,7 @@
         </div>
         <div class="flex items-center gap-1 shrink-0">
           <a
-            href={storageFileServeUrl(previewFile.path, previewFile.mod_time)}
+            href={serveUrl(previewFile.path, previewFile.mod_time)}
             download={previewFile.name}
             class={iconClass}
             title="Download"
@@ -471,6 +492,7 @@
           >
             <Download size={14} />
           </a>
+          {#if !localAssets}
           <button
             onclick={() => { deleteConfirm = previewFile?.path ?? null; }}
             class={`${iconClass} hover:!text-red-600`}
@@ -479,6 +501,7 @@
           >
             <Trash2 size={14} />
           </button>
+          {/if}
           <button
             onclick={closePreview}
             class={controlClass}
@@ -496,7 +519,7 @@
         {:else if previewType === 'video'}
           <!-- svelte-ignore a11y_media_has_caption -->
           <video
-            src={storageFileServeUrl(previewFile.path, previewFile.mod_time)}
+            src={serveUrl(previewFile.path, previewFile.mod_time)}
             controls
             preload="metadata"
             class="w-full max-h-full bg-black"
@@ -504,7 +527,7 @@
           ></video>
         {:else if previewType === 'image'}
           <img
-            src={storageFileServeUrl(previewFile.path, previewFile.mod_time)}
+            src={serveUrl(previewFile.path, previewFile.mod_time)}
             alt={previewFile.name}
             class="mx-auto max-w-full max-h-full object-contain"
             onerror={() => { previewError = 'The image could not be loaded.'; }}
@@ -517,7 +540,7 @@
             </div>
             <!-- svelte-ignore a11y_media_has_caption -->
             <audio
-              src={storageFileServeUrl(previewFile.path, previewFile.mod_time)}
+              src={serveUrl(previewFile.path, previewFile.mod_time)}
               controls
               preload="metadata"
               class="w-full"
@@ -528,7 +551,7 @@
           {#if previewTruncated}<p class="mb-3 text-sm text-dark-text-secondary">Showing the first 1 MB. Download the file for the full content.</p>{/if}
           <pre class="w-full text-sm font-mono text-dark-text whitespace-pre-wrap break-all bg-dark-surface p-3 border border-dark-border">{previewText}</pre>
         {:else}
-          <div class="space-y-3 py-8 text-center text-sm text-dark-text-secondary"><FileText size={32} class="mx-auto" /><p>No browser preview for this file type.</p><a class={controlClass} href={storageFileServeUrl(previewFile.path, previewFile.mod_time)} download={previewFile.name}><Download size={16} />Download file</a></div>
+          <div class="space-y-3 py-8 text-center text-sm text-dark-text-secondary"><FileText size={32} class="mx-auto" /><p>No browser preview for this file type.</p><a class={controlClass} href={serveUrl(previewFile.path, previewFile.mod_time)} download={previewFile.name}><Download size={16} />Download file</a></div>
         {/if}
       </div>
     </section>

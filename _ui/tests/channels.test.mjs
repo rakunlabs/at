@@ -5,6 +5,9 @@ import { moduleURL } from './typescript-module.mjs';
 const {
   ChannelSocket, reconnectDelay, parseMentions, mentionQueryAt, filterMentionCandidates,
   continuesGroup, startsNewDay, mergeMessages, channelTitle, mentionHandle,
+  channelErrorMessage, channelReadTarget, readThreadWidth, clampThreadWidth,
+  draftKey, loadDraft, saveDraft, DRAFTS_KEY, DRAFTS_MAX,
+  noteTyping, clearTyping, pruneTyping, typingPlace, typingLabel, TYPING_TTL_MS, routingTitle,
 } = await import(await moduleURL(new URL('../src/lib/helper/channels.ts', import.meta.url)));
 
 class FakeSocket {
@@ -187,4 +190,136 @@ test('judge choices say how each provider answers', async () => {
     ['openai', 'OpenAI Decisions API'],
     ['codex/gpt-5.5-mini', 'chat model (chatgpt sign-in)'],
   ]);
+});
+
+test('channelErrorMessage prefers the server reason, never the generic 500', () => {
+  const resp = (status, message) => ({ response: { status, data: { message } } });
+  assert.equal(channelErrorMessage(resp(403, 'only channel owners can rename this channel'), 'x'), 'only channel owners can rename this channel');
+  assert.equal(channelErrorMessage(resp(503, 'file storage is not configured'), 'x'), 'file storage is not configured');
+  assert.equal(channelErrorMessage(resp(500, 'channel operation failed'), 'Could not rename.'), 'Could not rename.');
+  assert.equal(channelErrorMessage(resp(400, '  '), 'fallback'), 'fallback');
+  assert.equal(channelErrorMessage({ code: 'ERR_NETWORK' }, 'Message not sent.'), 'Message not sent. The server could not be reached.');
+  assert.equal(channelErrorMessage(null, 'fallback'), 'fallback');
+});
+
+test('channelReadTarget counts the open thread', () => {
+  const timeline = [{ id: '01A' }, { id: '01C' }];
+  // A thread reply newer than the timeline is what was left unread before.
+  assert.equal(channelReadTarget(timeline, [{ id: '01B' }, { id: '01D' }], '01C'), '01D');
+  assert.equal(channelReadTarget(timeline, [], ''), '01C');
+  assert.equal(channelReadTarget(timeline, [{ id: '01B' }], '01C'), '');
+  assert.equal(channelReadTarget(timeline, [{ id: '01D' }], '01D'), '');
+  assert.equal(channelReadTarget([], [], undefined), '');
+  // Scrolled up: unseen timeline messages stay unread.
+  const tl = [{ id: '01A' }, { id: '01E' }];
+  assert.equal(channelReadTarget(tl, [{ id: '01B' }, { id: '01F' }], '01A', false), '01B');
+  assert.equal(channelReadTarget(tl, [{ id: '01F' }], '01A', false), '');
+  assert.equal(channelReadTarget(tl, [{ id: '01F' }], '01E', false), '01F');
+});
+
+test('thread width is restored and clamped', () => {
+  assert.equal(readThreadWidth({ getItem: () => '600' }), 600);
+  assert.equal(readThreadWidth({ getItem: () => '100' }), 448);
+  assert.equal(readThreadWidth({ getItem: () => 'nope' }), 448);
+  assert.equal(readThreadWidth({ getItem: () => null }), 448);
+  assert.equal(clampThreadWidth(900, 1000), 680);
+  assert.equal(clampThreadWidth(200, 1000), 320);
+  assert.equal(clampThreadWidth(500, 500), 320);
+});
+
+test('drafts are kept per account, channel and thread', () => {
+  const data = new Map();
+  const storage = { getItem: k => data.get(k) ?? null, setItem: (k, v) => data.set(k, v) };
+  const main = draftKey('u1', 'c1');
+  const reply = draftKey('u1', 'c1', 'm1');
+  saveDraft(main, 'hello', storage, 1000);
+  saveDraft(reply, 'in thread', storage, 1000);
+  assert.equal(loadDraft(main, storage, 2000), 'hello');
+  assert.equal(loadDraft(reply, storage, 2000), 'in thread');
+  assert.equal(loadDraft(draftKey('u2', 'c1'), storage, 2000), '');
+  // Empty text removes the draft.
+  saveDraft(main, '  ', storage, 3000);
+  assert.equal(loadDraft(main, storage, 3000), '');
+  // Old drafts expire.
+  assert.equal(loadDraft(reply, storage, 1000 + 31 * 24 * 3600 * 1000), '');
+  // Bounded: the oldest drafts are dropped.
+  for (let i = 0; i < DRAFTS_MAX + 5; i++) saveDraft(draftKey('u1', `c${i}`), 'x', storage, 10000 + i);
+  assert.equal(Object.keys(JSON.parse(data.get(DRAFTS_KEY))).length, DRAFTS_MAX);
+  assert.equal(loadDraft(draftKey('u1', 'c0'), storage, 20000), '');
+  // Corrupt storage reads as empty.
+  data.set(DRAFTS_KEY, 'not json');
+  assert.equal(loadDraft(main, storage), '');
+});
+
+test('typing notices expire and name others only', () => {
+  const name = id => ({ u1: 'Ada', u2: 'Bob', u3: 'Cem' })[id] || id;
+  const here = typingPlace('c1');
+  let s = noteTyping({}, here, 'u1', 1000);
+  assert.equal(typingLabel(s, here, 'me', name, 1500), 'Ada is typing…');
+  assert.equal(typingLabel(s, here, 'u1', name, 1500), '');
+  assert.equal(typingLabel(s, typingPlace('c1', 't1'), 'me', name, 1500), '');
+  s = noteTyping(s, here, 'u2', 1200);
+  assert.equal(typingLabel(s, here, 'me', name, 1500), 'Ada and Bob are typing…');
+  s = noteTyping(s, here, 'u3', 1300);
+  assert.equal(typingLabel(s, here, 'me', name, 1500), 'Several people are typing…');
+  s = clearTyping(s, here, 'u3');
+  assert.equal(typingLabel(s, here, 'me', name, 1500), 'Ada and Bob are typing…');
+  assert.equal(typingLabel(s, here, 'me', name, 1000 + TYPING_TTL_MS + 1), 'Bob is typing…');
+  assert.deepEqual(pruneTyping(s, 10_000_000), {});
+});
+
+test('socket sends throttled typing only for subscribed channels', () => {
+  const { socket, sockets } = harness();
+  socket.start();
+  sockets[0].open();
+  socket.typing('c1', '', 1000);
+  assert.equal(sockets[0].sent.filter(c => c.type === 'typing').length, 0);
+  socket.subscribe(['c1']);
+  socket.typing('c1', '', 1000);
+  socket.typing('c1', '', 2000);
+  socket.typing('c1', 't1', 2000);
+  socket.typing('c1', '', 4000);
+  const sent = sockets[0].sent.filter(c => c.type === 'typing');
+  assert.deepEqual(sent, [{ type: 'typing', channel: 'c1', thread: '' }, { type: 'typing', channel: 'c1', thread: 't1' }, { type: 'typing', channel: 'c1', thread: '' }]);
+});
+
+test('routing title lists the reason and scores, highest first', () => {
+  const nameOf = (_k, id) => ({ a1: 'billing', a2: 'infra' })[id] || id;
+  assert.equal(routingTitle({}, nameOf), '');
+  assert.equal(
+    routingTitle({ routing: { reason: 'no agent is a clear fit', scores: { a2: 0.3, _needs_agent: 0.9, a1: 0.42 } } }, nameOf),
+    'no agent is a clear fit\nNeeds an agent: 90%\n@billing: 42%\n@infra: 30%',
+  );
+});
+
+test('streamed answer text appends in order and restarts per model call', async () => {
+  const { applyStreamedText } = await import(await moduleURL(new URL('../src/lib/helper/channels.ts', import.meta.url)));
+  let s = applyStreamedText(undefined, { call: 1, offset: 0, text: 'Let me ' });
+  s = applyStreamedText(s, { call: 1, offset: 7, text: 'check.' });
+  assert.deepEqual(s, { call: 1, text: 'Let me check.' });
+  // A duplicate or a gap leaves the text unchanged.
+  assert.equal(applyStreamedText(s, { call: 1, offset: 0, text: 'Let me ' }), s);
+  assert.equal(applyStreamedText(s, { call: 1, offset: 40, text: 'x' }), s);
+  // An older call is ignored; a newer one starts over (only from its start).
+  assert.equal(applyStreamedText(s, { call: 0, offset: 0, text: 'old' }), s);
+  assert.equal(applyStreamedText(s, { call: 2, offset: 5, text: 'mid' }), s);
+  assert.deepEqual(applyStreamedText(s, { call: 2, offset: 0, text: 'Done' }), { call: 2, text: 'Done' });
+  assert.equal(applyStreamedText(undefined, { call: 1, offset: 3, text: 'x' }), undefined);
+});
+
+test('thread commands are parsed only when exact', async () => {
+  const { parseChannelCommand, channelCommandSuggestions } = await import(await moduleURL(new URL('../src/lib/helper/channels.ts', import.meta.url)));
+  const members = [{ kind: 'agent', id: 'a1', name: 'Release Lead' }, { kind: 'user', id: 'u1', name: 'Ada' }];
+  assert.deepEqual(parseChannelCommand('/summarize', members), { name: 'summarize', agentId: '', focus: '' });
+  assert.deepEqual(parseChannelCommand('/summarize the release date @Release-Lead', members), { name: 'summarize', agentId: 'a1', focus: 'the release date' });
+  assert.deepEqual(parseChannelCommand('  /retry @release-lead  ', members), { name: 'retry', agentId: 'a1', focus: '' });
+  // A person's handle is not an agent; it stays in the focus.
+  assert.deepEqual(parseChannelCommand('/summarize for @Ada', members), { name: 'summarize', agentId: '', focus: 'for @Ada' });
+  assert.equal(parseChannelCommand('/retry please', members), null);
+  assert.equal(parseChannelCommand('/summarized', members), null);
+  assert.equal(parseChannelCommand('see /summarize', members), null);
+  assert.deepEqual(channelCommandSuggestions('/').map(c => c.name), ['summarize', 'retry']);
+  assert.deepEqual(channelCommandSuggestions('/re').map(c => c.name), ['retry']);
+  assert.deepEqual(channelCommandSuggestions('/re x'), []);
+  assert.deepEqual(channelCommandSuggestions('hi'), []);
 });

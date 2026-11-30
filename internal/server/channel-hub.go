@@ -72,6 +72,32 @@ type channelHub struct {
 	runs sync.Map // message id -> context.CancelFunc
 	// approvals are runs on this replica waiting for a decision.
 	approvals sync.Map // approval id -> chan struct{}
+	// online counts open sockets per workspace/user on this replica.
+	onlineMu sync.Mutex
+	online   map[string]int
+}
+
+// connected records a socket for key and reports whether it is the first.
+func (h *channelHub) connected(key string) bool {
+	h.onlineMu.Lock()
+	defer h.onlineMu.Unlock()
+	if h.online == nil {
+		h.online = map[string]int{}
+	}
+	h.online[key]++
+	return h.online[key] == 1
+}
+
+// disconnected removes a socket for key and reports whether it was the last.
+func (h *channelHub) disconnected(key string) bool {
+	h.onlineMu.Lock()
+	defer h.onlineMu.Unlock()
+	h.online[key]--
+	if h.online[key] <= 0 {
+		delete(h.online, key)
+		return true
+	}
+	return false
 }
 
 func newChannelHub() *channelHub {
@@ -121,7 +147,7 @@ func (h *channelHub) dispatch(ev service.ChannelEvent) {
 		// Channel-level changes are sent to every socket of the workspace,
 		// so a newly visible channel appears in the list; the socket
 		// re-checks visibility before forwarding.
-		if sub.subscribed(ev.ChannelID) || ev.Type == service.ChannelEventChannelUpdated || ev.Type == service.ChannelEventMemberChanged {
+		if sub.subscribed(ev.ChannelID) || ev.Type == service.ChannelEventChannelUpdated || ev.Type == service.ChannelEventMemberChanged || ev.Type == service.ChannelEventPresence {
 			sub.push(ev)
 		}
 	}

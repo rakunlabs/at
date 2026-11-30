@@ -46,15 +46,19 @@ func channelFileName(raw string) (string, error) {
 func (s *Server) channelFileBackend(ctx context.Context) (blob.Store, service.StorageSettings, error) {
 	settingsStore, ok := s.store.(service.StorageSettingsStorer)
 	if !ok {
-		return nil, service.StorageSettings{}, errors.New("storage unavailable")
+		return nil, service.StorageSettings{}, fmt.Errorf("%w: storage unavailable", service.ErrChannelStorage)
 	}
 	settings, err := settingsStore.GetStorageSettings(ctx)
-	if err != nil || !settings.Enabled() {
-		return nil, service.StorageSettings{}, errors.New("file storage is not configured; an administrator can set it up under Settings → Storage")
+	if err != nil {
+		return nil, service.StorageSettings{}, fmt.Errorf("read storage settings: %w", err)
+	}
+	if settings == nil || !settings.Enabled() {
+		return nil, service.StorageSettings{}, fmt.Errorf("%w: file storage is not configured; an administrator can set it up under Settings → Storage", service.ErrChannelStorage)
 	}
 	target, err := blob.New(*settings)
 	if err != nil {
-		return nil, service.StorageSettings{}, errors.New("file storage is misconfigured")
+		slog.Error("channel file storage misconfigured", "backend", settings.Backend, "error", err)
+		return nil, service.StorageSettings{}, fmt.Errorf("%w: file storage is misconfigured", service.ErrChannelStorage)
 	}
 	return target, *settings, nil
 }
@@ -86,13 +90,13 @@ func (s *Server) UploadChannelFileAPI(w http.ResponseWriter, r *http.Request) {
 	// Visibility first, so a probe never reaches the storage backend.
 	if store, ok := s.store.(service.ChannelStorer); ok {
 		if _, err := store.GetChannel(r.Context(), channelID); err != nil {
-			channelError(w, err)
+			channelError(w, r, err)
 			return
 		}
 	}
 	target, settings, err := s.channelFileBackend(r.Context())
 	if err != nil {
-		nativeError(w, http.StatusServiceUnavailable, err.Error())
+		channelError(w, r, err)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, service.ChannelFileMaxBytes+(64<<10))
@@ -164,7 +168,7 @@ func (s *Server) UploadChannelFileAPI(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		_, _ = objects.DeleteStorageObject(context.WithoutCancel(r.Context()), principal.WorkspaceID, service.StorageNamespaceChannels, obj.Path)
 		cleanup()
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponseJSON(w, created.ChannelAttachment, http.StatusCreated)
@@ -183,7 +187,7 @@ func (s *Server) ChannelFileAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
 		obj, err := files.DeletePendingChannelFile(r.Context(), channelID, fileID)
 		if err != nil {
-			channelError(w, err)
+			channelError(w, r, err)
 			return
 		}
 		if obj != nil {
@@ -194,12 +198,12 @@ func (s *Server) ChannelFileAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	file, obj, err := files.GetChannelFile(r.Context(), channelID, fileID)
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	target, settings, err := s.channelFileBackend(r.Context())
 	if err != nil {
-		nativeError(w, http.StatusServiceUnavailable, err.Error())
+		channelError(w, r, err)
 		return
 	}
 	if obj.Backend != settings.Backend {
@@ -278,7 +282,11 @@ func (s *Server) channelFileBlocks(ctx context.Context, msg service.ChannelMessa
 	var blocks []service.ContentBlock
 	for _, a := range msg.Attachments {
 		note := fmt.Sprintf("Attached file: %s (%s, %s)", a.Name, a.ContentType, humanBytes(a.SizeBytes))
-		if backendErr != nil || a.SizeBytes > channelFileModelBytes || int(a.SizeBytes) > *budget {
+		if backendErr != nil {
+			blocks = append(blocks, service.ContentBlock{Type: "text", Text: note + " — not included, file storage is unavailable."})
+			continue
+		}
+		if a.SizeBytes > channelFileModelBytes || int(a.SizeBytes) > *budget {
 			blocks = append(blocks, service.ContentBlock{Type: "text", Text: note + " — not included, too large."})
 			continue
 		}

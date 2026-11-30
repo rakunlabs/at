@@ -69,6 +69,9 @@ func (p *Postgres) SetChannelReaction(ctx context.Context, channelID, messageID,
 		if err := p.insertChannelMembers(ctx, tx, a, channelID, []service.ChannelRef{{Kind: service.ChannelMemberUser, ID: a.UserID}}, ""); err != nil {
 			return nil, err
 		}
+		if err := p.notifyChannel(ctx, tx, service.ChannelEvent{Type: service.ChannelEventMemberChanged, WorkspaceID: a.WorkspaceID, ChannelID: channelID, MemberKind: service.ChannelMemberUser, MemberID: a.UserID}); err != nil {
+			return nil, err
+		}
 	}
 	var thread sql.NullString
 	found, err := tx.From(p.tableChannelMessages()).Select("thread_root_id").

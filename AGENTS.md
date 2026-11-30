@@ -2692,7 +2692,143 @@ Escape. The preview is rendered by the caller's `render` function so each
 surface keeps its own sanitiser (memory notes and channel notes use the
 safe renderers).
 
-Out of scope for now: editing attachments, custom emoji, search ranking.
+**Posting does not wait for the judge.** `PostChannelMessageAPI` runs the
+"who answers" decision (`startChannelMentionRuns`) in a goroutine on a copy of
+the message and waits at most `channelPostDecisionWait` (400ms). Rules and
+single mentions finish within it and the response carries `runs` as before;
+a slow judge (a model call) returns `runs: []` with `deciding: true`, and the
+decision continues detached under the poster's identity, its routing and
+answers arriving as live events. The page shows "Deciding who answers…" and
+opens the thread when an agent's answer starts. Tests that read runs from the
+response set the wait to 30s in `TestMain`;
+`TestChannelPostDoesNotWaitForJudge` lowers it. The page also shows the
+person's own message at once (`local: 'sending'`, id `~sending-N` so it sorts
+last and is skipped by cursors and read positions), replaced by the server
+copy, and the composer clears on Enter and restores the draft if sending
+fails.
+
+**Drafts, new-message divider.** Unsent composer text is kept per account,
+channel and thread in `localStorage` (`at.channels.drafts`, ≤50 drafts,
+32 KiB each, 30 days; `draftKey`/`loadDraft`/`saveDraft`). Opening a channel
+puts a "New" divider above the first unread message by someone else and,
+when it is far up, scrolls there instead of the bottom; a *Jump to latest* /
+*N new messages* button appears while scrolled up.
+
+**Typing and presence** (transient NOTIFY events, never stored). A socket
+sends `{type: "typing", channel, thread}` (page throttle 2.5s, server 2s per
+socket and place, only subscribed channels, thread must be an ID shape) and
+the server announces `typing` with the person as member. Each socket
+announces `presence` `online` on connect and every 25s, and `offline` when
+the person's last socket on that replica closes (`channelHub.connected`);
+presence goes to every socket of the workspace without a visibility check
+because it names only a workspace member. The page shows "X is typing…"
+above the composer (6s TTL) and an online dot (60s) in Members. With several
+replicas a person connected to two of them can briefly read as offline.
+
+**Pins** (migration 123: `channel_messages.pinned_at`, `pinned_by`). Members
+pin posted timeline messages (not thread replies), ≤50 per channel
+(`ChannelPinsMax`); repinning keeps the original pinner, deleting a message
+clears its pin. `PUT /channels/{id}/messages/{message}/pin` (`{on}`) and
+`GET /channels/{id}/pins` (channel visibility, newest pin first), both
+`workspace.read`; changes announce `message.updated` with `detail: pin`. UI:
+pin button in the hover menu, a *pinned* marker, and a Pinned panel
+(`ChannelPinsPanel.svelte`). The routing note's tooltip now lists the reason
+and each agent's score (`routingTitle`), and the `@` menu shows each agent's
+description. Regressions: `TestChannelPins`,
+`internal/server/channel-typing_test.go`, the draft/typing/routing cases in
+`_ui/tests/channels.test.mjs`.
+
+**Answers stream while written.** A channel run sets `channelRunInfo.stream`;
+the agent loop then calls the model through `callChatProvider`, i.e.
+`agentloop.CallProviderStream` (other loops keep `CallProvider`; providers
+without streaming deliver the text as one delta). `channelAnswerStream`
+(`channel-stream.go`) batches text every 250ms into transient `run.text`
+events (`Text`, `Offset`, `Call`; cut on UTF-8 boundaries so each *encoded*
+payload is ≤7000 bytes, because JSON escaping can grow `<`/`>`/`&` sixfold
+and NOTIFY refuses more than 8000; at most 64 KiB per model call). One sender
+goroutine sends them through `NotifyChannelEvent` (2s bound each) outside the
+stream's lock, so a slow database delays the page, never the model. Each model call starts over (`Call`+1), so narration before a tool
+call is replaced by the next call's text. Sockets forward it after the
+usual visibility check. The page (`applyStreamedText`) appends only
+contiguous text, ignores gaps and old calls, renders it with the safe
+renderer under the running message, and drops it once the stored answer
+arrives. Nothing is stored until the run finishes. Regressions:
+`TestChannelAnswerStream`, `TestChannelRunStreamsAnswerText`.
+
+**Editing files.** `PATCH /channels/{id}/messages/{message}` accepts an
+optional `file_ids` (`service.ChannelMessageEditor`,
+`store/postgres/channel-edit.go`): the message's full new list, made of its
+own files and the caller's pending uploads in the channel (≤10). Only the
+author edits a posted message; removed files lose their `channel_files` row
+at once (the file route answers 404) and their blobs are swept as orphans.
+Text and files cannot both be emptied. Without `file_ids` the old text-only
+edit is unchanged. The edit form lists the files with remove buttons and
+offers *Add files* and paste; unsaved uploads are released on cancel.
+Regression: `TestChannelEditFiles`.
+
+**Thread commands** (`channel-commands.go`, `POST /channels/{id}/commands`,
+`workspace.read`). `{command, thread_root_id?, agent_id?, focus?}`:
+`summarize` posts `/summarize [focus]` as the caller's message and has an
+agent answer it (why `summarize`: decisions, open questions, next steps,
+handles without `@` so nobody is woken); `retry` has the same agent answer
+again the person message before its latest answer (read with `Before`, so a
+long thread cannot hide it; the thread root otherwise) and then sets the old
+answer aside. The replacement starts first, so a refusal (archived 409, not
+allowed 403 — the person whose run it was or a channel manager) leaves the
+old answer in place. Outside DMs answers live in threads, so a timeline
+`/retry` is refused with a hint to run it in the thread. A running answer
+must be stopped first. The agent is the one named, else the last agent that answered
+there, else the channel's only agent; several agents and none answered is a
+400. Both start one ordinary run (`startChannelRun`, shared with mentions)
+under the caller's identity and never pass. The composer recognises exactly
+`/summarize [focus] [@agent]` and `/retry [@agent]` (`parseChannelCommand`;
+anything else is sent as text), and `/` alone opens a command menu.
+Regressions: `TestChannelThreadCommands`, `TestChannelLatestAnswer`, the
+command cases in `_ui/tests/channels.test.mjs`.
+
+**Review fixes.** Approval cards close with their run: the stale sweep
+cancels open approvals of the runs it fails, and deciding a card whose run is
+no longer running answers 409 and marks it cancelled. Routing receipts are
+never written onto a deleted message. Deleting or passing a reply recomputes
+the thread's `last_reply_at` from the replies still shown (`dropThreadReply`).
+Re-adding an existing member does not count against the member cap; reacting
+in a public channel announces the join like posting does. Reactions of a
+deleted account are kept with the messages, like the messages themselves.
+`ask_agent` gives back its slot when admission refuses the consultation. The
+judge's state is cut on a rune boundary. Migration 124 adds indexes for
+channel cascades, workspace deletion, the file sweep and the inbox. On the
+page, a channel opens only after the directory has said who "self" is
+(otherwise a late key erased stored drafts), the composer loads its draft
+before ever saving under a key, async results apply only to the channel and
+thread they were requested for (`adoptChannel`, `threadRoot` checks), the
+composer is disabled while a channel loads and messages posted meanwhile are
+fetched, one echo replaces one "Sending…" placeholder, and failures to load
+older messages are reported once. Regressions: `TestChannelApprovals` (sweep
+and finished-run cases), `TestChannelThreadLastReplyRecomputed`,
+`TestChannelAnswerStreamSlowNotify`, `TestChannelJudgeStateCutsOnRuneBoundary`.
+
+Out of scope for now: custom emoji, search ranking.
+
+**Errors.** `channelError(w, r, err)` (`channels.go`) is the only mapping from
+channel errors to HTTP: not found / message gone 404; name, archived, notes and
+approval conflicts 409; `ChannelInvalid` 400; `ErrChannelStorage` 503; and
+`service.ChannelForbidden(reason)` 403 with its reason. That last one matches
+`ErrAccessDenied` through `errors.Is`, so a refusal inside a channel the caller
+can see (not a member, not an owner) names the reason instead of "workspace
+access denied". Unexpected errors are logged and answered 500. Failed agent
+runs show members a safe text (`channelRunErrorText`,
+`channelRunEventErrorText`): admission, guardrail, budget, rate limit, timeout
+and agent setup (`agentSetupError`) reasons are kept, while raw provider errors
+are replaced and only logged with the trace ID. The UI reads messages through
+`channelErrorMessage`, which keeps the server's reason except for the generic
+500 and says when the server could not be reached. The read position includes
+the open thread (`channelReadTarget`), because mentions are answered in threads.
+The store's channel code is split by area: `channels.go` (channels, shared
+helpers), `channel-members.go`, `channel-messages.go`, `channel-runs.go` and
+`channel-settings.go`. The page's thread panel, inbox and search results are
+`ChannelThreadPanel`, `ChannelInbox` and `ChannelSearchResults`. Regressions:
+`internal/server/channel-errors_test.go`, the read-target and width cases in
+`_ui/tests/channels.test.mjs`.
 Regressions: `internal/store/postgres/channels_test.go`,
 `internal/server/channels_test.go` (end-to-end mention against Postgres, cost
 attribution, cross-replica hub), `internal/server/channel-judge_test.go`

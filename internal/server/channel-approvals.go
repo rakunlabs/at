@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -170,12 +169,8 @@ func (s *Server) DecideChannelApprovalAPI(w http.ResponseWriter, r *http.Request
 		return
 	}
 	approval, err := store.DecideChannelApproval(r.Context(), r.PathValue("id"), req.Approve, req.Remember)
-	if errors.Is(err, service.ErrChannelApprovalClosed) {
-		nativeError(w, http.StatusConflict, err.Error())
-		return
-	}
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponseJSON(w, approval, http.StatusOK)
@@ -190,7 +185,7 @@ func (s *Server) ListChannelApprovalsAPI(w http.ResponseWriter, r *http.Request)
 	}
 	list, err := store.ListPendingChannelApprovals(r.Context())
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponseJSON(w, map[string]any{"approvals": list}, http.StatusOK)
@@ -206,7 +201,7 @@ func (s *Server) ChannelInboxAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := store.ListChannelInbox(r.Context(), 50)
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	pending := 0

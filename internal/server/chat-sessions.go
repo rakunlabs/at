@@ -495,7 +495,7 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 	// 3. Resolve provider.
 	providerKey := agent.Config.Provider
 	if providerKey == "" {
-		return fmt.Errorf("agent has no provider configured")
+		return agentSetupError{"agent has no provider configured"}
 	}
 
 	if err := service.CheckExecution(ctx, service.ExecutionAction{Kind: "resource", Name: "providers.use", ResourceID: providerKey}); err != nil {
@@ -503,7 +503,7 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 	}
 	info, lookupErr := s.getExecutionProviderInfo(ctx, providerKey)
 	if lookupErr != nil {
-		return fmt.Errorf("provider %q not found", providerKey)
+		return agentSetupError{fmt.Sprintf("provider %q not found", providerKey)}
 	}
 
 	model := agent.Config.Model
@@ -1120,8 +1120,8 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 			handler, ok := toolHandlers[name]
 			return ok && handler.handlerType == "builtin"
 		})
-		resp, windowed, latencyMs, err := agentloop.CallProvider(
-			ctx, s.loopGov, scopedProvider, model, session.AgentID, loopRunID, llmMessages, llmTools, agent.Config.ReasoningEffort,
+		resp, windowed, latencyMs, err := callChatProvider(
+			ctx, s.loopGov, scopedProvider, model, session.AgentID, loopRunID, llmMessages, llmTools, agent.Config.ReasoningEffort, channelRun.stream,
 		)
 		if err != nil {
 			// Recover from corrupted tool call history — sanitize and retry once.
@@ -1129,8 +1129,8 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 				slog.Warn("agentic loop: tool call history error, sanitizing and retrying",
 					"iteration", iteration, "error", err)
 				llmMessages = agentloop.SanitizeMessages(llmMessages)
-				resp, windowed, latencyMs, err = agentloop.CallProvider(
-					ctx, s.loopGov, scopedProvider, model, session.AgentID, loopRunID, llmMessages, llmTools, agent.Config.ReasoningEffort,
+				resp, windowed, latencyMs, err = callChatProvider(
+					ctx, s.loopGov, scopedProvider, model, session.AgentID, loopRunID, llmMessages, llmTools, agent.Config.ReasoningEffort, channelRun.stream,
 				)
 			}
 			if err != nil {
@@ -1844,3 +1844,10 @@ func (s *Server) persistToolResults(ctx context.Context, sessionID string, resul
 		}
 	}
 }
+
+// agentSetupError reports an agent that cannot run as configured (no or an
+// unknown provider). Its message names the fix and no internals, so surfaces
+// that hide raw errors (channels) may show it.
+type agentSetupError struct{ msg string }
+
+func (e agentSetupError) Error() string { return e.msg }

@@ -64,7 +64,7 @@ func channelApprovalCard(a service.ChannelApproval) service.ChannelApprovalCard 
 	args, _ := json.MarshalIndent(a.Arguments, "", "  ")
 	text := string(args)
 	if len(text) > service.ChannelApprovalArgsMax {
-		text = text[:service.ChannelApprovalArgsMax] + "\n…"
+		text = truncateUTF8(text, service.ChannelApprovalArgsMax) + "\n…"
 	}
 	return service.ChannelApprovalCard{
 		ID: a.ID, Tool: a.ToolName, Arguments: text, Status: a.Status, AllowGrant: a.AllowGrant, Remember: a.Remember, RunByUserID: a.RunByUserID,
@@ -191,9 +191,19 @@ func (p *Postgres) closeApproval(ctx context.Context, id, status string, decided
 		if expired {
 			status = service.ChannelApprovalExpired
 		}
+		// A run that is no longer running (stopped, swept after a restart)
+		// will never act on a decision: approving it would mislead.
+		var running bool
+		if _, err := tx.From(p.tableChannelMessages()).Select(goqu.L("status = ? AND deleted_at IS NULL", service.ChannelMessageRun)).
+			Where(goqu.Ex{"id": current.MessageID}).ScanValContext(ctx, &running); err != nil {
+			return nil, fmt.Errorf("check approval run: %w", err)
+		}
+		if !running {
+			status = service.ChannelApprovalCancelled
+		}
 	}
 	set := goqu.Record{"status": status}
-	if decided && status != service.ChannelApprovalExpired {
+	if decided && status != service.ChannelApprovalExpired && status != service.ChannelApprovalCancelled {
 		set["decided_by"], set["decided_at"] = a.UserID, goqu.L("clock_timestamp()")
 	}
 	// Only an approval of a card that offers a grant can remember it.
@@ -219,7 +229,7 @@ func (p *Postgres) closeApproval(ctx context.Context, id, status string, decided
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit close approval: %w", err)
 	}
-	if status == service.ChannelApprovalExpired && decided {
+	if decided && (status == service.ChannelApprovalExpired || status == service.ChannelApprovalCancelled) {
 		return &out, service.ErrChannelApprovalClosed
 	}
 	return &out, nil

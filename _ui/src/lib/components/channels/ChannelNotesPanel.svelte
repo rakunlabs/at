@@ -4,6 +4,7 @@
   import { getChannelNotes, saveChannelNotes, type Channel, type ChannelNotes } from '@/lib/api/channels';
   import { safeMarkdown } from '@/lib/helper/safe-markdown';
   import { formatMessageTime } from '@/lib/helper/format';
+  import { channelErrorMessage } from '@/lib/helper/channels';
   import { addToast } from '@/lib/store/toast.svelte';
   import MarkdownEditor from '@/lib/components/MarkdownEditor.svelte';
 
@@ -49,7 +50,7 @@ What this channel is for.
       notes = next;
       error = '';
     } catch (e: any) {
-      error = e?.response?.data?.message || 'Could not load the notes.';
+      error = channelErrorMessage(e, 'Could not load the notes.');
     } finally {
       loading = false;
     }
@@ -75,7 +76,7 @@ What this channel is for.
         changedWhileEditing = true;
         addToast('Someone (or an agent) changed the notes meanwhile. Copy your edits, then reload.', 'alert');
       } else {
-        addToast(e?.response?.data?.message || 'Save failed', 'alert');
+        addToast(channelErrorMessage(e, 'Save failed'), 'alert');
       }
     } finally {
       saving = false;

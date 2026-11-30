@@ -345,7 +345,7 @@ func (s *Server) ChannelPushDevicesAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := store.ListChannelPushDevices(r.Context())
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponseJSON(w, map[string]any{"devices": list}, http.StatusOK)
@@ -381,7 +381,7 @@ func (s *Server) SaveChannelPushDeviceAPI(w http.ResponseWriter, r *http.Request
 	}
 	dev, err := store.SaveChannelPushDevice(r.Context(), req.Subscription.Endpoint, req.Subscription.Keys.P256dh, req.Subscription.Keys.Auth, req.Label, req.Kinds, preview)
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponseJSON(w, dev, http.StatusOK)
@@ -404,7 +404,7 @@ func (s *Server) UpdateChannelPushDeviceAPI(w http.ResponseWriter, r *http.Reque
 	}
 	dev, err := store.UpdateChannelPushDevice(r.Context(), r.PathValue("id"), req.Kinds, req.Preview)
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponseJSON(w, dev, http.StatusOK)
@@ -417,7 +417,7 @@ func (s *Server) DeleteChannelPushDeviceAPI(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err := store.DeleteChannelPushDevice(r.Context(), r.PathValue("id")); err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -437,7 +437,7 @@ func (s *Server) UnsubscribeChannelPushAPI(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := store.DeleteChannelPushDeviceByEndpoint(r.Context(), req.Endpoint); err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

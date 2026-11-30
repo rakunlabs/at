@@ -70,7 +70,7 @@ func (p *Postgres) SaveChannelNotes(ctx context.Context, channelID, content stri
 		return nil, service.ErrChannelArchived
 	}
 	if !state.member {
-		return nil, service.ErrAccessDenied
+		return nil, service.ChannelForbidden("only members can edit the channel notes")
 	}
 	kind, by := service.ChannelMemberUser, a.UserID
 	if byAgentID != "" {
@@ -81,7 +81,7 @@ func (p *Postgres) SaveChannelNotes(ctx context.Context, channelID, content stri
 			return nil, fmt.Errorf("check agent membership: %w", err)
 		}
 		if n == 0 {
-			return nil, service.ErrAccessDenied
+			return nil, service.ChannelForbidden("the agent is not a member of this channel")
 		}
 		kind, by = service.ChannelMemberAgent, byAgentID
 	}

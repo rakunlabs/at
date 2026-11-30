@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { Send, Loader2, Bot, Paperclip, X, FileText } from 'lucide-svelte';
   import { uploadChannelFile, deletePendingChannelFile, type ChannelAttachment } from '@/lib/api/channels';
   import { attachableFile } from '@/lib/helper/image-resize';
   import { addToast } from '@/lib/store/toast.svelte';
   import { PastedText } from '@/lib/helper/paste-collapse';
-  import { admitChannelFiles, filterMentionCandidates, formatFileSize, mentionHandle, mentionQueryAt, parseMentions, type MentionCandidate } from '@/lib/helper/channels';
+  import { admitChannelFiles, channelErrorMessage, filterMentionCandidates, formatFileSize, loadDraft, mentionHandle, mentionQueryAt, parseMentions, saveDraft, parseChannelCommand, channelCommandSuggestions, type ParsedChannelCommand, type ChannelCommandInfo, type MentionCandidate } from '@/lib/helper/channels';
 
   interface Props {
     members: MentionCandidate[];
@@ -15,9 +15,17 @@
     /** Channel files are uploaded to; without it the composer offers none. */
     channelId?: string;
     onsend: (content: string, mentions: { kind: 'user' | 'agent'; id: string }[], fileIds: string[]) => Promise<boolean>;
+    /** Where unsent text is kept between visits (see helper draftKey). */
+    draft?: string;
+    /** Called while the person writes (the page throttles nothing). */
+    ontyping?: () => void;
+    /** Who else is writing here, shown under the box. */
+    typing?: string;
+    /** Runs a thread command typed in the box; without it commands are sent as text. */
+    oncommand?: (cmd: ParsedChannelCommand) => Promise<boolean>;
   }
 
-  let { members, placeholder, disabled = false, label = 'Message', channelId = '', onsend }: Props = $props();
+  let { members, placeholder, disabled = false, label = 'Message', channelId = '', onsend, draft = '', ontyping, typing = '', oncommand }: Props = $props();
 
   // channel is where the file was uploaded, so cleanup targets the right
   // channel after a switch.
@@ -49,7 +57,7 @@
           update(entry.key, { file: uploaded, progress: 1, size: uploaded.size_bytes });
         } catch (e: any) {
           if (entry.abort.signal.aborted) return;
-          update(entry.key, { error: e?.response?.data?.message || 'Upload failed' });
+          update(entry.key, { error: channelErrorMessage(e, 'Upload failed') });
         }
       })();
     }
@@ -78,7 +86,32 @@
   const pasted = new PastedText();
 
   const candidates = $derived(menu ? filterMentionCandidates(members, menu.query) : []);
-  const agentMentions = $derived(parseMentions(pasted.expand(text), members).filter(m => m.kind === 'agent'));
+
+  // Drafts are saved expanded, because pasted placeholders do not survive a
+  // reload. A draft key is loaded before anything is saved under it, so a
+  // key that arrives late never overwrites the stored draft with "".
+  let draftTimer: ReturnType<typeof setTimeout> | null = null;
+  let loadedDraft = '';
+  function flushDraft() {
+    if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
+    if (draft && loadedDraft === draft) saveDraft(draft, pasted.expand(text));
+  }
+  $effect(() => {
+    const key = draft;
+    if (!key || loadedDraft === key) return;
+    untrack(() => {
+      loadedDraft = key;
+      const saved = loadDraft(key);
+      if (saved && !text) { text = saved; void tick().then(resize); }
+    });
+  });
+  $effect(() => {
+    void text;
+    if (!draft || loadedDraft !== draft) return;
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = setTimeout(flushDraft, 300);
+  });
+  onDestroy(flushDraft);
 
   export function focus() {
     input?.focus();
@@ -114,13 +147,28 @@
   async function submit() {
     const content = pasted.expand(text).trim();
     if ((!content && !ready.length) || sending || disabled || uploading) return;
+    // A thread command (with no files) runs instead of being posted as text.
+    const command = oncommand && !ready.length ? parseChannelCommand(content, members) : null;
     sending = true;
+    // Clear at once: the reply arrives only after the server has decided who
+    // answers, while the message itself shows up live much earlier.
+    const typed = text;
+    const typedPastes = new Map(pasted.entries);
+    const sent = pending.filter(p => p.file);
+    const fileIds = ready;
+    text = '';
+    pending = pending.filter(p => !p.file);
+    pasted.clear();
+    commandDismissed = '';
+    await tick();
+    resize();
     try {
-      const ok = await onsend(content, parseMentions(content, members), ready);
-      if (ok) {
-        text = '';
-        pending = pending.filter(p => !p.file);
-        pasted.clear();
+      const ok = command ? await oncommand!(command) : await onsend(content, parseMentions(content, members), fileIds);
+      // Not sent: give the draft back unless something new was typed.
+      if (!ok && !text) {
+        text = typed;
+        for (const [k, v] of typedPastes) pasted.entries.set(k, v);
+        pending = [...sent, ...pending];
         await tick();
         resize();
       }
@@ -131,7 +179,28 @@
     }
   }
 
+  // The command menu shows while the box holds only "/" and a partial name.
+  let commandDismissed = $state('');
+  let commandIndex = $state(0);
+  const commandSuggestions = $derived(oncommand && text !== commandDismissed ? channelCommandSuggestions(text) : []);
+
+  async function chooseCommand(c: ChannelCommandInfo) {
+    text = '/' + c.name + ' ';
+    commandIndex = 0;
+    await tick();
+    input?.setSelectionRange(text.length, text.length);
+    input?.focus();
+    resize();
+  }
+
   function keydown(e: KeyboardEvent) {
+    if (commandSuggestions.length && !e.isComposing) {
+      const n = commandSuggestions.length;
+      if (e.key === 'ArrowDown') { e.preventDefault(); commandIndex = (commandIndex + 1) % n; return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); commandIndex = (commandIndex - 1 + n) % n; return; }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); void chooseCommand(commandSuggestions[Math.min(commandIndex, n - 1)]); return; }
+      if (e.key === 'Escape') { e.preventDefault(); commandDismissed = text; return; }
+    }
     if (menu && candidates.length) {
       if (e.key === 'ArrowDown') { e.preventDefault(); menuIndex = (menuIndex + 1) % candidates.length; return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); menuIndex = (menuIndex - 1 + candidates.length) % candidates.length; return; }
@@ -150,6 +219,26 @@
 </script>
 
 <div class="relative border-t border-dark-border bg-dark-base px-4 py-2">
+  {#if typing}
+    <p class="pointer-events-none absolute -top-5 left-4 truncate text-[11px] text-dark-text-muted" aria-live="polite">{typing}</p>
+  {/if}
+  {#if commandSuggestions.length}
+    <ul role="listbox" aria-label="Thread commands" class="absolute bottom-full left-4 z-20 mb-1 w-96 max-w-[calc(100%-2rem)] border border-dark-border bg-dark-surface py-1 text-sm">
+      {#each commandSuggestions as c, i (c.name)}
+        <li role="option" aria-selected={i === commandIndex}>
+          <button
+            type="button"
+            onmousedown={(e) => { e.preventDefault(); void chooseCommand(c); }}
+            onmouseenter={() => { commandIndex = i; }}
+            class={['block w-full px-3 py-1.5 text-left', i === commandIndex ? 'bg-dark-elevated text-dark-text' : 'text-dark-text-secondary']}
+          >
+            <span class="block font-medium">{c.usage}</span>
+            <span class="block truncate text-[11px] text-dark-text-muted">{c.description}</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
   {#if menu && candidates.length}
     <ul role="listbox" aria-label="Mention a member" class="absolute bottom-full left-4 z-20 mb-1 max-h-64 w-72 overflow-y-auto border border-dark-border bg-dark-surface py-1 text-sm">
       {#each candidates as c, i (c.kind + c.id)}
@@ -161,7 +250,10 @@
             class={['flex w-full items-center gap-2 px-3 py-1.5 text-left', i === menuIndex ? 'bg-dark-elevated text-dark-text' : 'text-dark-text-secondary']}
           >
             {#if c.kind === 'agent'}<Bot size={13} class="shrink-0 text-oc-violet" />{:else}<span class="inline-block size-[13px] shrink-0"></span>{/if}
-            <span class="min-w-0 flex-1 truncate">{c.name}</span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate">{c.name}</span>
+              {#if c.description}<span class="block truncate text-[11px] text-dark-text-muted">{c.description}</span>{/if}
+            </span>
             <span class="max-w-[45%] shrink-0 truncate text-[11px] text-dark-text-muted">@{mentionHandle(c.name)}</span>
           </button>
         </li>
@@ -198,7 +290,7 @@
       aria-label={label}
       {placeholder}
       disabled={disabled}
-      oninput={() => { resize(); updateMenu(); }}
+      oninput={() => { resize(); updateMenu(); if (text.trim()) ontyping?.(); }}
       onclick={updateMenu}
       onkeyup={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') updateMenu(); }}
       onkeydown={keydown}
@@ -221,11 +313,4 @@
       {#if sending}<Loader2 size={14} class="animate-spin" />{:else}<Send size={14} />{/if}
     </button>
   </div>
-  <p class="mt-1 min-h-4 text-[11px] text-dark-text-muted">
-    {#if agentMentions.length}
-      {agentMentions.length === 1 ? 'The mentioned agent answers' : 'The mentioned agents answer'} as you, with your access and budget.
-    {:else}
-      Type @ to mention someone. Enter sends, Shift+Enter adds a line.
-    {/if}
-  </p>
 </div>

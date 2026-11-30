@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rakunlabs/at/internal/nativeauth"
 	"github.com/rakunlabs/at/internal/service"
@@ -24,21 +26,34 @@ func (s *Server) channelStore(w http.ResponseWriter) service.ChannelStorer {
 	return store
 }
 
-func channelError(w http.ResponseWriter, err error) {
+// channelError is the one place channel errors become HTTP answers. Errors
+// with a reason meant for the person carry it; anything unexpected is
+// logged (it is the only trace of a storage failure) and answered generically.
+func channelError(w http.ResponseWriter, r *http.Request, err error) {
+	var forbidden *service.ChannelForbiddenError
 	switch {
 	case errors.Is(err, service.ErrChannelNotFound):
 		nativeError(w, http.StatusNotFound, "channel not found")
 	case errors.Is(err, service.ErrChannelMessageGone):
 		nativeError(w, http.StatusNotFound, "message not found")
-	case errors.Is(err, service.ErrChannelNameConflict):
-		nativeError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, service.ErrChannelArchived):
+	case errors.Is(err, service.ErrChannelNameConflict),
+		errors.Is(err, service.ErrChannelArchived),
+		errors.Is(err, service.ErrChannelNotesConflict),
+		errors.Is(err, service.ErrChannelApprovalClosed):
 		nativeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, service.ErrChannelInvalid):
 		nativeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), service.ErrChannelInvalid.Error()+": "))
+	case errors.Is(err, service.ErrChannelStorage):
+		nativeError(w, http.StatusServiceUnavailable, strings.TrimPrefix(err.Error(), service.ErrChannelStorage.Error()+": "))
+	case errors.As(err, &forbidden):
+		nativeError(w, http.StatusForbidden, forbidden.Reason)
 	case errors.Is(err, service.ErrAccessDenied), errors.Is(err, service.ErrWorkspaceRequired):
 		workspaceError(w, err)
+	case errors.Is(err, context.Canceled):
+		// The caller went away; nobody reads the answer.
+		nativeError(w, http.StatusServiceUnavailable, "request cancelled")
 	default:
+		slog.Error("channel operation failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		nativeError(w, http.StatusInternalServerError, "channel operation failed")
 	}
 }
@@ -118,7 +133,7 @@ func (s *Server) ListChannelsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	channels, err := store.ListChannels(r.Context(), r.URL.Query().Get("browse") == "true")
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	for i := range channels {
@@ -146,7 +161,7 @@ func (s *Server) CreateChannelAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	ch, err := store.CreateChannel(r.Context(), service.Channel{Kind: req.Kind, Name: req.Name, Topic: req.Topic}, req.Members)
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	s.nameChannelMembers(r.Context(), ch.Members)
@@ -169,7 +184,7 @@ func (s *Server) OpenDirectMessageAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	ch, err := store.OpenDirectMessage(r.Context(), req.Members)
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	s.nameChannelMembers(r.Context(), ch.Members)
@@ -184,7 +199,7 @@ func (s *Server) GetChannelAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	ch, err := store.GetChannel(r.Context(), r.PathValue("id"))
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	s.nameChannelMembers(r.Context(), ch.Members)
@@ -214,19 +229,19 @@ func (s *Server) UpdateChannelAPI(w http.ResponseWriter, r *http.Request) {
 	)
 	if req.Name != nil || req.Topic != nil {
 		if ch, err = store.UpdateChannel(r.Context(), id, req.Name, req.Topic); err != nil {
-			channelError(w, err)
+			channelError(w, r, err)
 			return
 		}
 	}
 	if req.Archived != nil {
 		if ch, err = store.ArchiveChannel(r.Context(), id, *req.Archived); err != nil {
-			channelError(w, err)
+			channelError(w, r, err)
 			return
 		}
 	}
 	if ch == nil {
 		if ch, err = store.GetChannel(r.Context(), id); err != nil {
-			channelError(w, err)
+			channelError(w, r, err)
 			return
 		}
 	}
@@ -241,7 +256,7 @@ func (s *Server) JoinChannelAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := store.JoinChannel(r.Context(), r.PathValue("id")); err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponse(w, "joined", http.StatusOK)
@@ -262,12 +277,12 @@ func (s *Server) AddChannelMembersAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := store.AddChannelMembers(r.Context(), r.PathValue("id"), req.Members); err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	members, err := store.ListChannelMembers(r.Context(), r.PathValue("id"))
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	s.nameChannelMembers(r.Context(), members)
@@ -282,7 +297,7 @@ func (s *Server) RemoveChannelMemberAPI(w http.ResponseWriter, r *http.Request) 
 	}
 	ref := service.ChannelRef{Kind: r.PathValue("kind"), ID: r.PathValue("member")}
 	if err := store.RemoveChannelMember(r.Context(), r.PathValue("id"), ref); err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponse(w, "removed", http.StatusOK)
@@ -307,7 +322,7 @@ func (s *Server) MarkChannelReadAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := store.MarkChannelRead(r.Context(), r.PathValue("id"), req.MessageID); err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponse(w, "read", http.StatusOK)
@@ -349,7 +364,7 @@ func (s *Server) ListChannelMessagesAPI(w http.ResponseWriter, r *http.Request) 
 		ThreadRootID: q.Get("thread"), Before: q.Get("before"), After: q.Get("after"), Limit: limit,
 	})
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponseJSON(w, map[string]any{"messages": messages}, http.StatusOK)
@@ -363,7 +378,7 @@ func (s *Server) GetChannelMessageAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	msg, err := store.GetChannelMessage(r.Context(), r.PathValue("id"), r.PathValue("message"))
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponseJSON(w, msg, http.StatusOK)
@@ -397,15 +412,44 @@ func (s *Server) PostChannelMessageAPI(w http.ResponseWriter, r *http.Request) {
 		ChannelID: r.PathValue("id"), ThreadRootID: req.ThreadRootID, Content: req.Content, Mentions: req.Mentions, Attachments: files,
 	})
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
-	runs := s.startChannelMentionRuns(r.Context(), msg)
-	httpResponseJSON(w, map[string]any{"message": msg, "runs": runs}, http.StatusCreated)
+	runs, decided := s.startChannelMentionRunsBounded(r.Context(), msg, channelPostDecisionWait)
+	httpResponseJSON(w, map[string]any{"message": msg, "runs": runs, "deciding": !decided}, http.StatusCreated)
+}
+
+// channelPostDecisionWait bounds how long posting waits for the decision of
+// who answers. Rules decide at once; a judge is a model call, and the poster
+// should not watch their message sit in the composer meanwhile. A variable
+// so tests that read the started runs from the response can wait longer.
+var channelPostDecisionWait = 400 * time.Millisecond
+
+// startChannelMentionRunsBounded starts the runs for msg, returning them if
+// the decision finished within wait. Otherwise it returns no runs and the
+// decision continues detached; its answers arrive over the live channel.
+func (s *Server) startChannelMentionRunsBounded(ctx context.Context, msg *service.ChannelMessage, wait time.Duration) ([]service.ChannelMessage, bool) {
+	// The copy keeps the routing fields the decision writes off the message
+	// being encoded in the response.
+	trigger := *msg
+	done := make(chan []service.ChannelMessage, 1)
+	go func() { done <- s.startChannelMentionRuns(context.WithoutCancel(ctx), &trigger) }()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case runs := <-done:
+		msg.Routing, msg.Referenced = trigger.Routing, trigger.Referenced
+		return runs, true
+	case <-timer.C:
+		return []service.ChannelMessage{}, false
+	}
 }
 
 type editChannelMessageRequest struct {
-	Content string `json:"content"`
+	Content *string `json:"content"`
+	// FileIDs, when present, is the message's new file list: kept files and
+	// the caller's pending uploads in this channel.
+	FileIDs *[]string `json:"file_ids"`
 }
 
 // EditChannelMessageAPI handles PATCH /api/v1/channels/{id}/messages/{message}.
@@ -418,9 +462,28 @@ func (s *Server) EditChannelMessageAPI(w http.ResponseWriter, r *http.Request) {
 	if !nativeauth.DecodeBodyLimit(w, r, &req, channelPostBodyLimit) {
 		return
 	}
-	msg, err := store.EditChannelMessage(r.Context(), r.PathValue("id"), r.PathValue("message"), req.Content)
+	var msg *service.ChannelMessage
+	var err error
+	if req.FileIDs != nil {
+		editor, ok := s.store.(service.ChannelMessageEditor)
+		if !ok {
+			nativeError(w, http.StatusServiceUnavailable, "editing files is unavailable")
+			return
+		}
+		ids := *req.FileIDs
+		if ids == nil {
+			ids = []string{}
+		}
+		msg, err = editor.EditChannelMessageFiles(r.Context(), r.PathValue("id"), r.PathValue("message"), service.ChannelMessageEdit{Content: req.Content, FileIDs: ids})
+	} else {
+		content := ""
+		if req.Content != nil {
+			content = *req.Content
+		}
+		msg, err = store.EditChannelMessage(r.Context(), r.PathValue("id"), r.PathValue("message"), content)
+	}
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponseJSON(w, msg, http.StatusOK)
@@ -433,7 +496,7 @@ func (s *Server) DeleteChannelMessageAPI(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := store.DeleteChannelMessage(r.Context(), r.PathValue("id"), r.PathValue("message")); err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponse(w, "deleted", http.StatusOK)
@@ -450,7 +513,7 @@ func (s *Server) StopChannelRunAPI(w http.ResponseWriter, r *http.Request) {
 	channelID, messageID := r.PathValue("id"), r.PathValue("message")
 	msg, err := store.GetChannelMessage(r.Context(), channelID, messageID)
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	if msg.Status != service.ChannelMessageRun {
@@ -461,7 +524,7 @@ func (s *Server) StopChannelRunAPI(w http.ResponseWriter, r *http.Request) {
 	if msg.RunByUserID != actor.UserID {
 		ch, err := store.GetChannel(r.Context(), channelID)
 		if err != nil {
-			channelError(w, err)
+			channelError(w, r, err)
 			return
 		}
 		if ch.Role != service.ChannelRoleOwner && !actor.PlatformAdmin && actor.Role != "owner" && actor.Role != "admin" {
@@ -547,7 +610,7 @@ func (s *Server) SetChannelAgentAutoReplyAPI(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if err := store.SetChannelAgentAutoReply(r.Context(), r.PathValue("id"), r.PathValue("agent"), req.AutoReply); err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponse(w, "saved", http.StatusOK)
@@ -564,7 +627,7 @@ func (s *Server) ChannelSettingsAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		settings, err := store.GetChannelSettings(r.Context())
 		if err != nil {
-			channelError(w, err)
+			channelError(w, r, err)
 			return
 		}
 		httpResponseJSON(w, settings, http.StatusOK)
@@ -586,7 +649,7 @@ func (s *Server) ChannelSettingsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := store.SaveChannelSettings(r.Context(), req)
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponseJSON(w, saved, http.StatusOK)
@@ -632,10 +695,48 @@ func (s *Server) SetChannelReactionAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	reactions, err := store.SetChannelReaction(r.Context(), r.PathValue("id"), r.PathValue("message"), req.Emoji, req.On)
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponseJSON(w, map[string]any{"reactions": reactions}, http.StatusOK)
+}
+
+type channelPinRequest struct {
+	On bool `json:"on"`
+}
+
+// SetChannelPinAPI handles PUT /api/v1/channels/{id}/messages/{message}/pin ({on}).
+func (s *Server) SetChannelPinAPI(w http.ResponseWriter, r *http.Request) {
+	store, ok := s.store.(service.ChannelPinStorer)
+	if !ok {
+		nativeError(w, http.StatusServiceUnavailable, "pins unavailable")
+		return
+	}
+	var req channelPinRequest
+	if !decodeNativeBody(w, r, &req) {
+		return
+	}
+	msg, err := store.SetChannelPin(r.Context(), r.PathValue("id"), r.PathValue("message"), req.On)
+	if err != nil {
+		channelError(w, r, err)
+		return
+	}
+	httpResponseJSON(w, msg, http.StatusOK)
+}
+
+// ListChannelPinsAPI handles GET /api/v1/channels/{id}/pins.
+func (s *Server) ListChannelPinsAPI(w http.ResponseWriter, r *http.Request) {
+	store, ok := s.store.(service.ChannelPinStorer)
+	if !ok {
+		nativeError(w, http.StatusServiceUnavailable, "pins unavailable")
+		return
+	}
+	pins, err := store.ListChannelPins(r.Context(), r.PathValue("id"))
+	if err != nil {
+		channelError(w, r, err)
+		return
+	}
+	httpResponseJSON(w, map[string]any{"messages": pins}, http.StatusOK)
 }
 
 // SearchChannelsAPI handles GET /api/v1/channels/search?q=&channel=&from=kind:id&has=file&before=&limit=.
@@ -665,7 +766,7 @@ func (s *Server) SearchChannelsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	hits, err := store.SearchChannelMessages(r.Context(), q)
 	if err != nil {
-		channelError(w, err)
+		channelError(w, r, err)
 		return
 	}
 	httpResponseJSON(w, map[string]any{"results": hits}, http.StatusOK)

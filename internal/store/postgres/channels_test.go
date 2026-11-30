@@ -112,6 +112,8 @@ func TestChannelVisibilityAndMembership(t *testing.T) {
 	// Members may leave; only managers remove others.
 	if err := p.RemoveChannelMember(f.bob, private.ID, service.ChannelRef{Kind: service.ChannelMemberAgent, ID: f.agent.ID}); !errors.Is(err, service.ErrAccessDenied) {
 		t.Fatalf("member removed another member: %v", err)
+	} else if forbidden := (*service.ChannelForbiddenError)(nil); !errors.As(err, &forbidden) || !strings.Contains(forbidden.Reason, "owners") {
+		t.Fatalf("refusal should name the reason: %v", err)
 	}
 	if err := p.RemoveChannelMember(f.bob, private.ID, service.ChannelRef{Kind: service.ChannelMemberUser, ID: f.bobID}); err != nil {
 		t.Fatal(err)
@@ -268,6 +270,31 @@ func TestChannelMessagesThreadsUnreadAndDeletion(t *testing.T) {
 	// Thread replies survive the root's deletion.
 	if thread, _ := p.ListChannelMessages(f.bob, ch.ID, service.ChannelMessageQuery{ThreadRootID: root.ID}); len(thread) != 2 {
 		t.Fatalf("thread after delete: %+v", thread)
+	}
+}
+
+func TestChannelThreadLastReplyRecomputed(t *testing.T) {
+	f := newChannelFixture(t)
+	p := f.p
+	ch, err := p.CreateChannel(f.alice, service.Channel{Kind: service.ChannelPublic, Name: "replies"}, []service.ChannelRef{{Kind: service.ChannelMemberUser, ID: f.bobID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _ := p.PostChannelMessage(f.alice, service.ChannelMessage{ChannelID: ch.ID, Content: "question"})
+	first, _ := p.PostChannelMessage(f.bob, service.ChannelMessage{ChannelID: ch.ID, ThreadRootID: root.ID, Content: "one"})
+	second, _ := p.PostChannelMessage(f.bob, service.ChannelMessage{ChannelID: ch.ID, ThreadRootID: root.ID, Content: "two"})
+	if err := p.DeleteChannelMessage(f.bob, ch.ID, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := p.GetChannelMessage(f.alice, ch.ID, root.ID)
+	if got.ReplyCount != 1 || got.LastReplyAt != first.CreatedAt {
+		t.Fatalf("after deleting the newest reply: count=%d last=%q want %q", got.ReplyCount, got.LastReplyAt, first.CreatedAt)
+	}
+	if err := p.DeleteChannelMessage(f.bob, ch.ID, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.GetChannelMessage(f.alice, ch.ID, root.ID); got.ReplyCount != 0 || got.LastReplyAt != "" {
+		t.Fatalf("after deleting every reply: count=%d last=%q", got.ReplyCount, got.LastReplyAt)
 	}
 }
 
@@ -441,6 +468,42 @@ func TestChannelApprovals(t *testing.T) {
 	}
 	if got, err := p.DecideChannelApproval(f.alice, late.ID, true, false); !errors.Is(err, service.ErrChannelApprovalClosed) || got.Status != service.ChannelApprovalExpired {
 		t.Fatalf("approved an expired card: %+v %v", got, err)
+	}
+
+	// A run swept after a restart closes its open card, and a card whose run
+	// is no longer running cannot be approved.
+	open, err := p.CreateChannelApproval(f.alice, running.ID, "deploy", map[string]any{}, "h3", "", 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.goqu.Update(p.tableChannelMessages()).Set(goqu.Record{"run_heartbeat_at": goqu.L("clock_timestamp() - interval '1 hour'")}).Where(goqu.Ex{"id": running.ID}).Executor().ExecContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := p.FailStaleChannelRuns(t.Context(), 60); err != nil || n != 1 {
+		t.Fatalf("sweep: %d %v", n, err)
+	}
+	if got, _ := p.GetChannelMessage(f.alice, ch.ID, running.ID); got.Approval == nil || got.Approval.Status != service.ChannelApprovalCancelled {
+		t.Fatalf("card after sweep: %+v", got.Approval)
+	}
+	if list, _ := p.ListPendingChannelApprovals(f.alice); len(list) != 0 {
+		t.Fatalf("swept approval still pending: %+v", list)
+	}
+	if _, err := p.DecideChannelApproval(f.alice, open.ID, true, false); !errors.Is(err, service.ErrChannelApprovalClosed) {
+		t.Fatalf("decided a swept card: %v", err)
+	}
+	stopped, err := p.StartChannelAgentMessage(f.alice, service.ChannelMessage{ChannelID: ch.ID, AuthorID: f.agent.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan, err := p.CreateChannelApproval(f.alice, stopped.ID, "deploy", map[string]any{}, "h4", "", 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.FinishChannelAgentMessage(t.Context(), stopped.ID, "", service.ChannelMessageFailed, "Stopped.", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.DecideChannelApproval(f.alice, orphan.ID, true, false); !errors.Is(err, service.ErrChannelApprovalClosed) || got.Status != service.ChannelApprovalCancelled {
+		t.Fatalf("approved a card of a finished run: %+v %v", got, err)
 	}
 }
 
@@ -633,6 +696,55 @@ func TestChannelReactions(t *testing.T) {
 	}
 	if _, err := p.SetChannelReaction(f.bob, ch.ID, msg.ID, "👍", true); !errors.Is(err, service.ErrChannelMessageGone) {
 		t.Fatalf("reacted to deleted: %v", err)
+	}
+}
+
+func TestChannelPins(t *testing.T) {
+	f := newChannelFixture(t)
+	p := f.p
+	ch, err := p.CreateChannel(f.alice, service.Channel{Kind: service.ChannelPublic, Name: "pins"}, []service.ChannelRef{{Kind: service.ChannelMemberUser, ID: f.bobID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _ := p.PostChannelMessage(f.alice, service.ChannelMessage{ChannelID: ch.ID, Content: "decision: ship friday"})
+	second, _ := p.PostChannelMessage(f.alice, service.ChannelMessage{ChannelID: ch.ID, Content: "runbook link"})
+	reply, _ := p.PostChannelMessage(f.bob, service.ChannelMessage{ChannelID: ch.ID, ThreadRootID: first.ID, Content: "ok"})
+
+	// A non-member of a public channel can read pins but not pin.
+	if _, err := p.SetChannelPin(f.outsider, ch.ID, first.ID, true); !errors.Is(err, service.ErrAccessDenied) {
+		t.Fatalf("outsider pinned: %v", err)
+	}
+	if _, err := p.SetChannelPin(f.bob, ch.ID, reply.ID, true); !errors.Is(err, service.ErrChannelMessageGone) {
+		t.Fatalf("pinned a thread reply: %v", err)
+	}
+	pinned, err := p.SetChannelPin(f.bob, ch.ID, first.ID, true)
+	if err != nil || pinned.PinnedAt == "" || pinned.PinnedBy != f.bobID {
+		t.Fatalf("pin: %+v %v", pinned, err)
+	}
+	// Pinning again keeps who pinned it.
+	if again, _ := p.SetChannelPin(f.alice, ch.ID, first.ID, true); again.PinnedBy != f.bobID || again.PinnedAt != pinned.PinnedAt {
+		t.Fatalf("repin changed the pin: %+v", again)
+	}
+	if _, err := p.SetChannelPin(f.alice, ch.ID, second.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	list, err := p.ListChannelPins(f.outsider, ch.ID)
+	if err != nil || len(list) != 2 || list[0].ID != second.ID {
+		t.Fatalf("pins: %+v %v", list, err)
+	}
+	if un, err := p.SetChannelPin(f.alice, ch.ID, second.ID, false); err != nil || un.PinnedAt != "" {
+		t.Fatalf("unpin: %+v %v", un, err)
+	}
+	// Deleting a pinned message removes the pin.
+	if err := p.DeleteChannelMessage(f.alice, ch.ID, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := p.ListChannelPins(f.alice, ch.ID); len(list) != 0 {
+		t.Fatalf("pins after delete: %+v", list)
+	}
+	private, _ := p.CreateChannel(f.alice, service.Channel{Kind: service.ChannelPrivate, Name: "hidden"}, nil)
+	if _, err := p.ListChannelPins(f.outsider, private.ID); !errors.Is(err, service.ErrChannelNotFound) {
+		t.Fatalf("outsider read private pins: %v", err)
 	}
 }
 

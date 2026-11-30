@@ -127,8 +127,17 @@ func (s *Server) consultChannelAgent(ctx context.Context, st *channelConsultStat
 		return "", fmt.Errorf("question and context exceed %d bytes; send a focused excerpt", channelConsultInput)
 	}
 	if st.used.Add(1) > channelConsultLimit {
+		st.used.Add(-1)
 		return "", fmt.Errorf("no consultations left for this answer; decide with what you have")
 	}
+	// A refused attempt (admission, provider, budget) consulted nobody and
+	// gives its slot back; an attempted consultation keeps it.
+	admitted := false
+	defer func() {
+		if !admitted {
+			st.used.Add(-1)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(ctx, channelConsultTimeout)
 	defer cancel()
 	// The same admission as organization consultation: the consultant must
@@ -159,6 +168,7 @@ func (s *Server) consultChannelAgent(ctx context.Context, st *channelConsultStat
 			return "", err
 		}
 	}
+	admitted = true
 	answer, err := s.consultAgentOnce(ctx, agentConsultation{
 		agent: live, info: &info, usageSource: "channels",
 		system:      live.Config.SystemPrompt + "\n\nAnother agent in a team channel is asking you privately for advice. Give one concise answer based only on what it supplied. You have no tools and cannot see the channel. Do not claim to have run tools or read files. Say what is missing or uncertain. It writes the reply to the people itself.",

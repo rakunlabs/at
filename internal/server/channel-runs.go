@@ -13,6 +13,7 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/internal/service/agentloop"
 )
 
 const (
@@ -38,6 +39,10 @@ type channelRunInfo struct {
 	// mayPass: the agent was not called by name by a person (the router
 	// picked it, or another agent mentioned it) and may stay silent.
 	mayPass bool
+	// stream, when set, receives answer text as the model writes it, so the
+	// channel can show the answer growing. Reset by a call with "" between
+	// model calls.
+	stream func(delta string)
 }
 
 const channelPassToolName = "pass"
@@ -53,6 +58,22 @@ var channelPassTool = service.Tool{
 func channelRunMayPass(ctx context.Context) bool {
 	info, ok := channelRunFromContext(ctx)
 	return ok && info.mayPass
+}
+
+// callChatProvider is agentloop.CallProvider, streaming text to stream when
+// one is given (channel runs). Without it nothing changes for other loops.
+func callChatProvider(ctx context.Context, governor agentloop.CallGovernor, provider service.LLMProvider, model, agentID, taskID string,
+	messages []service.Message, tools []service.Tool, effort string, stream func(string),
+) (*service.LLMResponse, []service.Message, int64, error) {
+	if stream == nil {
+		return agentloop.CallProvider(ctx, governor, provider, model, agentID, taskID, messages, tools, effort)
+	}
+	stream("")
+	return agentloop.CallProviderStream(ctx, governor, provider, model, agentID, taskID, messages, tools, effort, func(d agentloop.StreamDelta) {
+		if d.Content != "" {
+			stream(d.Content)
+		}
+	})
 }
 
 func contextWithChannelRun(ctx context.Context, info channelRunInfo) context.Context {
@@ -206,19 +227,28 @@ func (s *Server) startChannelRuns(ctx context.Context, runs service.ChannelRunSt
 		together = append(together, w.agent)
 	}
 	for _, w := range wakes {
-		traceID := ulid.Make().String()
-		placeholder, err := runs.StartChannelAgentMessage(ctx, service.ChannelMessage{
-			ChannelID: msg.ChannelID, ThreadRootID: threadID, AuthorID: w.agent.ID, TraceID: traceID, Hop: msg.Hop + 1,
-		})
-		if err != nil {
-			slog.Warn("channel run: start agent message", "channel_id", msg.ChannelID, "agent_id", w.agent.ID, "error", err)
-			continue
+		if placeholder, _ := s.startChannelRun(ctx, runs, msg, threadID, w, together); placeholder != nil {
+			started = append(started, *placeholder)
 		}
-		started = append(started, *placeholder)
-		runCtx := withUserUsage(context.WithoutCancel(ctx), "channels")
-		go s.runChannelAgent(runCtx, runs, msg, placeholder, threadID, w.why, together)
 	}
 	return started
+}
+
+// startChannelRun inserts one running answer in threadID and starts its run
+// with the caller's identity. The error is the store's refusal (archived,
+// not a member, agent not in the channel) for callers that report it.
+func (s *Server) startChannelRun(ctx context.Context, runs service.ChannelRunStorer, msg *service.ChannelMessage, threadID string, w channelWake, together []service.ChannelRef) (*service.ChannelMessage, error) {
+	traceID := ulid.Make().String()
+	placeholder, err := runs.StartChannelAgentMessage(ctx, service.ChannelMessage{
+		ChannelID: msg.ChannelID, ThreadRootID: threadID, AuthorID: w.agent.ID, TraceID: traceID, Hop: msg.Hop + 1,
+	})
+	if err != nil {
+		slog.Warn("channel run: start agent message", "channel_id", msg.ChannelID, "agent_id", w.agent.ID, "error", err)
+		return nil, err
+	}
+	runCtx := withUserUsage(context.WithoutCancel(ctx), "channels")
+	go s.runChannelAgent(runCtx, runs, msg, placeholder, threadID, w.why, together)
+	return placeholder, nil
 }
 
 // channelRecent is the conversation around msg: its thread up to it, or the
@@ -311,6 +341,17 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 		}
 	}
 
+	// fail ends the run before the agent loop started. The reason shown is
+	// for the channel; the cause is only logged, because it may name
+	// internals every member would see.
+	fail := func(reason string, cause error) {
+		if cause != nil {
+			slog.Warn("channel run: could not start", "message_id", placeholder.ID, "channel_id", trigger.ChannelID,
+				"agent_id", placeholder.AuthorID, "trace_id", placeholder.TraceID, "reason", reason, "error", cause)
+		}
+		finish("", service.ChannelMessageFailed, reason)
+	}
+
 	// The heartbeat runs while the answer waits its turn too, so the stale
 	// sweep never fails an answer that is only queued.
 	heartbeatDone := make(chan struct{})
@@ -330,7 +371,7 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 
 	release, err := s.channelLocks.acquire(ctx, trigger.ChannelID+"/"+placeholder.AuthorID)
 	if err != nil {
-		finish("", service.ChannelMessageFailed, "Stopped before it started.")
+		fail("Stopped before it started.", nil)
 		return
 	}
 	defer release()
@@ -340,22 +381,22 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 
 	store, ok := s.store.(service.ChannelStorer)
 	if !ok || s.agentStore == nil {
-		finish("", service.ChannelMessageFailed, "Channel runtime is not configured.")
+		fail("Channel runtime is not configured.", errors.New("channel or agent store unavailable"))
 		return
 	}
 	agent, err := s.agentStore.GetAgent(ctx, placeholder.AuthorID)
 	if err != nil || agent == nil {
-		finish("", service.ChannelMessageFailed, "The agent is no longer available to you.")
+		fail("The agent is no longer available to you.", err)
 		return
 	}
 	channel, err := store.GetChannel(ctx, trigger.ChannelID)
 	if err != nil {
-		finish("", service.ChannelMessageFailed, "The channel is no longer available.")
+		fail("The channel is no longer available.", err)
 		return
 	}
 	history, task, inHistory, err := s.channelRunConversation(ctx, store, channel, agent, trigger, threadID, placeholder.ID)
 	if err != nil {
-		finish("", service.ChannelMessageFailed, "Could not read the conversation.")
+		fail("Could not read the conversation.", err)
 		return
 	}
 
@@ -372,7 +413,7 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 	runCtx = contextWithChatTraceID(runCtx, placeholder.TraceID)
 	memberNames := s.channelNames(ctx, channelMemberRefs(channel))
 	mentionCandidates, mentionNames = channelMemberRefs(channel), memberNames
-	mayPass := why != "mention"
+	mayPass := why != "mention" && why != "summarize" && why != "retry"
 	prompt := channelSystemPrompt(channel, agent, memberNames) + channelWhyPrompt(why, agent, together, memberNames, placeholder.Hop)
 	prompt += s.channelRecallPrompt(ctx, store, trigger, threadID, inHistory)
 	if notesStore, ok := s.store.(service.ChannelNotesStorer); ok {
@@ -389,6 +430,15 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 	}
 	consult = s.newChannelConsultState(ctx, channel, agent.ID)
 	runCtx = contextWithChannelConsult(runCtx, consult)
+	// The answer streams to the channel while the model writes it.
+	stream := newChannelAnswerStream(service.ChannelEvent{
+		WorkspaceID: actor.WorkspaceID, ChannelID: channel.ID, MessageID: placeholder.ID, ThreadID: threadID,
+	}, channelStreamNotifier(ctx, runs))
+	defer stream.close()
+	if info, ok := channelRunFromContext(runCtx); ok {
+		info.stream = stream.write
+		runCtx = contextWithChannelRun(runCtx, info)
+	}
 
 	var final, runError, lastTool string
 	passed := false
@@ -419,6 +469,7 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 			}
 		}
 	})
+	stream.close()
 	switch {
 	case passed && mayPass:
 		finish("", service.ChannelMessagePassed, "")
@@ -427,9 +478,13 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 	case ctx.Err() != nil:
 		finish(final, service.ChannelMessageFailed, "The answer took too long and was stopped.")
 	case err != nil:
+		slog.Warn("channel run failed", "message_id", placeholder.ID, "channel_id", channel.ID,
+			"agent_id", agent.ID, "trace_id", placeholder.TraceID, "error", err)
 		finish("", service.ChannelMessageFailed, channelRunErrorText(err))
 	case runError != "" && strings.TrimSpace(final) == "":
-		finish("", service.ChannelMessageFailed, clipChannelText(runError, 500))
+		slog.Warn("channel run reported an error", "message_id", placeholder.ID, "channel_id", channel.ID,
+			"agent_id", agent.ID, "trace_id", placeholder.TraceID, "error", runError)
+		finish("", service.ChannelMessageFailed, channelRunEventErrorText(runError))
 	case strings.TrimSpace(final) == "" && mayPass:
 		// Not called by name and nothing to say: that is a pass.
 		finish("", service.ChannelMessagePassed, "")
@@ -440,14 +495,42 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 	}
 }
 
-// channelRunErrorText names the reason without echoing internals the
-// person cannot act on; the full error is in the trace.
-func channelRunErrorText(err error) string {
+// channelRunEventErrorText turns an error event of the agent loop into the
+// text members see. Budget refusals are for the person and stay; model
+// errors carry the provider's raw answer and do not.
+func channelRunEventErrorText(text string) string {
 	switch {
-	case errors.Is(err, service.ErrExecutionDenied), errors.Is(err, service.ErrAccessDenied):
-		return "You are not allowed to run this agent here: " + clipChannelText(err.Error(), 300)
+	case strings.HasPrefix(text, "LLM error:"):
+		return "The model provider returned an error. Details are in the trace."
+	case text == "request cancelled":
+		return "Stopped."
 	default:
-		return clipChannelText(err.Error(), 500)
+		return clipChannelText(text, 500)
+	}
+}
+
+// channelRunErrorText names the reason without echoing internals the
+// person cannot act on: the answer is visible to every member, while the
+// full error is logged and in the trace.
+func channelRunErrorText(err error) string {
+	var rate *service.RateLimitError
+	var guard *service.GuardrailError
+	var setup agentSetupError
+	switch {
+	case errors.As(err, &setup):
+		return clipChannelText("The agent is not set up to answer: "+setup.Error(), 300)
+	case errors.Is(err, service.ErrExecutionDenied), errors.Is(err, service.ErrAccessDenied):
+		// Admission reasons are written for the person (missing permission,
+		// disabled feature) and name no internals.
+		return "You are not allowed to run this agent here: " + clipChannelText(err.Error(), 300)
+	case errors.As(err, &guard):
+		return clipChannelText(guard.Error(), 300)
+	case errors.As(err, &rate):
+		return "The model provider is busy or out of quota. Try again in a moment."
+	case errors.Is(err, context.DeadlineExceeded):
+		return "The model provider did not answer in time."
+	default:
+		return "The agent could not answer because of an error. Details are in the trace."
 	}
 }
 
@@ -535,6 +618,10 @@ func channelWhyPrompt(why string, self *service.Agent, together []service.Channe
 		b.WriteString("Nobody mentioned you; you were picked because the message may be for you. If it is not, or you have nothing to add, call the pass tool and post nothing. Staying quiet is normal.")
 	case "agent":
 		b.WriteString("Another agent mentioned you in its answer. Do what it hands you or answer what it asks you. If it only thanks you, acknowledges you or names you, call the pass tool and post nothing.")
+	case "summarize":
+		b.WriteString("A person ran /summarize: summarize the conversation above for the people here. Lead with what was decided, then open questions, then who is doing what next, naming people and agents by handle without @ so nobody is woken. Be brief, use short bullet points, and add nothing that is not in the conversation. If a focus is given, cover only that.")
+	case "retry":
+		b.WriteString("A person ran /retry: your earlier answer to this message did not help them and was set aside. Answer it again from scratch, more carefully, and check your work before you answer.")
 	default:
 		b.WriteString("A person mentioned you; answer them.")
 	}
@@ -611,9 +698,10 @@ func (s *Server) channelRunConversation(ctx context.Context, store service.Chann
 	// A thread started by this mention also includes the timeline context
 	// that came just before it.
 	var timeline []service.ChannelMessage
-	if threadID == "" {
+	switch threadID {
+	case "":
 		timeline = messages
-	} else if threadID == trigger.ID {
+	case trigger.ID:
 		before, err := store.ListChannelMessages(ctx, ch.ID, service.ChannelMessageQuery{Before: trigger.ID, Limit: 20})
 		if err == nil {
 			timeline = before

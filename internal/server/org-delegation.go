@@ -1129,6 +1129,12 @@ func (s *Server) runOrgDelegation(ctx context.Context, org *service.Organization
 					switch tc.Name {
 					case "task_complete":
 						terminalToolStatus = service.TaskStatusDone
+						var outcome struct {
+							Status string `json:"status"`
+						}
+						if json.Unmarshal([]byte(result), &outcome) == nil && outcome.Status == service.TaskStatusBlocked {
+							terminalToolStatus = service.TaskStatusBlocked
+						}
 					case "task_block":
 						terminalToolStatus = service.TaskStatusBlocked
 					}

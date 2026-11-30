@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rakunlabs/at/internal/service"
 )
@@ -195,7 +196,12 @@ func channelJudgeState(context []string, latest string) string {
 	b.WriteString(clipChannelText(latest, 2000))
 	out := b.String()
 	if len(out) > channelJudgeStateChars {
-		out = out[len(out)-channelJudgeStateChars:]
+		// Keep the end (the latest message), starting on a rune boundary.
+		cut := len(out) - channelJudgeStateChars
+		for cut < len(out) && !utf8.RuneStart(out[cut]) {
+			cut++
+		}
+		out = out[cut:]
 	}
 	return out
 }

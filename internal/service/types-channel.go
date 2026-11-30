@@ -54,6 +54,9 @@ var (
 	ErrChannelNameConflict = errors.New("a channel with this name already exists")
 	ErrChannelInvalid      = errors.New("invalid channel request")
 	ErrChannelArchived     = errors.New("channel is archived")
+	// ErrChannelStorage: channel files need a storage backend that is
+	// missing or misconfigured. Wrapped with a reason the handler may show.
+	ErrChannelStorage = errors.New("channel file storage unavailable")
 
 	channelNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
 )
@@ -61,6 +64,23 @@ var (
 // ChannelInvalid wraps ErrChannelInvalid with a reason the handler may show.
 func ChannelInvalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrChannelInvalid, fmt.Sprintf(format, args...))
+}
+
+// ChannelForbiddenError refuses an action inside a channel the caller can
+// see (not a member, not a manager). It matches ErrAccessDenied, so callers
+// that treat access errors alike keep working, and carries a reason the
+// handler may show instead of a generic workspace refusal.
+type ChannelForbiddenError struct {
+	Reason string
+}
+
+func (e *ChannelForbiddenError) Error() string { return e.Reason }
+
+func (e *ChannelForbiddenError) Is(target error) bool { return target == ErrAccessDenied }
+
+// ChannelForbidden returns a ChannelForbiddenError with a reason.
+func ChannelForbidden(reason string) error {
+	return &ChannelForbiddenError{Reason: reason}
 }
 
 // Channel is a shared conversation inside one workspace.
@@ -139,6 +159,9 @@ type ChannelMessage struct {
 	CreatedAt   string               `json:"created_at"`
 	EditedAt    string               `json:"edited_at,omitempty"`
 	DeletedAt   string               `json:"deleted_at,omitempty"`
+	// PinnedAt is set while the message is pinned in its channel.
+	PinnedAt string `json:"pinned_at,omitempty"`
+	PinnedBy string `json:"pinned_by,omitempty"`
 }
 
 // ChannelRouting records who answers a message and why: for a message nobody
@@ -165,6 +188,32 @@ type ChannelReactionStorer interface {
 	// visible message; returns the message's reactions.
 	SetChannelReaction(ctx context.Context, channelID, messageID, emoji string, on bool) ([]ChannelReaction, error)
 }
+
+// ChannelMessageEdit changes the caller's own message. Content nil keeps
+// the text; FileIDs nil keeps the files. Otherwise FileIDs is the full new
+// list, in order: kept files of the message plus the caller's pending
+// uploads in the channel. Removed files are hidden and swept like files of
+// a deleted message.
+type ChannelMessageEdit struct {
+	Content *string
+	FileIDs []string
+}
+
+// ChannelMessageEditor edits text and files together.
+type ChannelMessageEditor interface {
+	EditChannelMessageFiles(ctx context.Context, channelID, messageID string, edit ChannelMessageEdit) (*ChannelMessage, error)
+}
+
+// ChannelPinStorer pins timeline messages.
+type ChannelPinStorer interface {
+	// SetChannelPin pins (on) or unpins a posted root message; members only.
+	SetChannelPin(ctx context.Context, channelID, messageID string, on bool) (*ChannelMessage, error)
+	// ListChannelPins returns the channel's pinned messages, newest pin first.
+	ListChannelPins(ctx context.Context, channelID string) ([]ChannelMessage, error)
+}
+
+// ChannelPinsMax bounds the pins of one channel.
+const ChannelPinsMax = 50
 
 // ChannelSearchQuery searches messages the caller can read.
 type ChannelSearchQuery struct {
@@ -371,6 +420,13 @@ type ChannelEvent struct {
 	// Detail is a short, non-sensitive label for transient run events
 	// (the tool an agent is calling). Never message content.
 	Detail string `json:"detail,omitempty"`
+	// Text, Offset and Call carry a running answer's text as it is written
+	// (run.text). Offset is where Text starts in the text of model call
+	// Call; a higher Call starts the text over. Members only: the socket
+	// forwards it after its visibility check, like every channel event.
+	Text   string `json:"text,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+	Call   int    `json:"call,omitempty"`
 }
 
 // Channel event types.
@@ -384,6 +440,15 @@ const (
 	// Transient run events, sent with NotifyChannelEvent and never stored.
 	ChannelEventRunProgress = "run.progress"
 	ChannelEventRunCancel   = "run.cancel"
+	// ChannelEventRunText: part of a running answer's text (see Text).
+	ChannelEventRunText = "run.text"
+	// ChannelEventTyping: a person is writing in the channel (ThreadID set
+	// for a thread). Transient; sockets show it for a few seconds.
+	ChannelEventTyping = "typing"
+	// ChannelEventPresence: a person has Channels open (Detail "online",
+	// repeated while connected) or closed it ("offline"). Sent to the whole
+	// workspace, without a channel.
+	ChannelEventPresence = "presence"
 )
 
 // ChannelStorer persists channels. Every method resolves the caller from the

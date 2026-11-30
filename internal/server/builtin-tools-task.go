@@ -613,6 +613,22 @@ func (s *Server) execTaskComplete(ctx context.Context, args map[string]any) (str
 	if result == "" {
 		return "", fmt.Errorf("result is required")
 	}
+	if paths := args["artifact_paths"]; paths != nil {
+		folder, deliveryErr := s.deliverTaskArtifacts(ctx, currentTask, paths)
+		if deliveryErr != nil {
+			blocked := fmt.Sprintf("[BLOCKED] Could not deliver task files: %v\n\n%s", deliveryErr, result)
+			if folder != "" {
+				blocked += "\n\nPartial delivery: " + taskArtifactFolderLink(folder)
+			}
+			if err := s.completeTaskWithStatus(ctx, currentTask, service.TaskStatusBlocked, blocked); err != nil {
+				return "", fmt.Errorf("failed to mark artifact delivery blocked: %w", err)
+			}
+			return fmt.Sprintf(`{"status":"blocked","task_id":%q,"reason":%q}`, currentTask.ID, deliveryErr.Error()), nil
+		}
+		if folder != "" {
+			result += "\n\nDelivered files: " + taskArtifactFolderLink(folder)
+		}
+	}
 	if err := s.completeTaskWithStatus(ctx, currentTask, service.TaskStatusDone, result); err != nil {
 		return "", fmt.Errorf("failed to complete current task: %w", err)
 	}

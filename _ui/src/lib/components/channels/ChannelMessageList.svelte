@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { tick } from 'svelte';
-  import { Loader2, Square, Trash2, Pencil, MessageSquareReply, Check, X, AlertTriangle, Activity, Bot, ShieldQuestion, FileText, Download, SmilePlus } from 'lucide-svelte';
+  import { onDestroy, tick } from 'svelte';
+  import { Loader2, Square, Trash2, Pencil, MessageSquareReply, Check, X, AlertTriangle, Activity, Bot, ShieldQuestion, FileText, Download, SmilePlus, Pin, Paperclip } from 'lucide-svelte';
   import Markdown from '@/lib/components/Markdown.svelte';
   import { agentAvatar } from '@/lib/helper/avatar';
   import { formatMessageTime } from '@/lib/helper/format';
-  import { continuesGroup, startsNewDay, routingNote, formatFileSize, isPreviewableImage } from '@/lib/helper/channels';
-  import { channelFileURL, type ChannelMessage } from '@/lib/api/channels';
+  import { continuesGroup, startsNewDay, routingNote, routingTitle as routingTitleOf, formatFileSize, isPreviewableImage, admitChannelFiles, channelErrorMessage, type StreamedText } from '@/lib/helper/channels';
+  import { attachableFile } from '@/lib/helper/image-resize';
+  import { addToast } from '@/lib/store/toast.svelte';
+  import { channelFileURL, uploadChannelFile, deletePendingChannelFile, type ChannelAttachment, type ChannelMessage } from '@/lib/api/channels';
   import { workspaceTransport } from '@/lib/api/transport';
 
   interface Props {
@@ -14,20 +16,29 @@
     nameOf: (kind: string, id: string) => string;
     avatarSeedOf?: (id: string) => string | undefined;
     progress: Record<string, string>;
+    /** Text of running answers as it is written. */
+    streamed?: Record<string, StreamedText>;
     /** Root messages show reply counts and a reply button; threads do not. */
     thread?: boolean;
     canManage?: boolean;
     onreply?: (msg: ChannelMessage) => void;
-    onedit?: (msg: ChannelMessage, content: string) => Promise<void>;
+    /** fileIds is set when the files changed: the full new list. */
+    onedit?: (msg: ChannelMessage, content: string, fileIds?: string[]) => Promise<void>;
     ondelete?: (msg: ChannelMessage) => void;
     onstop?: (msg: ChannelMessage) => void;
     ondecide?: (msg: ChannelMessage, approve: boolean, remember?: boolean) => Promise<void>;
     onreact?: (msg: ChannelMessage, emoji: string, on: boolean) => void;
+    /** Pins or unpins a timeline message (members only). */
+    onpin?: (msg: ChannelMessage, on: boolean) => void;
     /** Message to mark (opened from search). */
     highlightId?: string;
+    /** First unread message; a "New" divider goes above it. */
+    newFromId?: string;
+    /** Messages whose answerers are still being decided. */
+    routingPending?: ReadonlySet<string>;
   }
 
-  let { messages, selfId, nameOf, avatarSeedOf, progress, thread = false, canManage = false, onreply, onedit, ondelete, onstop, ondecide, onreact, highlightId = '' }: Props = $props();
+  let { messages, selfId, nameOf, avatarSeedOf, progress, streamed = {}, thread = false, canManage = false, onreply, onedit, ondelete, onstop, ondecide, onreact, onpin, highlightId = '', newFromId = '', routingPending }: Props = $props();
 
   const quickReactions = ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🚀'];
   let pickerFor = $state('');
@@ -52,20 +63,85 @@
   let editDraft = $state('');
   let savingEdit = $state(false);
   let editInput = $state<HTMLTextAreaElement | null>(null);
+  // Files while editing: the message's own (kept until removed) and new
+  // uploads; the message's file list is replaced on save.
+  interface EditFile { key: string; file?: ChannelAttachment; name: string; size: number; progress: number; error?: string; fresh: boolean; abort?: AbortController }
+  let editFiles = $state<EditFile[]>([]);
+  let editFileInput = $state<HTMLInputElement | null>(null);
+  const editUploading = $derived(editFiles.some(f => !f.file && !f.error));
+  const editFileIds = $derived(editFiles.filter(f => f.file).map(f => f.file!.id));
+  const editFilesChanged = $derived.by(() => {
+    const msg = messages.find(m => m.id === editingId);
+    const before = (msg?.attachments || []).map(a => a.id);
+    return before.length !== editFileIds.length || before.some((id, i) => id !== editFileIds[i]);
+  });
 
   async function startEdit(msg: ChannelMessage) {
+    cancelEdit();
     editingId = msg.id;
     editDraft = msg.content;
+    editFiles = (msg.attachments || []).map(a => ({ key: a.id, file: a, name: a.name, size: a.size_bytes, progress: 1, fresh: false }));
     await tick();
     editInput?.focus();
   }
 
+  // Leaving the editor releases uploads that were never saved.
+  function cancelEdit() {
+    const msg = messages.find(m => m.id === editingId);
+    for (const f of editFiles) discardEditFile(f, msg?.channel_id);
+    editFiles = [];
+    editingId = '';
+  }
+
+  function discardEditFile(f: EditFile, channelId?: string) {
+    f.abort?.abort();
+    if (f.fresh && f.file && channelId) void deletePendingChannelFile(channelId, f.file.id).catch(() => {});
+  }
+
+  function removeEditFile(f: EditFile, msg: ChannelMessage) {
+    discardEditFile(f, msg.channel_id);
+    editFiles = editFiles.filter(x => x.key !== f.key);
+  }
+
+  function addEditFiles(msg: ChannelMessage, list: FileList | null) {
+    if (!list) return;
+    const files = Array.from(list);
+    const { accepted, refused } = admitChannelFiles(editFiles.length, files);
+    for (const r of refused) addToast(r, 'alert');
+    for (const i of accepted) {
+      const original = files[i];
+      const entry: EditFile = { key: crypto.randomUUID(), name: original.name, size: original.size, progress: 0, fresh: true, abort: new AbortController() };
+      editFiles = [...editFiles, entry];
+      const patch = (p: Partial<EditFile>) => { editFiles = editFiles.map(f => (f.key === entry.key ? { ...f, ...p } : f)); };
+      void (async () => {
+        try {
+          const file = await attachableFile(original);
+          const uploaded = await uploadChannelFile(msg.channel_id, file, p => patch({ progress: p }), entry.abort!.signal);
+          if (entry.abort!.signal.aborted || !editFiles.some(f => f.key === entry.key)) {
+            void deletePendingChannelFile(msg.channel_id, uploaded.id).catch(() => {});
+            return;
+          }
+          patch({ file: uploaded, progress: 1, size: uploaded.size_bytes });
+        } catch (e: any) {
+          if (!entry.abort!.signal.aborted) patch({ error: channelErrorMessage(e, 'Upload failed') });
+        }
+      })();
+    }
+  }
+
+  onDestroy(() => cancelEdit());
+
   async function saveEdit(msg: ChannelMessage) {
-    if (!onedit || !editDraft.trim() || savingEdit) return;
+    if (!onedit || savingEdit || editUploading) return;
+    if (!editDraft.trim() && !editFileIds.length) return;
     savingEdit = true;
     try {
-      await onedit(msg, editDraft);
+      await onedit(msg, editDraft, editFilesChanged ? editFileIds : undefined);
+      // Saved uploads now belong to the message: nothing to release.
+      editFiles = [];
       editingId = '';
+    } catch {
+      // The page has already said why; the editor stays open to retry.
     } finally {
       savingEdit = false;
     }
@@ -78,6 +154,10 @@
     if (d.toDateString() === today.toDateString()) return 'Today';
     if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
     return d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
+  }
+
+  function routingTitle(msg: ChannelMessage) {
+    return routingTitleOf(msg, nameOf);
   }
 
   // Highlight @handles that the message actually resolved as mentions.
@@ -96,7 +176,8 @@
 
 {#each messages as msg, i (msg.id)}
   {@const prev = messages[i - 1]}
-  {@const grouped = continuesGroup(prev, msg) && !msg.deleted_at && !prev?.deleted_at}
+  {@const isNewStart = !!newFromId && msg.id === newFromId}
+  {@const grouped = continuesGroup(prev, msg) && !msg.deleted_at && !prev?.deleted_at && !isNewStart}
   {@const isAgent = msg.author_kind === 'agent'}
   {@const own = msg.author_kind === 'user' && msg.author_id === selfId}
   {@const startedByMe = isAgent && msg.run_by_user_id === selfId}
@@ -107,9 +188,15 @@
       <div class="h-px flex-1 bg-dark-border-subtle"></div>
     </div>
   {/if}
+  {#if isNewStart}
+    <div class="my-2 flex items-center px-4" role="separator" aria-label="New messages">
+      <div class="h-px flex-1 bg-oc-red/60"></div>
+      <span class="px-2 text-[11px] text-oc-red">New</span>
+    </div>
+  {/if}
   <article
     id={`channel-msg-${msg.id}`}
-    class={['group relative flex gap-3 px-4 hover:bg-dark-surface', grouped ? 'py-0.5' : 'pt-2 pb-0.5', highlightId === msg.id ? 'bg-oc-peach/10' : '']}
+    class={['group relative flex gap-3 px-4 hover:bg-dark-surface', grouped ? 'py-0.5' : 'pt-2 pb-0.5', highlightId === msg.id ? 'bg-oc-peach/10' : '', msg.local ? 'opacity-60' : '']}
     aria-label={`${nameOf(msg.author_kind, msg.author_id)} at ${formatMessageTime(msg.created_at)}`}
   >
     <div class="w-8 shrink-0">
@@ -129,6 +216,7 @@
           <span class="truncate text-sm font-semibold text-dark-text">{nameOf(msg.author_kind, msg.author_id)}</span>
           {#if isAgent}<span class="inline-flex items-center gap-1 border border-dark-border px-1 text-[10px] text-oc-violet"><Bot size={10} />agent</span>{/if}
           <time class="text-[11px] text-dark-text-muted" datetime={msg.created_at}>{formatMessageTime(msg.created_at)}</time>
+          {#if msg.pinned_at && !msg.deleted_at}<span class="inline-flex items-center gap-0.5 text-[10px] text-oc-peach" title={msg.pinned_by ? `Pinned by ${nameOf('user', msg.pinned_by)}` : 'Pinned'}><Pin size={10} />pinned</span>{/if}
         </div>
       {/if}
 
@@ -142,14 +230,29 @@
             rows={3}
             aria-label="Edit message"
             onkeydown={(e) => {
-              if (e.key === 'Escape') { e.preventDefault(); editingId = ''; }
+              if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
               if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void saveEdit(msg); }
             }}
+            onpaste={(e) => { const files = e.clipboardData?.files; if (files && files.length) { e.preventDefault(); addEditFiles(msg, files); } }}
             class="block w-full resize-y border border-dark-border bg-dark-base px-2 py-1 text-sm text-dark-text focus-visible:outline-2 focus-visible:outline-accent"
           ></textarea>
-          <div class="flex gap-2 text-xs">
-            <button type="submit" disabled={savingEdit || !editDraft.trim()} class="inline-flex items-center gap-1 border border-accent bg-accent px-2 py-1 text-dark-base disabled:opacity-40"><Check size={12} /> Save</button>
-            <button type="button" onclick={() => { editingId = ''; }} class="inline-flex items-center gap-1 border border-dark-border px-2 py-1 text-dark-text"><X size={12} /> Cancel</button>
+          {#if editFiles.length}
+            <ul class="flex flex-wrap gap-1.5" aria-label="Files">
+              {#each editFiles as f (f.key)}
+                <li class={['flex max-w-64 items-center gap-1.5 border px-2 py-1 text-xs', f.error ? 'border-oc-red text-oc-red' : 'border-dark-border text-dark-text-secondary']}>
+                  {#if !f.file && !f.error}<Loader2 size={12} class="shrink-0 animate-spin" />{:else}<FileText size={12} class="shrink-0" />{/if}
+                  <span class="truncate" title={f.name}>{f.name}</span>
+                  <span class="shrink-0 text-dark-text-muted">{f.error ? f.error : f.file ? formatFileSize(f.size) : `${Math.round(f.progress * 100)}%`}</span>
+                  <button type="button" onclick={() => removeEditFile(f, msg)} aria-label={`Remove ${f.name}`} class="shrink-0 text-dark-text-muted hover:text-dark-text"><X size={12} /></button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <div class="flex flex-wrap gap-2 text-xs">
+            <button type="submit" disabled={savingEdit || editUploading || (!editDraft.trim() && !editFileIds.length)} class="inline-flex items-center gap-1 border border-accent bg-accent px-2 py-1 text-dark-base disabled:opacity-40"><Check size={12} /> Save</button>
+            <button type="button" onclick={cancelEdit} class="inline-flex items-center gap-1 border border-dark-border px-2 py-1 text-dark-text"><X size={12} /> Cancel</button>
+            <input bind:this={editFileInput} type="file" multiple class="hidden" onchange={(e) => { addEditFiles(msg, (e.currentTarget as HTMLInputElement).files); (e.currentTarget as HTMLInputElement).value = ''; }} />
+            <button type="button" onclick={() => editFileInput?.click()} class="inline-flex items-center gap-1 border border-dark-border px-2 py-1 text-dark-text hover:bg-dark-elevated"><Paperclip size={12} /> Add files</button>
             <span class="self-center text-dark-text-muted">Enter to save · Esc to cancel</span>
           </div>
         </form>
@@ -183,10 +286,16 @@
           </div>
         {/if}
         {#if msg.status === 'running' && !(msg.approval?.status === 'pending')}
-          <p class="flex items-center gap-2 text-sm text-oc-peach" role="status">
-            <Loader2 size={13} class="animate-spin motion-reduce:animate-none" />
-            {progress[msg.id] ? `Using ${progress[msg.id]}…` : 'Thinking…'}
-          </p>
+          {@const live = streamed[msg.id]?.text}
+          {#if live && !progress[msg.id]}
+            <Markdown source={live} safe class="text-sm leading-6 text-dark-text [overflow-wrap:anywhere]" />
+            <span class="inline-block h-3.5 w-1.5 translate-y-0.5 bg-oc-peach" aria-hidden="true"></span>
+          {:else}
+            <p class="flex items-center gap-2 text-sm text-oc-peach" role="status">
+              <Loader2 size={13} class="animate-spin motion-reduce:animate-none" />
+              {progress[msg.id] ? `Using ${progress[msg.id]}…` : 'Thinking…'}
+            </p>
+          {/if}
         {/if}
         {#if msg.content}
           <Markdown source={highlight(msg)} safe class="text-sm leading-6 text-dark-text [overflow-wrap:anywhere]" />
@@ -213,10 +322,13 @@
           <p class="mt-1 flex items-start gap-1.5 text-xs text-oc-red" role="alert"><AlertTriangle size={13} class="mt-0.5 shrink-0" />{msg.error || 'The agent could not answer.'}</p>
         {/if}
         {#if msg.edited_at}<span class="text-[10px] text-dark-text-faint">(edited)</span>{/if}
+        {#if msg.local === 'sending'}<span class="text-[10px] text-dark-text-faint" role="status">Sending…</span>{/if}
       {/if}
 
-      {#if !msg.deleted_at && routingNote(msg, nameOf)}
-        <p class="mt-0.5 text-[11px] text-dark-text-muted" title={msg.routing?.reason || ''}>{routingNote(msg, nameOf)}</p>
+      {#if !msg.deleted_at && routingPending?.has(msg.id) && !msg.routing && !msg.reply_count}
+        <p class="mt-0.5 flex items-center gap-1.5 text-[11px] text-dark-text-muted" role="status"><Loader2 size={10} class="animate-spin motion-reduce:animate-none" />Deciding who answers…</p>
+      {:else if !msg.deleted_at && routingNote(msg, nameOf)}
+        <p class="mt-0.5 text-[11px] text-dark-text-muted" title={routingTitle(msg)}>{routingNote(msg, nameOf)}</p>
       {/if}
       {#if isAgent && msg.hop > 1 && !msg.deleted_at}
         <p class="mt-0.5 text-[11px] text-dark-text-faint">Handed over by another agent</p>
@@ -253,7 +365,7 @@
       {/if}
     </div>
 
-    {#if !msg.deleted_at && editingId !== msg.id}
+    {#if !msg.deleted_at && !msg.local && editingId !== msg.id}
       <div class="absolute right-3 -top-3 flex items-center border border-dark-border bg-dark-surface opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100">
         {#if msg.status === 'running' && (startedByMe || canManage)}
           <button onclick={() => onstop?.(msg)} title="Stop this answer" aria-label="Stop this answer" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-oc-red"><Square size={12} /></button>
@@ -263,6 +375,9 @@
         {/if}
         {#if onreact && msg.status === 'posted'}
           <button onclick={() => { pickerFor = pickerFor === msg.id ? '' : msg.id; }} title="Add reaction" aria-label="Add reaction" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><SmilePlus size={12} /></button>
+        {/if}
+        {#if !thread && !msg.thread_root_id && onpin && msg.status === 'posted'}
+          <button onclick={() => onpin?.(msg, !msg.pinned_at)} title={msg.pinned_at ? 'Unpin' : 'Pin to channel'} aria-label={msg.pinned_at ? 'Unpin message' : 'Pin message'} aria-pressed={!!msg.pinned_at} class={['flex size-7 items-center justify-center hover:bg-dark-elevated', msg.pinned_at ? 'text-oc-peach' : 'text-dark-text-secondary hover:text-dark-text']}><Pin size={12} /></button>
         {/if}
         {#if !thread && !msg.thread_root_id && onreply}
           <button onclick={() => onreply?.(msg)} title="Reply in thread" aria-label="Reply in thread" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><MessageSquareReply size={12} /></button>

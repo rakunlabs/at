@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/rakunlabs/at/internal/nativeauth"
 	"github.com/rakunlabs/at/internal/nativeauth/nativeauthtest"
@@ -20,6 +21,10 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	nativeauthtest.PasswordHash = hash
+	// Tests read the started runs from the post response; give the decision
+	// all the time a slow -race run needs. TestChannelPostDoesNotWaitForJudge
+	// lowers it again.
+	channelPostDecisionWait = 30 * time.Second
 	code := m.Run()
 	postgrestest.Release()
 	os.Exit(code)
