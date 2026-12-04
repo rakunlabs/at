@@ -109,6 +109,8 @@ var builtinToolBindings = []builtinToolBinding{
 	{Name: "file_glob", Execute: (*Server).execFileGlob, Class: builtinHostFiles},
 	{Name: "file_grep", Execute: (*Server).execFileGrep, Class: builtinHostFiles},
 	{Name: "file_list", Execute: (*Server).execScopedFileList, Class: builtinNonHost},
+	{Name: "files_get", Execute: (*Server).execFilesGet, Class: builtinNonHost},
+	{Name: "files_put", Execute: (*Server).execFilesPut, Class: builtinNonHost},
 	{Name: "todo_write", Execute: (*Server).execTodoWrite, Class: builtinNonHost},
 	{Name: "todo_read", Execute: (*Server).execTodoRead, Class: builtinNonHost},
 	{Name: "batch_execute", Execute: (*Server).execBatchExecute, Class: builtinNonHost},

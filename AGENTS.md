@@ -3950,6 +3950,28 @@ lives in the config JSON, so no migration. Regressions:
 `internal/service/tool-content_test.go`, `TestGatewayMediaObjectTokenScoping`,
 `TestGatewayMediaObjectDownloadKey`.
 
+## `files_get` / `files_put`: agents and workspace Files
+
+Workspace Files (the Files page) live in the storage backend
+(`workspaces/<ws>/files/`, filesystem or S3), while tools run in the
+execution directory, so before these tools an agent could neither read what
+a person uploaded nor publish anywhere but `task_complete`'s
+`tasks/<task-id>/`. Both are non-host, feature `files`, and use the same
+`files.read`/`files.write` execution checks and storage catalog as the Files
+page (`builtin-tools-files.go`):
+
+- `files_get(path, destination?)`: a folder (or empty) lists entries; a file
+  is streamed into the run's work directory (relative paths resolve against
+  `AT_WORK_DIR`; the write goes through `OpenExecutionRoot`, so it cannot leave
+  the execution root).
+- `files_put(source, path?, name?, overwrite?)`: copies a finished local file
+  into a chosen Files folder through `storeTaskArtifact` (streamed, size and
+  mtime rechecked). An existing path is refused unless `overwrite`.
+
+They are backend-neutral: changing storage from filesystem to S3 needs no
+agent change. Regression: `TestFilesGetPutRoundTrip` (Linux only, like the
+other rooted file tests).
+
 ## `url_fetch` returns readable text
 
 `url_fetch` (host tool, `builtin_http`) converts HTML to Markdown by default
