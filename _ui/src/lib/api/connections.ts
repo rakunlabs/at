@@ -77,9 +77,11 @@ export interface CreateConnectionInput {
   metadata?: Record<string, unknown>;
   /** Set on create only; personal connections belong to the signed-in account. */
   scope?: ConnectionScope;
+  /** Create only: reuse the OAuth app (client ID + secret) of this existing connection. */
+  copy_app_from?: string;
 }
 
-export interface UpdateConnectionInput extends Omit<CreateConnectionInput, 'scope'> {}
+export interface UpdateConnectionInput extends Omit<CreateConnectionInput, 'scope' | 'copy_app_from'> {}
 
 // ─── CRUD ───
 

@@ -243,6 +243,39 @@ type connectionRequest struct {
 	// Scope is "personal" or "workspace" (default) on create and immutable
 	// afterwards. A personal owner is always the signed-in account.
 	Scope string `json:"scope"`
+	// CopyAppFrom names an existing connection of the same provider whose
+	// OAuth app (client ID and secret) the new account reuses, so adding a
+	// second channel does not mean pasting the same app again. Only the app is
+	// copied, never the source's refresh token or API key. Create only.
+	CopyAppFrom string `json:"copy_app_from"`
+}
+
+// copyConnectionApp fills the OAuth app credentials of a new connection from
+// an existing one. Values the caller supplied explicitly win. The source is
+// read through the store's normal visibility, which blanks credentials the
+// caller may not read, so this cannot reveal a secret the caller could not
+// already see.
+func (s *Server) copyConnectionApp(ctx context.Context, provider, sourceID string, creds service.ConnectionCredentials) (service.ConnectionCredentials, int, error) {
+	src, err := s.connectionStore.GetConnection(ctx, sourceID)
+	if err != nil {
+		return creds, http.StatusInternalServerError, fmt.Errorf("load source connection: %w", err)
+	}
+	if src == nil {
+		return creds, http.StatusNotFound, fmt.Errorf("connection %q to copy the app from was not found", sourceID)
+	}
+	if src.Provider != provider {
+		return creds, http.StatusBadRequest, fmt.Errorf("connection %q belongs to provider %q, not %q", sourceID, src.Provider, provider)
+	}
+	if src.Credentials.ClientID == "" || src.Credentials.ClientSecret == "" {
+		return creds, http.StatusForbidden, fmt.Errorf("the app credentials of %q are not available to you; enter the client ID and secret instead", src.Name)
+	}
+	if creds.ClientID == "" {
+		creds.ClientID = src.Credentials.ClientID
+	}
+	if creds.ClientSecret == "" {
+		creds.ClientSecret = src.Credentials.ClientSecret
+	}
+	return creds, 0, nil
 }
 
 // mergeFieldsIntoCredentials overlays a dynamic field-value map onto a
@@ -311,6 +344,17 @@ func (s *Server) CreateConnectionAPI(w http.ResponseWriter, r *http.Request) {
 	// MCP authorizations are written only by the authorization callback, which
 	// pins the endpoints it actually discovered.
 	req.Credentials.MCPOAuth = nil
+	if source := strings.TrimSpace(req.CopyAppFrom); source != "" {
+		creds, status, err := s.copyConnectionApp(r.Context(), req.Provider, source, req.Credentials)
+		if err != nil {
+			if status == http.StatusInternalServerError && workspaceBusinessError(w, err) {
+				return
+			}
+			httpResponse(w, err.Error(), status)
+			return
+		}
+		req.Credentials = creds
+	}
 
 	owner := ""
 	switch req.Scope {

@@ -3447,6 +3447,13 @@ personal connections cannot be bound to workspace agents (also enforced by
 `connectionReference`). Built-ins `connector_list`, `connector_save` (field
 keys must start with `<slug>_`, or tools never receive them) and
 `connection_bind_agents` let an agent add a new service type and wire it up.
+**Adding a second account reuses the app.** `POST /connections` accepts
+`copy_app_from` (create only): the client ID and secret are copied from that
+connection of the same provider, never its refresh token or API key; explicit
+fields win. The source is read with normal visibility, so an app whose secret
+the caller cannot read is refused (403) rather than copied. Add account
+preselects the first such app ("Same app as …", or "Use a different app…").
+Regression: `TestConnectionAPI_CopyAppFrom`.
 Regressions: `internal/server/connection-oauth_test.go`.
 
 ## MCP OAuth (per-account MCP credentials)

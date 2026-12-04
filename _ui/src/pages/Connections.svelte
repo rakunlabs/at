@@ -97,6 +97,9 @@
   let formFields = $state<Record<string, string>>({});
   let formScope = $state<ConnectionScope>('personal');
   let showSecrets = $state(false);
+  // "Add account" reuses an existing account's OAuth app by default: a second
+  // channel is the same Google app signed in as someone else. '' = enter a new app.
+  let formAppSource = $state('');
 
   // Manual OAuth flow state (per connection ID).
   type OAuthStep = 'authorize' | 'paste-code';
@@ -281,6 +284,17 @@
     formFields = map;
   }
 
+  // Accounts whose OAuth app can be reused for a new account of the same
+  // provider. A secret the caller cannot read is reported as unset, so such
+  // accounts are not offered.
+  function appSources(provider: string): Connection[] {
+    return connections.filter((c) => c.provider === provider && !c.mcp_oauth && !!c.credentials.client_id && !!c.credentials.client_secret_set);
+  }
+
+  function isAppField(key: string): boolean {
+    return key.endsWith('_client_id') || key.endsWith('_client_secret');
+  }
+
   function openCreate(connector: Connector) {
     showProviderCatalog = false;
     editor = { kind: 'create', connector };
@@ -288,6 +302,7 @@
     formName = '';
     formDescription = '';
     showSecrets = false;
+    formAppSource = isOAuth(connector) ? (appSources(connector.slug)[0]?.id ?? '') : '';
     initFormFields(effectiveFields(connector, connector.slug));
   }
 
@@ -329,11 +344,16 @@
     saving = true;
     try {
       const fields: Record<string, string> = {};
+      const reuseApp = editor.kind === 'create' && formAppSource !== '';
       for (const [k, v] of Object.entries(formFields)) {
+        if (reuseApp && isAppField(k)) continue;
         if (v && v.trim()) fields[k] = v.trim();
       }
       if (editor.kind === 'create') {
-        await createConnection({ provider, name: formName.trim(), description: formDescription.trim(), fields, scope: formScope });
+        await createConnection({
+          provider, name: formName.trim(), description: formDescription.trim(), fields, scope: formScope,
+          ...(reuseApp ? { copy_app_from: formAppSource } : {}),
+        });
         addToast(`${providerLabel(provider)} account "${formName.trim()}" created`, 'info');
       } else {
         await updateConnection(editor.connection.id, {
@@ -1305,7 +1325,28 @@
         </label>
 
         {#if fields.length > 0}
+          {@const sources = editor.kind === 'create' && isOAuth(editorConnector()) ? appSources(editorProvider()) : []}
+          {@const reuseApp = editor.kind === 'create' && formAppSource !== ''}
+          {@const shownFields = reuseApp ? fields.filter((f) => !isAppField(f.key)) : fields}
           <div class="pt-2 border-t border-dark-border">
+            {#if sources.length > 0}
+              <label class="block mb-3">
+                <span class="block text-xs font-medium text-dark-text-secondary mb-1">OAuth app</span>
+                <select
+                  bind:value={formAppSource}
+                  class="w-full px-3 py-1.5 text-sm border border-dark-border-subtle bg-dark-elevated text-dark-text focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-dark-border-subtle"
+                >
+                  {#each sources as s (s.id)}
+                    <option value={s.id}>Same app as "{s.name}"{s.account_label ? ` (${s.account_label})` : ''}</option>
+                  {/each}
+                  <option value="">Use a different app…</option>
+                </select>
+                <span class="block text-[11px] text-dark-text-muted mt-0.5">
+                  {reuseApp ? 'The client ID and secret are copied; you only sign in with the new account.' : 'Enter the client ID and secret of another OAuth app.'}
+                </span>
+              </label>
+            {/if}
+            {#if shownFields.length > 0}
             <div class="flex items-center justify-between mb-2">
               <h3 class="text-xs font-medium text-dark-text-secondary">Credentials</h3>
               <button
@@ -1317,9 +1358,10 @@
                 {#if showSecrets}<EyeOff size={14} />{:else}<Eye size={14} />{/if}
               </button>
             </div>
+            {/if}
 
             <div class="space-y-2">
-              {#each fields as f (f.key)}
+              {#each shownFields as f (f.key)}
                 {@const stored = editor.kind === 'edit' && fieldIsSet(editor.connection, f.key)}
                 <label class="block">
                   <span class="block text-xs text-dark-text-muted mb-1">

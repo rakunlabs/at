@@ -172,6 +172,65 @@ func TestConnectionAPI_DeleteWithReferences(t *testing.T) {
 	}
 }
 
+func TestConnectionAPI_CopyAppFrom(t *testing.T) {
+	s, store := newConnTestServer(t)
+	src, err := store.CreateConnection(legacyScopedContext(), service.Connection{
+		Provider: "youtube", Name: "First channel",
+		Credentials: service.ConnectionCredentials{ClientID: "app-id", ClientSecret: "app-secret", RefreshToken: "first-refresh"},
+	})
+	if err != nil {
+		t.Fatalf("CreateConnection: %v", err)
+	}
+	other, err := store.CreateConnection(legacyScopedContext(), service.Connection{
+		Provider: "spotify", Name: "Music", Credentials: service.ConnectionCredentials{ClientID: "s", ClientSecret: "s"},
+	})
+	if err != nil {
+		t.Fatalf("CreateConnection: %v", err)
+	}
+
+	create := func(body string) *httptest.ResponseRecorder {
+		req := legacyScopedRequest(http.MethodPost, "/api/v1/connections", bytes.NewBufferString(body))
+		w := httptest.NewRecorder()
+		s.CreateConnectionAPI(w, req)
+		return w
+	}
+
+	tests := []struct {
+		name   string
+		body   string
+		status int
+	}{
+		{"unknown source", `{"provider":"youtube","name":"X","copy_app_from":"missing"}`, http.StatusNotFound},
+		{"other provider", `{"provider":"youtube","name":"Y","copy_app_from":"` + other.ID + `"}`, http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if w := create(tt.body); w.Code != tt.status {
+				t.Fatalf("status %d, want %d: %s", w.Code, tt.status, w.Body.String())
+			}
+		})
+	}
+
+	w := create(`{"provider":"youtube","name":"Second channel","copy_app_from":"` + src.ID + `"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: status %d: %s", w.Code, w.Body.String())
+	}
+	var created connectionResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	got, err := store.GetConnection(legacyScopedContext(), created.ID)
+	if err != nil || got == nil {
+		t.Fatalf("GetConnection: %v", err)
+	}
+	if got.Credentials.ClientID != "app-id" || got.Credentials.ClientSecret != "app-secret" {
+		t.Errorf("app not copied: %+v", got.Credentials)
+	}
+	if got.Credentials.RefreshToken != "" {
+		t.Errorf("refresh token must not be copied, got %q", got.Credentials.RefreshToken)
+	}
+}
+
 func TestConnectionAPI_ListIncludesUsage(t *testing.T) {
 	s, store := newConnTestServer(t)
 	seedTestProvider(t, store, "anthropic")
