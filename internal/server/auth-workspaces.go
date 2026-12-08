@@ -190,7 +190,8 @@ func (s *Server) withRuntimeAuth(next http.Handler) http.Handler {
 }
 
 // nativeBlobReadPath names the GET/HEAD surfaces a browser loads as native
-// media elements: workspace file serving, and the owner-scoped media objects
+// media elements: workspace file serving (execution plane and durable Files
+// storage), and the owner-scoped media objects
 // behind Playground image previews. Both answer with bytes, never JSON, and
 // both stay scoped by ownership or rooted paths after the selector resolves
 // the workspace.
@@ -202,7 +203,7 @@ func nativeWebSocketPath(cookiePath, path string) bool {
 }
 
 func nativeBlobReadPath(cookiePath, path string) bool {
-	if path == cookiePath+"api/v1/files/serve" {
+	if path == cookiePath+"api/v1/files/serve" || path == cookiePath+"api/v1/storage/files/serve" {
 		return true
 	}
 	if rest, ok := strings.CutPrefix(path, cookiePath+"api/v1/chats/shares/"); ok {

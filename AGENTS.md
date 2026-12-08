@@ -2265,7 +2265,8 @@ offers image previews and download actions. No attachment migration is required.
 
 Files uses the shared `fileServeUrl` helper, which pins a nonsecret `workspace_id`
 query selector to native media/download URLs. Only GET/HEAD `/api/v1/files/serve`
-accepts this alternative to `X-AT-Workspace-ID`; ambiguous query/header selections
+(and the durable Files page's `/api/v1/storage/files/serve`, which
+`storageFileServeUrl` builds the same way) accept this alternative to `X-AT-Workspace-ID`; ambiguous query/header selections
 are rejected and session, membership, execution policy and rooted path admission
 still run on every request (including Range). The media service worker leaves
 explicitly scoped URLs alone, so previews/downloads work without its intervention.

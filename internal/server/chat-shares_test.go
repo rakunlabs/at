@@ -282,6 +282,15 @@ func TestChatShareMediaIsNativeBlobReadPath(t *testing.T) {
 	}
 }
 
+func TestStorageFileServeIsNativeBlobReadPath(t *testing.T) {
+	if !nativeBlobReadPath("/", "/api/v1/storage/files/serve") {
+		t.Fatal("Files page previews load in img/video elements and need the workspace query selector")
+	}
+	if nativeBlobReadPath("/", "/api/v1/storage/files/browse") {
+		t.Fatal("JSON storage routes must not accept blob query selection")
+	}
+}
+
 func mustJSON(t *testing.T, value any) string {
 	t.Helper()
 	data, err := json.Marshal(value)
