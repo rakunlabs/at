@@ -592,6 +592,15 @@
   let revisionFeedback = $state('');
   let requestingRevision = $state(false);
 
+  // A blocked task, or one left in_progress with no live delegation (server
+  // restart), can be continued with a note just like a finished one revised.
+  let resumingStoppedTask = $derived(
+    task?.status === 'blocked' || (task?.status === 'in_progress' && !delegationActive),
+  );
+  let canReprocessWithNote = $derived(
+    task?.status === 'completed' || task?.status === 'in_review' || task?.status === 'done' || resumingStoppedTask,
+  );
+
   async function handleRequestRevision() {
     if (!task || !revisionFeedback.trim()) {
       addToast('Please enter feedback for the revision', 'warn');
@@ -613,7 +622,9 @@
       task.status = 'open';
       revisionFeedback = '';
       showRevisionForm = false;
-      addToast('Revision requested — task sent for re-processing with your feedback');
+      addToast(resumingStoppedTask
+        ? 'Task sent to continue with your note'
+        : 'Revision requested — task sent for re-processing with your feedback');
       // Reload to reflect changes
       await loadTask();
       await loadSubTasks();
@@ -1971,13 +1982,15 @@
                   {openingChat ? 'Opening...' : 'Open Chat'}
                 </button>
 
-                {#if task.status === 'completed' || task.status === 'in_review' || task.status === 'done'}
+                {#if canReprocessWithNote}
                   {#if showRevisionForm}
                     <div class="space-y-2 pt-1">
                       <textarea
                         bind:value={revisionFeedback}
                         rows="3"
-                        placeholder="Describe what needs to change..."
+                        placeholder={resumingStoppedTask
+                          ? 'What should happen next? e.g. "Script and images are done, only assembly and upload are left"'
+                          : 'Describe what needs to change...'}
                         class="w-full border border-dark-border-subtle px-2 py-1.5 text-xs bg-dark-elevated text-dark-text focus:outline-none focus:border-accent/50 resize-y"
                       ></textarea>
                       <div class="flex gap-1.5">
@@ -2003,7 +2016,7 @@
                       class="flex items-center gap-1.5 text-xs text-orange-400 hover:text-orange-300"
                     >
                       <RotateCcw size={12} />
-                      Request Revision
+                      {resumingStoppedTask ? 'Continue with a note' : 'Request Revision'}
                     </button>
                   {/if}
                 {/if}

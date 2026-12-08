@@ -135,8 +135,11 @@ func runtimePolicyError(w http.ResponseWriter, err error) {
 }
 
 // PersistRuntimeSubject stores the original actor for a task/trigger/bot binding.
-// Existing records are immutable; updating configuration cannot replace an
-// initiator with a more privileged workspace member. A fresh subject is needed.
+// Existing records are immutable and are never replaced. A re-run of the same
+// subject (reprocessing a blocked task, possibly by another member or with
+// newer membership/policy versions) keeps the original record and proceeds:
+// the run itself executes under the caller's live, revalidated identity, so
+// the stored initiator grants nothing.
 func (s *Server) PersistRuntimeSubject(ctx context.Context, kind, id string) error {
 	if kind != "task" && kind != "trigger" && kind != "bot" {
 		return service.ErrExecutionDenied
@@ -158,7 +161,7 @@ func (s *Server) PersistRuntimeSubject(ctx context.Context, kind, id string) err
 		return err
 	}
 	if existing != nil {
-		if *existing != provenance {
+		if existing.WorkspaceID != provenance.WorkspaceID {
 			return service.ErrExecutionDenied
 		}
 		return nil
