@@ -39,6 +39,7 @@
     deleteProviderTemplate,
     type ProviderTemplate,
   } from '@/lib/api/provider-templates';
+  import type { ProviderTemplateAction } from '@/lib/api/providers';
   import { providerReasoningEfforts } from '@/lib/helper/reasoning';
   import type { ModelCapabilities } from '@/lib/api/gateway';
   import { INPUT_MODALITIES } from '@/lib/helper/attachments';
@@ -1125,10 +1126,17 @@
   let showVirtualProviders = $state(false);
   let editingKey = $state<string | null>(null);
   let editingPersonalId = $state<string | null>(null);
+  // Template link of the provider in the form. A new provider made from a
+  // template follows it unless the person turns that off.
+  let formTemplateId = $state('');
+  let formTemplateOverrides = $state<string[]>([]);
+  let formTemplateVersion = $state('');
+  let formTemplateAction = $state<ProviderTemplateAction>('');
   let deleteConfirm = $state<string | null>(null);
   let activePreset = $state<Preset | null>(null);
   // Templates defined by administrators (workspace or installation-wide).
   let templates = $state<ProviderTemplate[]>([]);
+  let linkedTemplate = $derived(templates.find((t) => t.id === formTemplateId) ?? null);
   let templatesLoading = $state(false);
   let activeTemplate = $state<ProviderTemplate | null>(null);
   let canManageTemplates = $derived(can('providers.write') || isNativeAdmin());
@@ -1339,6 +1347,10 @@
     showRateLimitSection = false;
     editingKey = null;
     editingPersonalId = null;
+    formTemplateId = '';
+    formTemplateOverrides = [];
+    formTemplateVersion = '';
+    formTemplateAction = '';
     activePreset = null;
     activeTemplate = null;
     templateDialog = null;
@@ -1374,6 +1386,7 @@
   function applyTemplate(template: ProviderTemplate) {
     resetForm();
     activeTemplate = template;
+    formTemplateId = template.id;
     formScope = canManagePersonal ? 'personal' : 'workspace';
     formKey = template.key;
     formType = template.config.type || 'openai';
@@ -1412,7 +1425,9 @@
         : await createProviderTemplate(input);
       if (activeTemplate) activeTemplate = saved;
       templateDialog = null;
-      addToast(`Template "${saved.name}" saved`, 'info');
+      const synced = saved.updated?.length ?? 0;
+      addToast(`Template "${saved.name}" saved${synced ? ` and applied to ${synced} linked provider${synced === 1 ? '' : 's'}` : ''}`, 'info');
+      void loadTemplates();
     } catch (e: any) {
       addToast(e?.response?.data?.message || 'Failed to save template', 'alert');
     } finally {
@@ -1475,6 +1490,10 @@
     formHasStoredCredentials = !!rec.config.credentials_json;
     fillFormFromConfig(rec.config);
     detectedCapabilities = { ...(rec.model_capabilities || {}) };
+    formTemplateId = rec.config.template_id || '';
+    formTemplateOverrides = [...(rec.config.template_overrides || [])];
+    formTemplateVersion = rec.config.template_version || '';
+    if (formTemplateId && !templates.some((t) => t.id === formTemplateId)) void loadTemplates();
     showForm = true;
   }
 
@@ -1537,6 +1556,10 @@
       free_tier: formFreeTier || undefined,
       shared_with_all_workspaces: !editingPersonalId && formScope === 'global',
     };
+    if (formTemplateId && formTemplateAction !== 'detach') {
+      cfg.template_id = formTemplateId;
+      if (formTemplateVersion) cfg.template_version = formTemplateVersion;
+    }
     if (formApiKey) cfg.api_key = formApiKey;
     // Only a key the operator actually supplied is sent; an omitted field
     // preserves the stored one, and removal travels as its own flag.
@@ -1651,7 +1674,7 @@
     try {
       const cfg = buildConfig();
       if (editingPersonalId) {
-        await updatePersonalProvider(editingPersonalId, formKey, cfg, clearStoredCredentials);
+        await updatePersonalProvider(editingPersonalId, formKey, cfg, clearStoredCredentials, formTemplateAction);
         if (formScope === 'workspace') {
           const moved = await movePersonalProviderToWorkspace(editingPersonalId);
           addToast(`Provider "${moved.key}" moved to this workspace`);
@@ -1662,7 +1685,7 @@
         await setPersonalProviderScope(editingPersonalId, formScope);
         addToast(`Personal provider "${formKey}" updated`);
       } else if (editingKey) {
-        await updateProvider(editingKey, cfg, clearStoredCredentials);
+        await updateProvider(editingKey, cfg, clearStoredCredentials, formTemplateAction);
         addToast(`Provider "${editingKey}" updated`);
       } else if (formScope === 'personal') {
         await createPersonalProvider(formKey, cfg, 'personal');
@@ -2390,6 +2413,9 @@
                     <div class="mt-2.5 flex flex-wrap gap-1.5">
                       <span class="text-xs px-1.5 py-0.5 bg-dark-elevated text-dark-text-secondary font-mono">{template.config.type}</span>
                       <span class="text-xs px-1.5 py-0.5 bg-dark-elevated text-dark-text-muted">{template.global ? 'All workspaces' : 'Workspace'}</span>
+                      {#if template.linked_providers}
+                        <span class="text-xs px-1.5 py-0.5 bg-dark-elevated text-dark-text-muted" title="Providers following this template">{template.linked_providers} linked</span>
+                      {/if}
                     </div>
                   </button>
                   {#if template.can_edit}
@@ -2473,6 +2499,43 @@
             <BookOpen size={14} class="text-blue-600 mt-0.5 shrink-0" />
             <div class="min-w-0 whitespace-pre-line">{activeTemplate.description || 'Fields are prefilled from the template. Fill in the remaining ones, such as your API key, and create the provider.'}</div>
           </div>
+        </div>
+      {/if}
+
+      {#if formTemplateId && (editingKey || activeTemplate)}
+        <div class="border-b border-dark-border px-4 py-3 text-xs text-dark-text-secondary leading-relaxed">
+          {#if editingKey}
+            {#if formTemplateAction === 'detach'}
+              <div class="flex flex-wrap items-center gap-2">
+                <span>Saving unlinks this provider from <span class="text-dark-text">{linkedTemplate?.name ?? 'its template'}</span>. It keeps its current models and prices.</span>
+                <button type="button" onclick={() => (formTemplateAction = '')} class="text-accent hover:underline">Keep linked</button>
+              </div>
+            {:else}
+              <div class="flex flex-wrap items-center gap-2">
+                <span>
+                  Follows template <span class="text-dark-text">{linkedTemplate?.name ?? formTemplateId}</span>: models, default model and per-model prices, limits and capabilities update when the template changes.
+                  {#if formTemplateAction === 'reset'}
+                    Saving replaces your own values with the template's.
+                  {:else if formTemplateOverrides.length}
+                    Your own values, kept on template updates: <span class="font-mono text-dark-text">{formTemplateOverrides.join(', ')}</span>.
+                  {:else}
+                    Values you change here become your own and are kept on template updates.
+                  {/if}
+                </span>
+                <span class="ml-auto flex gap-2">
+                  {#if formTemplateOverrides.length}
+                    <button type="button" onclick={() => (formTemplateAction = formTemplateAction === 'reset' ? '' : 'reset')} class="px-2 py-0.5 border border-dark-border-subtle hover:bg-dark-highest">{formTemplateAction === 'reset' ? 'Keep my values' : 'Reset to template'}</button>
+                  {/if}
+                  <button type="button" onclick={() => (formTemplateAction = 'detach')} class="px-2 py-0.5 border border-dark-border-subtle hover:bg-dark-highest">Unlink</button>
+                </span>
+              </div>
+            {/if}
+          {:else}
+            <label class="flex items-start gap-2">
+              <input type="checkbox" checked={formTemplateAction !== 'detach'} onchange={(e) => (formTemplateAction = e.currentTarget.checked ? '' : 'detach')} class="mt-0.5" />
+              <span>Keep in sync with this template: new models and price changes made to it later reach this provider. Values you change yourself stay yours.</span>
+            </label>
+          {/if}
         </div>
       {/if}
 

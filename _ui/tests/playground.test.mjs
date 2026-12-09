@@ -75,10 +75,10 @@ test('conversation reads use the creation cursor and preserve the DTO verbatim',
   response = conversation();
   assert.deepEqual(await api.getPlaygroundConversation('a/b'), response);
   assert.deepEqual(calls, [
-    ['get', '/chats/conversations?limit=50'],
-    ['get', '/chats/conversations?limit=200&before=c2'],
-    ['get', '/chats/conversations'],
-    ['get', '/chats/conversations'],
+    ['get', '/chats/conversations?limit=50', { timeout: 30000 }],
+    ['get', '/chats/conversations?limit=200&before=c2', { timeout: 30000 }],
+    ['get', '/chats/conversations', { timeout: 30000 }],
+    ['get', '/chats/conversations', { timeout: 30000 }],
     ['get', '/chats/conversations/a%2Fb'],
   ]);
 });

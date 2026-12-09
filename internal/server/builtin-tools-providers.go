@@ -199,7 +199,7 @@ func (s *Server) execProviderCreate(ctx context.Context, args map[string]any) (s
 		return "", fmt.Errorf("create provider %q: %w", key, err)
 	}
 
-	if err := s.reloadProvider(key, cfg); err != nil {
+	if err := s.reloadWorkspaceProvider(ctx, key, cfg); err != nil {
 		// Match HTTP behaviour: warn but don't fail — the DB record is
 		// authoritative and the next process restart will pick it up.
 		slog.Warn("provider created in DB but failed to hot-reload", "key", key, "error", err)
@@ -257,6 +257,11 @@ func (s *Server) execProviderUpdate(ctx context.Context, args map[string]any) (s
 		// something an agent should be able to do as a side effect of an edit.
 		preserveProviderCredentialsJSON(&cfg, existing.Config, false)
 		preserveProviderAvailability(&cfg, existing.Config)
+		detach, _ := args["detach_template"].(bool)
+		reset, _ := args["reset_template"].(bool)
+		if err := s.applyProviderTemplateRequest(ctx, &cfg, existing.Config, providerTemplateRequest{DetachTemplate: detach, ResetTemplate: reset}); err != nil {
+			return "", fmt.Errorf("provider template: %w", err)
+		}
 	}
 
 	if msg := validateProviderCredentialsJSON(cfg); msg != "" {
@@ -274,7 +279,7 @@ func (s *Server) execProviderUpdate(ctx context.Context, args map[string]any) (s
 	if record == nil {
 		return "", fmt.Errorf("provider %q not found", key)
 	}
-	if err := s.reloadProvider(key, cfg); err != nil {
+	if err := s.reloadWorkspaceProvider(ctx, key, cfg); err != nil {
 		slog.Warn("provider updated in DB but failed to hot-reload", "key", key, "error", err)
 	}
 
@@ -336,7 +341,7 @@ func (s *Server) execProviderSetModelLimit(ctx context.Context, args map[string]
 	if updated == nil {
 		return "", fmt.Errorf("provider %q not found", key)
 	}
-	if err := s.reloadProvider(key, cfg); err != nil {
+	if err := s.reloadWorkspaceProvider(ctx, key, cfg); err != nil {
 		slog.Warn("provider model limit updated in DB but failed to hot-reload", "key", key, "model", model, "error", err)
 	}
 
@@ -469,7 +474,7 @@ func (s *Server) execProviderSetModelCapability(ctx context.Context, args map[st
 	if updated == nil {
 		return "", fmt.Errorf("provider %q not found", key)
 	}
-	if err := s.reloadProvider(key, cfg); err != nil {
+	if err := s.reloadWorkspaceProvider(ctx, key, cfg); err != nil {
 		slog.Warn("provider model capability updated in DB but failed to hot-reload", "key", key, "model", model, "error", err)
 	}
 

@@ -44,7 +44,7 @@ var builtinToolRegistryErr error
 var builtinTools []builtinToolDef
 
 func init() {
-	builtinToolRegistry, builtinToolRegistryErr = newBuiltinRegistry(append(append(append([]builtinToolDef{}, builtinToolSchemas...), memoryToolSchemas...), chatHistoryToolSchemas...), builtinToolBindings)
+	builtinToolRegistry, builtinToolRegistryErr = newBuiltinRegistry(append(append(append(append([]builtinToolDef{}, builtinToolSchemas...), memoryToolSchemas...), chatHistoryToolSchemas...), providerTemplateToolSchemas...), builtinToolBindings)
 	if builtinToolRegistryErr != nil {
 		slog.Error("built-in tool registry unavailable", "error", builtinToolRegistryErr)
 		return
@@ -212,6 +212,12 @@ var builtinToolBindings = []builtinToolBinding{
 	{Name: "provider_set_model_capability", Execute: (*Server).execProviderSetModelCapability, Class: builtinHost},
 	{Name: "provider_delete", Execute: (*Server).execProviderDelete, Class: builtinHost},
 	{Name: "provider_discover_models", Execute: (*Server).execProviderDiscoverModels, Class: builtinHost},
+	{Name: "provider_template_list", Execute: (*Server).execProviderTemplateList, Class: builtinHost},
+	{Name: "provider_template_get", Execute: (*Server).execProviderTemplateGet, Class: builtinHost},
+	{Name: "provider_template_create", Execute: (*Server).execProviderTemplateCreate, Class: builtinHost},
+	{Name: "provider_template_update", Execute: (*Server).execProviderTemplateUpdate, Class: builtinHost},
+	{Name: "provider_template_delete", Execute: (*Server).execProviderTemplateDelete, Class: builtinHost},
+	{Name: "provider_create_from_template", Execute: (*Server).execProviderCreateFromTemplate, Class: builtinHost},
 	{Name: "model_pricing_list", Execute: (*Server).execModelPricingList, Class: builtinHost},
 	{Name: "model_pricing_set", Execute: (*Server).execModelPricingSet, Class: builtinHost},
 	{Name: "model_pricing_delete", Execute: (*Server).execModelPricingDelete, Class: builtinHost},

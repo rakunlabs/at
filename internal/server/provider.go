@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -111,6 +113,19 @@ type providerRequest struct {
 	// submits the whole config, and a redacted secret it never saw would then
 	// be wiped by an edit to an unrelated field.
 	ClearCredentialsJSON bool `json:"clear_credentials_json,omitempty"`
+
+	providerTemplateRequest
+}
+
+// providerTemplateRequest carries the explicit template-link actions of a
+// provider update. An omitted config.template_id keeps the stored link, so
+// writers that do not know about templates cannot drop it by accident.
+type providerTemplateRequest struct {
+	// DetachTemplate removes the link; the provider keeps its current values.
+	DetachTemplate bool `json:"detach_template,omitempty"`
+	// ResetTemplate discards every override and takes all template-managed
+	// values from the template again.
+	ResetTemplate bool `json:"reset_template,omitempty"`
 }
 
 // validateRateLimitConfig checks that any user-provided rate-limit values
@@ -403,7 +418,7 @@ func (s *Server) CreateProviderAPI(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		slog.Error("create provider failed", "key", req.Key, "error", err)
-		if workspaceBusinessError(w, err) {
+		if providerTemplateLinkError(w, err) || workspaceBusinessError(w, err) {
 			return
 		}
 		httpResponse(w, fmt.Sprintf("failed to create provider: %v", err), http.StatusInternalServerError)
@@ -482,6 +497,12 @@ func (s *Server) UpdateProviderAPI(w http.ResponseWriter, r *http.Request) {
 		preserveProviderManagedAuth(&req.Config, existing.Config)
 		preserveProviderCredentialsJSON(&req.Config, existing.Config, req.ClearCredentialsJSON)
 		preserveProviderAvailability(&req.Config, existing.Config)
+		if err := s.applyProviderTemplateRequest(r.Context(), &req.Config, existing.Config, req.providerTemplateRequest); err != nil {
+			if !providerTemplateLinkError(w, err) && !workspaceBusinessError(w, err) {
+				httpResponse(w, fmt.Sprintf("failed to read provider template: %v", err), http.StatusInternalServerError)
+			}
+			return
+		}
 	}
 
 	// Reject an unusable key at the edge rather than at provider construction,
@@ -500,7 +521,7 @@ func (s *Server) UpdateProviderAPI(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		slog.Error("update provider failed", "key", key, "error", err)
-		if workspaceBusinessError(w, err) {
+		if providerTemplateLinkError(w, err) || workspaceBusinessError(w, err) {
 			return
 		}
 		httpResponse(w, fmt.Sprintf("failed to update provider: %v", err), http.StatusInternalServerError)
@@ -618,6 +639,56 @@ func redactProviderRecord(rec *service.ProviderRecord) {
 // preserveProviderAvailability keeps the disabled flag out of ordinary config
 // saves. The UI and the MCP tools submit the full config, so without this an
 // edit made while a provider is parked would silently resume it.
+func preserveProviderTemplateLink(next *config.LLMConfig, existing config.LLMConfig, detach bool) {
+	if detach {
+		next.TemplateID = ""
+		next.TemplateOverrides = nil
+		return
+	}
+	if next.TemplateID == "" {
+		next.TemplateID = existing.TemplateID
+	}
+}
+
+// applyProviderTemplateRequest preserves the link and, on reset, replaces
+// the template-managed values with the template's. The store recomputes the
+// overrides from the result.
+func (s *Server) applyProviderTemplateRequest(ctx context.Context, next *config.LLMConfig, existing config.LLMConfig, req providerTemplateRequest) error {
+	preserveProviderTemplateLink(next, existing, req.DetachTemplate)
+	if !req.ResetTemplate || next.TemplateID == "" {
+		return nil
+	}
+	store, ok := s.store.(service.ProviderTemplateStorer)
+	if !ok {
+		return service.ErrProviderTemplateNotFound
+	}
+	tmpl, err := store.GetProviderTemplate(ctx, next.TemplateID)
+	if err != nil {
+		return err
+	}
+	if tmpl == nil {
+		return service.ErrProviderTemplateNotFound
+	}
+	*next = service.MergeProviderTemplate(*next, tmpl.Config, nil)
+
+	return nil
+}
+
+// providerTemplateLinkError answers a template link refusal; it reports
+// whether it handled err.
+func providerTemplateLinkError(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, service.ErrProviderTemplateNotFound) {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
+		return true
+	}
+	if errors.Is(err, service.ErrProviderTemplateChanged) {
+		httpResponse(w, err.Error(), http.StatusConflict)
+		return true
+	}
+
+	return false
+}
+
 func preserveProviderAvailability(next *config.LLMConfig, existing config.LLMConfig) {
 	next.Disabled = existing.Disabled
 }

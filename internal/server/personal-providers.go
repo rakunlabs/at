@@ -145,7 +145,7 @@ func (s *Server) CreatePersonalProviderAPI(w http.ResponseWriter, r *http.Reques
 		OwnerUserID: actor.UserID, Key: req.Key, Scope: req.Scope, Config: req.Config, CreatedBy: user, UpdatedBy: user,
 	})
 	if err != nil {
-		if workspaceBusinessError(w, err) {
+		if providerTemplateLinkError(w, err) || workspaceBusinessError(w, err) {
 			return
 		}
 		httpResponse(w, fmt.Sprintf("failed to create personal provider: %v", err), http.StatusInternalServerError)
@@ -165,6 +165,7 @@ func (s *Server) UpdatePersonalProviderAPI(w http.ResponseWriter, r *http.Reques
 		Key                  string           `json:"key"`
 		Config               config.LLMConfig `json:"config"`
 		ClearCredentialsJSON bool             `json:"clear_credentials_json,omitempty"`
+		providerTemplateRequest
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpResponse(w, fmt.Sprintf("invalid request body: %v", err), http.StatusBadRequest)
@@ -193,12 +194,18 @@ func (s *Server) UpdatePersonalProviderAPI(w http.ResponseWriter, r *http.Reques
 	preserveProviderManagedAuth(&req.Config, existing.Config)
 	preserveProviderCredentialsJSON(&req.Config, existing.Config, req.ClearCredentialsJSON)
 	preserveProviderAvailability(&req.Config, existing.Config)
+	if err := s.applyProviderTemplateRequest(r.Context(), &req.Config, existing.Config, req.providerTemplateRequest); err != nil {
+		if !providerTemplateLinkError(w, err) && !workspaceBusinessError(w, err) {
+			httpResponse(w, fmt.Sprintf("failed to read provider template: %v", err), http.StatusInternalServerError)
+		}
+		return
+	}
 	if !validatePersonalProviderRequest(w, req.Config) {
 		return
 	}
 	record, err := store.UpdatePersonalProvider(r.Context(), id, service.ProviderRecord{Key: req.Key, Config: req.Config, UpdatedBy: s.getUserEmail(r)})
 	if err != nil {
-		if workspaceBusinessError(w, err) {
+		if providerTemplateLinkError(w, err) || workspaceBusinessError(w, err) {
 			return
 		}
 		httpResponse(w, fmt.Sprintf("failed to update personal provider: %v", err), http.StatusInternalServerError)

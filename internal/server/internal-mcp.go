@@ -9,9 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/rakunlabs/at/internal/service"
 )
+
+// mcpSetToolsDiscoveryTimeout bounds Chats tool discovery for one MCP set.
+const mcpSetToolsDiscoveryTimeout = 45 * time.Second
 
 // InternalMCPHandler handles MCP protocol requests at /internal/v1/mcp/{name}.
 // It serves tools from an MCP Set's own Config (HTTP/upstreams/builtins/workflows).
@@ -100,6 +104,12 @@ func (s *Server) ListMCPSetToolsAPI(w http.ResponseWriter, r *http.Request) {
 		httpResponse(w, "mcp set execution denied", http.StatusForbidden)
 		return
 	}
+
+	// Bounded: an unresponsive upstream otherwise holds this request (and one
+	// of the browser's few same-origin connections) open indefinitely, which
+	// starves unrelated page requests such as the Chats history list.
+	ctx, cancel := context.WithTimeout(ctx, mcpSetToolsDiscoveryTimeout)
+	defer cancel()
 
 	runtime, err := s.newMCPRuntimeBuilder().buildSet(ctx, name)
 	if err != nil {

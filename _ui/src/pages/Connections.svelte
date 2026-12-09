@@ -206,19 +206,21 @@
   const catalogProviders = $derived(connectors.filter(connector =>
     `${connector.name} ${connector.slug} ${connector.description ?? ''}`.toLowerCase().includes(providerSearch.trim().toLowerCase())));
 
+  // The catalog is a native modal <dialog>: if it stays open in the top layer
+  // while the flag says closed, the whole page is inert and "Add connection"
+  // stops responding. Open and close it directly instead of through an
+  // effect, so the element and the flag cannot drift apart.
   function openProviderCatalog() {
     providerSearch = '';
     showProviderCatalog = true;
+    if (providerDialog && !providerDialog.open) providerDialog.showModal();
+    providerSearchInput?.focus();
   }
 
-  $effect(() => {
-    if (showProviderCatalog && providerDialog && !providerDialog.open) {
-      providerDialog.showModal();
-      providerSearchInput?.focus();
-    } else if (!showProviderCatalog && providerDialog?.open) {
-      providerDialog.close();
-    }
-  });
+  function closeProviderCatalog() {
+    showProviderCatalog = false;
+    if (providerDialog?.open) providerDialog.close();
+  }
 
   function providerLabel(provider: string): string {
     return connectorBySlug().get(provider)?.name ?? provider;
@@ -296,7 +298,7 @@
   }
 
   function openCreate(connector: Connector) {
-    showProviderCatalog = false;
+    closeProviderCatalog();
     editor = { kind: 'create', connector };
     formScope = mayManageWorkspace ? 'workspace' : 'personal';
     formName = '';
@@ -1197,7 +1199,7 @@
       <h2 id="provider-catalog-title" class="text-sm font-medium">Provider catalog</h2>
       <p class="text-xs text-dark-text-secondary mt-1">Choose a template to add a connection. These are not connected accounts.</p>
     </div>
-    <button onclick={() => (showProviderCatalog = false)} aria-label="Close provider catalog" class="p-1.5 hover:bg-dark-elevated"><X size={16} /></button>
+    <button onclick={closeProviderCatalog} aria-label="Close provider catalog" class="p-1.5 hover:bg-dark-elevated"><X size={16} /></button>
   </div>
   <div class="p-4">
     <label class="block text-xs text-dark-text-secondary mb-1" for="provider-search">Search providers</label>
@@ -1226,7 +1228,7 @@
   </div>
   {#if admin}
     <div class="px-4 py-3 border-t border-dark-border">
-      <button onclick={() => { showProviderCatalog = false; openConnectorCreate(); }} class="inline-flex items-center gap-1.5 text-xs text-dark-text-secondary hover:text-dark-text"><Plus size={12} /> Add custom provider</button>
+      <button onclick={() => { closeProviderCatalog(); openConnectorCreate(); }} class="inline-flex items-center gap-1.5 text-xs text-dark-text-secondary hover:text-dark-text"><Plus size={12} /> Add custom provider</button>
     </div>
   {/if}
 </dialog>

@@ -44,7 +44,7 @@ func TestProviderTemplatesScopeAndSecrets(t *testing.T) {
 	if _, err := p.CreateProviderTemplate(memberCtx, service.ProviderTemplate{Name: "x", Config: config.LLMConfig{Type: "openai"}}); !errors.Is(err, service.ErrAccessDenied) {
 		t.Fatalf("member create: %v", err)
 	}
-	if err := p.DeleteProviderTemplate(memberCtx, local.ID); !errors.Is(err, service.ErrAccessDenied) {
+	if _, err := p.DeleteProviderTemplate(memberCtx, local.ID); !errors.Is(err, service.ErrAccessDenied) {
 		t.Fatalf("member delete: %v", err)
 	}
 
@@ -52,7 +52,7 @@ func TestProviderTemplatesScopeAndSecrets(t *testing.T) {
 	if err != nil || updated == nil || updated.Name != "Company Azure 2" || updated.Config.APIKey != "" || updated.WorkspaceID != w.ID {
 		t.Fatalf("update: %+v %v", updated, err)
 	}
-	if err := p.DeleteProviderTemplate(adminCtx, global.ID); err != nil {
+	if _, err := p.DeleteProviderTemplate(adminCtx, global.ID); err != nil {
 		t.Fatalf("delete global: %v", err)
 	}
 	if items, _ := p.ListProviderTemplates(adminCtx); len(items) != 1 {

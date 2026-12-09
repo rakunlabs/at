@@ -19,6 +19,10 @@ export interface ProviderTemplate {
   created_at: string;
   updated_at: string;
   can_edit: boolean;
+  /** Providers following this template that the reader can see. */
+  linked_providers: number;
+  /** Providers an update rewrote (write responses only). */
+  updated?: { workspace_id: string; owner_user_id?: string; id: string; key: string }[];
 }
 
 export interface ProviderTemplateInput {

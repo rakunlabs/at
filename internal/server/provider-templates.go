@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,12 @@ func decodeProviderTemplate(w http.ResponseWriter, r *http.Request) (service.Pro
 		httpResponse(w, "invalid request body", http.StatusBadRequest)
 		return req, false
 	}
+	// Linked providers receive these values verbatim, so they pass the same
+	// checks as the provider editor.
+	if msg := validateProviderTemplateModels(req.Config); msg != "" {
+		httpResponse(w, msg, http.StatusBadRequest)
+		return req, false
+	}
 	normalized, err := service.NormalizeProviderTemplate(req)
 	if err != nil {
 		httpResponse(w, err.Error(), http.StatusBadRequest)
@@ -50,6 +57,32 @@ func decodeProviderTemplate(w http.ResponseWriter, r *http.Request) (service.Pro
 	}
 
 	return normalized, true
+}
+
+// refreshTemplateLinkedProviders reloads the Default-workspace providers a
+// template write rewrote into the live gateway registry. Other workspaces and
+// personal providers resolve through the execution cache, which notices the
+// changed configuration on its own.
+func (s *Server) refreshTemplateLinkedProviders(links []service.ProviderTemplateLink) {
+	if s.store == nil {
+		return
+	}
+	// A fresh context: the caller's principal may select another workspace,
+	// and the registry only ever holds the Default workspace's providers.
+	legacy := service.WithLegacyWorkspaceAccess(context.Background())
+	for _, link := range links {
+		if link.WorkspaceID != service.DefaultWorkspaceID || link.OwnerUserID != "" {
+			continue
+		}
+		record, err := s.store.GetProvider(legacy, link.Key)
+		if err != nil || record == nil {
+			slog.Warn("provider template: cannot read linked provider", "key", link.Key, "error", err)
+			continue
+		}
+		if err := s.reloadWorkspaceProvider(legacy, link.Key, record.Config); err != nil {
+			slog.Warn("provider template: linked provider failed to hot-reload", "key", link.Key, "error", err)
+		}
+	}
 }
 
 // ListProviderTemplatesAPI handles GET /api/v1/provider-templates: the
@@ -104,6 +137,7 @@ func (s *Server) UpdateProviderTemplateAPI(w http.ResponseWriter, r *http.Reques
 		httpResponse(w, "provider template not found", http.StatusNotFound)
 		return
 	}
+	s.refreshTemplateLinkedProviders(updated.Updated)
 	httpResponseJSON(w, updated, http.StatusOK)
 }
 
@@ -113,9 +147,11 @@ func (s *Server) DeleteProviderTemplateAPI(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if err := store.DeleteProviderTemplate(r.Context(), r.PathValue("id")); err != nil {
+	links, err := store.DeleteProviderTemplate(r.Context(), r.PathValue("id"))
+	if err != nil {
 		providerTemplateError(w, err)
 		return
 	}
+	s.refreshTemplateLinkedProviders(links)
 	w.WriteHeader(http.StatusNoContent)
 }

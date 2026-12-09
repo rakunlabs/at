@@ -127,6 +127,9 @@ func (p *Postgres) CreatePersonalProvider(ctx context.Context, record service.Pr
 	if err := p.checkPersonalProviderPolicy(ctx, tx, a.WorkspaceID, record.Config); err != nil {
 		return nil, err
 	}
+	if err := p.linkProviderTemplate(ctx, tx, a.WorkspaceID, &record.Config, nil); err != nil {
+		return nil, err
+	}
 	if scope == service.ProviderScopeWorkspace && !a.Allows("providers.write", service.AccessResource{WorkspaceID: a.WorkspaceID}) {
 		return nil, service.ErrAccessDenied
 	}
@@ -187,6 +190,13 @@ func (p *Postgres) UpdatePersonalProvider(ctx context.Context, id string, record
 		return nil, service.ErrAccessResourceNotFound
 	}
 	if err := p.checkPersonalProviderPolicy(ctx, tx, a.WorkspaceID, record.Config); err != nil {
+		return nil, err
+	}
+	prev, err := storedProviderConfig(ctx, tx, p.tableProviders, goqu.Ex{"id": id, "owner_user_id": a.UserID, "workspace_id": nil})
+	if err != nil {
+		return nil, err
+	}
+	if err := p.linkProviderTemplate(ctx, tx, a.WorkspaceID, &record.Config, prev); err != nil {
 		return nil, err
 	}
 	p.encKeyMu.RLock()

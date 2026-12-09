@@ -575,8 +575,53 @@ template is presentation only: nothing is locked and it grants nothing.
 `workspace_id` NULL = every workspace (platform administrators only); workspace
 templates need `providers.write`. Listing rides `workspace.read`.
 `SanitizeProviderTemplateConfig` drops `api_key`, `credentials_json`, OAuth
-tokens, `disabled` and global sharing on write and read; header values are kept
-and readable by members. Regression: `TestProviderTemplatesScopeAndSecrets`.
+tokens, `disabled`, global sharing and template links on write and read; header
+values are kept and readable by members. Regression:
+`TestProviderTemplatesScopeAndSecrets`.
+
+**Linked providers** (no migration; `config.template_id` /
+`config.template_overrides` in the provider JSON). A provider created from a
+template is linked by default (*Keep in sync with this template*). The template
+owns `model`, `models`, `embedding_models` and the per-model `model_pricing`,
+`model_limits` and `model_capabilities`; credentials, endpoint, headers and
+availability stay with the provider. Every provider save recomputes the
+overrides in the store (`linkProviderTemplate`): the managed keys whose value
+differs from the template (`models`, `model`, or per model such as
+`model_pricing:gpt-5`), so an edit makes that value the person's own. A
+template update rewrites every linked provider in the same transaction
+(`propagateProviderTemplate`, `service.ApplyProviderTemplateRaw`, which edits
+only the managed JSON keys so encrypted credentials are untouched); overridden
+keys are kept, new models and prices arrive. Propagation is on write rather
+than merge on read because model lists and prices are read by many SQL paths
+(`ProviderModelPrices`, catalog, quotas). Default-workspace providers are
+reloaded into the gateway registry (`refreshTemplateLinkedProviders`); others
+resolve through the execution cache's config digest. A workspace template can
+be linked only from its workspace (personal providers of its members
+included); a global one from anywhere. Updates omitting `config.template_id`
+keep the link; `detach_template` unlinks (values kept), `reset_template` drops
+the overrides. Deleting a template unlinks its providers. Admin-set
+installation Pricing rows still win over template prices.
+
+Three guards keep links correct. `config.template_version` (the template's
+`updated_at`) is stamped on every sync; a save echoing an older revision is
+refused with 409 (`ErrProviderTemplateChanged`), because a form opened before
+a template update would otherwise turn every stale value into an override.
+Writers that omit it (agents) skip the check, and `ReconcileProviderTemplate`
+still treats a value resent unchanged from the stored row as following the
+template. Price, limit and capability entries for models the provider no
+longer serves are pruned with their override keys, so a removed model never
+leaves a config the provider validators refuse. Template writes run those
+validators too. The provider built-ins now hot-reload through
+`reloadWorkspaceProvider`; they used `reloadProvider`, which put another
+workspace's provider into the Default gateway registry under the same key.
+Built-ins:
+`provider_template_list/get/create/update/delete`,
+`provider_create_from_template`; `provider_update` takes
+`detach_template`/`reset_template`. Regressions:
+`TestProviderTemplateLinkPropagation`, `TestProviderTemplateOverridesAndMerge`,
+`TestApplyProviderTemplateRawKeepsOtherFields`,
+`TestReconcileProviderTemplateKeepsOnlyChanges`,
+`TestMergeProviderTemplatePrunesRemovedModels`.
 
 ### Personal tokens reach their owner's providers
 

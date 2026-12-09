@@ -140,8 +140,18 @@ func (p *Postgres) ListProviderTemplates(ctx context.Context) ([]service.Provide
 		}
 		items = append(items, *record)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	counts, err := p.providerTemplateLinkCounts(ctx, actor)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].LinkedProviders = counts[items[i].ID]
+	}
 
-	return items, rows.Err()
+	return items, nil
 }
 
 func (p *Postgres) CreateProviderTemplate(ctx context.Context, t service.ProviderTemplate) (*service.ProviderTemplate, error) {
@@ -200,10 +210,17 @@ func (p *Postgres) UpdateProviderTemplate(ctx context.Context, id string, t serv
 	if !ok {
 		return nil, service.ErrAccessDenied
 	}
-	cfg, err := json.Marshal(service.SanitizeProviderTemplateConfig(t.Config))
+	sanitized := service.SanitizeProviderTemplateConfig(t.Config)
+	cfg, err := json.Marshal(sanitized)
 	if err != nil {
 		return nil, fmt.Errorf("encode provider template config: %w", err)
 	}
+
+	tx, err := p.goqu.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin provider template update: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
 
 	// The scope is fixed at creation; an update never moves a template.
 	sqlStr, _, err := p.goqu.Update(p.tableProviderTemplates).Set(goqu.Record{
@@ -215,39 +232,67 @@ func (p *Postgres) UpdateProviderTemplate(ctx context.Context, id string, t serv
 	}
 
 	var row providerTemplateRow
-	err = scanProviderTemplate(p.db.QueryRowContext(ctx, sqlStr), &row)
+	err = scanProviderTemplate(tx.QueryRowContext(ctx, sqlStr), &row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("update provider template: %w", providerTemplateStoreError(err))
 	}
+	updated, err := p.propagateProviderTemplate(ctx, tx, row.ID, row.WorkspaceID, sanitized, providerTemplateVersion(row.UpdatedAt))
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit provider template update: %w", err)
+	}
 
-	return providerTemplateRecord(row, actor)
+	record, err := providerTemplateRecord(row, actor)
+	if err != nil {
+		return nil, err
+	}
+	record.Updated = updated
+	if counts, err := p.providerTemplateLinkCounts(ctx, actor); err == nil {
+		record.LinkedProviders = counts[record.ID]
+	}
+
+	return record, nil
 }
 
-func (p *Postgres) DeleteProviderTemplate(ctx context.Context, id string) error {
+func (p *Postgres) DeleteProviderTemplate(ctx context.Context, id string) ([]service.ProviderTemplateLink, error) {
 	actor, err := p.providerTemplateActor(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	where, ok := providerTemplateTarget(actor, id)
 	if !ok {
-		return service.ErrAccessDenied
+		return nil, service.ErrAccessDenied
 	}
-	sqlStr, _, err := p.goqu.Delete(p.tableProviderTemplates).Where(where).ToSQL()
+	tx, err := p.goqu.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("build delete provider template query: %w", err)
+		return nil, fmt.Errorf("begin provider template delete: %w", err)
 	}
-	result, err := p.db.ExecContext(ctx, sqlStr)
+	defer tx.Rollback() //nolint:errcheck
+
+	sqlStr, _, err := p.goqu.Delete(p.tableProviderTemplates).Where(where).Returning("workspace_id").ToSQL()
 	if err != nil {
-		return fmt.Errorf("delete provider template: %w", err)
+		return nil, fmt.Errorf("build delete provider template query: %w", err)
 	}
-	if count, err := result.RowsAffected(); err != nil {
-		return fmt.Errorf("read deleted provider template count: %w", err)
-	} else if count == 0 {
-		return sql.ErrNoRows
+	var workspace sql.NullString
+	err = tx.QueryRowContext(ctx, sqlStr).Scan(&workspace)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, sql.ErrNoRows
+		}
+		return nil, fmt.Errorf("delete provider template: %w", err)
+	}
+	links, err := p.unlinkProviderTemplate(ctx, tx, id, workspace)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit provider template delete: %w", err)
 	}
 
-	return nil
+	return links, nil
 }

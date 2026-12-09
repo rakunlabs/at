@@ -145,7 +145,8 @@ const conversationPath = (id: string) => `/chats/conversations/${encodeURICompon
 
 /** Creation ordered (`created_at DESC`). `before` pages towards older entries. */
 export async function listPlaygroundConversations(params?: PlaygroundPageParams): Promise<PlaygroundList<PlaygroundConversation>> {
-  const res = await api.get<PlaygroundList<PlaygroundConversation>>(pagePath('/chats/conversations', params));
+  // Bounded so a stalled request cannot leave the sidebar loading forever.
+  const res = await api.get<PlaygroundList<PlaygroundConversation>>(pagePath('/chats/conversations', params), { timeout: 30_000 });
   return res.data;
 }
 

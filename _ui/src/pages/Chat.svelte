@@ -1348,9 +1348,11 @@
       const before = more ? conversationsCursor : '';
       const res = await listPlaygroundConversations({ limit: 50, before: before || undefined });
       const page = res.data ?? [];
-      conversations = sortPlaygroundConversations(more
-        ? [...conversations, ...page.filter(c => !conversations.some(x => x.id === c.id))]
-        : page);
+      // A conversation created while the first page was in flight is not in
+      // that page; keep it instead of letting the response erase it.
+      const newest = page[0]?.created_at ?? '';
+      const kept = more ? conversations : conversations.filter(c => c.created_at > newest);
+      conversations = sortPlaygroundConversations([...kept, ...page.filter(c => !kept.some(x => x.id === c.id))]);
       conversationsCursor = res.meta?.next_before ?? '';
     } catch (e) {
       addToast(playgroundErrorMessage(e, 'Failed to load conversations'), 'alert');
@@ -2049,13 +2051,15 @@
 
   // Defaults are applied after the model list so a saved model can be matched
   // against what this deployment actually offers.
+  // The history list goes first: the catalog requests below may wait on slow
+  // MCP upstreams and must not hold the browser's connections ahead of it.
+  loadConversations();
   const initialSetupRevision = setupRevision;
   loadInfo().then(() => loadDefaults(initialSetupRevision));
   loadLocalProviders();
   loadPresets();
   loadCommands();
   const catalogsReady = Promise.all([loadSkills(), loadBuiltinTools(), loadMCPSets(), loadLocalServers()]);
-  loadConversations();
 
   // ─── Scroll ───
 
@@ -5624,11 +5628,9 @@
          granted. One strip, because the reader's question is "what can this
          page reach on my machine", not "which subsystem is it". -->
     {#if activeBrowserTools.length > 0}
-      <div role="status" class="mb-0.5 flex flex-wrap items-center gap-x-[2ch] gap-y-1 border-l-2 border-[var(--oc-green)] bg-dark-surface px-4 py-1.5 text-dark-text-muted sm:px-[22px]">
-        <span class="min-w-0 flex-1"><span class="text-[var(--oc-green)]">■</span> tools active on this device: <span class="text-dark-text-secondary">{activeBrowserTools.map(t => t.name).join(', ')}</span></span>
-        {#each activeBrowserTools as active (active.key)}
-          <button onclick={active.disable} class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent">disable {active.name}</button>
-        {/each}
+      <div role="status" class="mb-0.5 flex items-center gap-[2ch] border-l-2 border-[var(--oc-green)] bg-dark-surface px-4 py-1.5 text-dark-text-muted sm:px-[22px]">
+        <span class="min-w-0 flex-1 truncate" title={activeBrowserTools.map(t => t.name).join(', ')}><span class="text-[var(--oc-green)]">■</span> <span class="tabular-nums">{activeBrowserTools.length}</span> tool source{activeBrowserTools.length === 1 ? '' : 's'} active on this device</span>
+        <button onclick={() => (showSessionPanel = true)} class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent">manage</button>
       </div>
     {/if}
 
@@ -6037,7 +6039,7 @@
             <li class="flex min-w-0 gap-[1ch]"><span class="text-[var(--oc-green)]">■</span><span class="truncate">{name} <span class="text-dark-text-faint">mcp</span></span></li>
           {/each}
           {#each activeBrowserTools as active (active.key)}
-            <li class="flex min-w-0 gap-[1ch]"><span class="text-[var(--oc-green)]">■</span><span class="truncate">{active.name} <span class="text-dark-text-faint">this device</span></span></li>
+            <li class="flex min-w-0 gap-[1ch]"><span class="text-[var(--oc-green)]">■</span><span class="min-w-0 flex-1 truncate">{active.name} <span class="text-dark-text-faint">this device</span></span><button onclick={active.disable} aria-label={`Disable ${active.name} on this device`} class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent">disable</button></li>
           {/each}
           <li class="flex gap-[1ch]"><span class={toolCount > 0 ? 'text-[var(--oc-green)]' : 'text-dark-text-faint'}>{toolCount > 0 ? '■' : '□'}</span><span><span class="tabular-nums">{toolCount}</span> tool{toolCount === 1 ? '' : 's'} available</span></li>
         </ul>

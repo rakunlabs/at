@@ -225,6 +225,21 @@ type LLMConfig struct {
 	// PUT /api/v1/providers/{key}/disable; ordinary config updates preserve it.
 	Disabled bool `json:"disabled,omitempty"`
 
+	// TemplateID links the provider to a provider template. The template owns
+	// the model list, default model, embedding models and per-model prices,
+	// limits and capabilities; a template update is written into every linked
+	// provider. TemplateOverrides is computed by the store on every save: the
+	// managed keys ("models", "model:<id>"-style per-model keys such as
+	// "model_pricing:<model>") whose value differs from the template and are
+	// therefore kept when the template changes.
+	TemplateID        string   `json:"template_id,omitempty"`
+	TemplateOverrides []string `json:"template_overrides,omitempty"`
+	// TemplateVersion is the template revision the provider was last synced
+	// to. Writers echo it; a save based on an older revision is refused so a
+	// form opened before a template update cannot turn stale values into
+	// overrides.
+	TemplateVersion string `json:"template_version,omitempty"`
+
 	// APIKey is the authentication key for the provider.
 	// Optional for local providers like Ollama and for "vertex" type (uses ADC).
 	// Required for "gemini" type (get one from https://aistudio.google.com/apikey).

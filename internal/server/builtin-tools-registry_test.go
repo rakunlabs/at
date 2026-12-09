@@ -16,7 +16,7 @@ func TestBuiltinRegistryComplete(t *testing.T) {
 	if builtinToolRegistryErr != nil {
 		t.Fatal(builtinToolRegistryErr)
 	}
-	all := append(append(append([]builtinToolDef{}, builtinToolSchemas...), memoryToolSchemas...), chatHistoryToolSchemas...)
+	all := append(append(append(append([]builtinToolDef{}, builtinToolSchemas...), memoryToolSchemas...), chatHistoryToolSchemas...), providerTemplateToolSchemas...)
 	if len(builtinToolRegistry.byName) != len(all) || !reflect.DeepEqual(builtinTools, all) {
 		t.Fatal("discovery schemas/order differ from the validated registry")
 	}

@@ -31,6 +31,21 @@ type ProviderTemplate struct {
 	CreatedAt   string           `json:"created_at"`
 	UpdatedAt   string           `json:"updated_at"`
 	CanEdit     bool             `json:"can_edit"`
+
+	// LinkedProviders counts the providers following this template that the
+	// reader can see.
+	LinkedProviders int `json:"linked_providers"`
+	// Updated lists the providers an update or delete rewrote, so the server
+	// can refresh its live registry. Only set on write responses.
+	Updated []ProviderTemplateLink `json:"updated,omitempty"`
+}
+
+// ProviderTemplateLink names one provider linked to a template.
+type ProviderTemplateLink struct {
+	WorkspaceID string `json:"workspace_id"`
+	OwnerUserID string `json:"owner_user_id,omitempty"`
+	ID          string `json:"id"`
+	Key         string `json:"key"`
 }
 
 // SanitizeProviderTemplateConfig removes credentials and per-record state, so
@@ -42,6 +57,9 @@ func SanitizeProviderTemplateConfig(cfg config.LLMConfig) config.LLMConfig {
 	cfg.TokenExpiresAt = ""
 	cfg.Disabled = false
 	cfg.SharedWithAllWorkspaces = false
+	cfg.TemplateID = ""
+	cfg.TemplateOverrides = nil
+	cfg.TemplateVersion = ""
 
 	return cfg
 }
@@ -75,7 +93,11 @@ func NormalizeProviderTemplate(t ProviderTemplate) (ProviderTemplate, error) {
 // context; writes are refused unless it may manage the template's scope.
 type ProviderTemplateStorer interface {
 	ListProviderTemplates(ctx context.Context) ([]ProviderTemplate, error)
+	// GetProviderTemplate returns a template visible to the caller, or nil.
+	GetProviderTemplate(ctx context.Context, id string) (*ProviderTemplate, error)
 	CreateProviderTemplate(ctx context.Context, t ProviderTemplate) (*ProviderTemplate, error)
 	UpdateProviderTemplate(ctx context.Context, id string, t ProviderTemplate) (*ProviderTemplate, error)
-	DeleteProviderTemplate(ctx context.Context, id string) error
+	// DeleteProviderTemplate unlinks every provider following the template;
+	// the providers keep their current values.
+	DeleteProviderTemplate(ctx context.Context, id string) ([]ProviderTemplateLink, error)
 }

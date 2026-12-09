@@ -417,6 +417,9 @@ func (p *Postgres) CreateProvider(ctx context.Context, record service.ProviderRe
 	if !w.actor.Allows("credentials.manage", service.AccessResource{WorkspaceID: w.actor.WorkspaceID}) {
 		return nil, service.ErrAccessDenied
 	}
+	if err := p.linkProviderTemplate(ctx, w.tx, w.actor.WorkspaceID, &record.Config, nil); err != nil {
+		return nil, err
+	}
 	p.encKeyMu.RLock()
 	encKey := p.encKey
 	p.encKeyMu.RUnlock()
@@ -492,6 +495,13 @@ func (p *Postgres) UpdateProvider(ctx context.Context, key string, record servic
 	}
 	if !w.actor.Allows("credentials.manage", service.AccessResource{WorkspaceID: w.actor.WorkspaceID}) {
 		return nil, service.ErrAccessDenied
+	}
+	prev, err := storedProviderConfig(ctx, w.tx, p.tableProviders, w.predicate, goqu.I("key").Eq(key))
+	if err != nil {
+		return nil, err
+	}
+	if err := p.linkProviderTemplate(ctx, w.tx, w.actor.WorkspaceID, &record.Config, prev); err != nil {
+		return nil, err
 	}
 	p.encKeyMu.RLock()
 	encKey := p.encKey

@@ -65,6 +65,15 @@ export interface LLMConfig {
   free_tier?: string;
   type: string;
   shared_with_all_workspaces?: boolean;
+  // Link to a provider template: models, default model, embedding models and
+  // per-model prices, limits and capabilities follow the template, except the
+  // keys in template_overrides, which the server computes on every save from
+  // the values that differ from the template.
+  template_id?: string;
+  template_overrides?: string[];
+  // Template revision the provider was last synced to; echoed on save so the
+  // server can refuse a form opened before a template update.
+  template_version?: string;
   // Availability, managed only through setProviderDisabled: a disabled provider
   // keeps its credentials but is hidden from model lists and refuses requests.
   // Deliberately not sent by the editor, so a config save cannot resume it.
@@ -148,13 +157,23 @@ export async function createProvider(key: string, config: LLMConfig): Promise<Pr
 // because an omitted credentials_json preserves the stored one — the editor
 // only ever holds the redaction sentinel, so "empty means delete" would wipe
 // the key on any unrelated edit.
+/** Explicit template-link action on update; an omitted template_id keeps the link. */
+export type ProviderTemplateAction = '' | 'detach' | 'reset';
+
+function applyTemplateAction(body: Record<string, any>, action: ProviderTemplateAction) {
+  if (action === 'detach') body.detach_template = true;
+  if (action === 'reset') body.reset_template = true;
+}
+
 export async function updateProvider(
   key: string,
   config: LLMConfig,
   clearCredentialsJSON = false,
+  templateAction: ProviderTemplateAction = '',
 ): Promise<ProviderRecord> {
   const body: Record<string, any> = { config };
   if (clearCredentialsJSON) body.clear_credentials_json = true;
+  applyTemplateAction(body, templateAction);
   const res = await api.put<ProviderRecord>(`/providers/${key}`, body);
   return res.data;
 }
@@ -178,9 +197,16 @@ export async function createPersonalProvider(key: string, config: LLMConfig, sco
   return res.data;
 }
 
-export async function updatePersonalProvider(id: string, key: string, config: LLMConfig, clearCredentialsJSON = false): Promise<ProviderRecord> {
+export async function updatePersonalProvider(
+  id: string,
+  key: string,
+  config: LLMConfig,
+  clearCredentialsJSON = false,
+  templateAction: ProviderTemplateAction = '',
+): Promise<ProviderRecord> {
   const body: Record<string, any> = { key, config };
   if (clearCredentialsJSON) body.clear_credentials_json = true;
+  applyTemplateAction(body, templateAction);
   const res = await api.put<ProviderRecord>(`/personal-providers/${encodeURIComponent(id)}`, body);
   return res.data;
 }

@@ -560,8 +560,10 @@ var builtinToolSchemas = []builtinToolDef{
 	{Name: "provider_update", Description: "Update an existing LLM provider config. Empty `api_key` or `refresh_token` preserve the current stored secrets (so callers can edit other fields without re-supplying tokens). The provider is hot-reloaded on success.", InputSchema: map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"key":    map[string]any{"type": "string", "description": "Provider key to update"},
-			"config": map[string]any{"type": "object", "description": "Same shape as provider_create.config. config.type is required."},
+			"key":             map[string]any{"type": "string", "description": "Provider key to update"},
+			"config":          map[string]any{"type": "object", "description": "Same shape as provider_create.config. config.type is required. An omitted config.template_id keeps the provider's template link."},
+			"detach_template": map[string]any{"type": "boolean", "description": "Unlink the provider from its template; it keeps its current values"},
+			"reset_template":  map[string]any{"type": "boolean", "description": "Drop this provider's overrides and take every template-managed value (models, prices, limits, capabilities) from the template again"},
 		},
 		"required": []string{"key", "config"},
 	}},
