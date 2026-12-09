@@ -88,15 +88,23 @@
   }
 
   // Filters the loaded page only; older conversations appear as they load.
+  // Grouped by created_at, the field the list is sorted by: grouping by
+  // updated_at split one label into several runs, and the duplicate each-key
+  // aborted rendering with the list stuck on "loading…".
   let groups = $derived.by(() => {
     const q = query.trim().toLowerCase();
     const out: Array<{ label: string; items: PlaygroundConversation[] }> = [];
+    const byLabel = new Map<string, { label: string; items: PlaygroundConversation[] }>();
     for (const c of conversations) {
       if (q && !titleOf(c).toLowerCase().includes(q)) continue;
-      const label = dayGroup(c.updated_at);
-      const last = out[out.length - 1];
-      if (last?.label === label) last.items.push(c);
-      else out.push({ label, items: [c] });
+      const label = dayGroup(c.created_at);
+      let group = byLabel.get(label);
+      if (!group) {
+        group = { label, items: [] };
+        byLabel.set(label, group);
+        out.push(group);
+      }
+      group.items.push(c);
     }
     return out;
   });
