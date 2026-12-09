@@ -125,6 +125,9 @@ func (p *Postgres) traceAggregateSQL(ctx context.Context, args *sqlArgs, from, t
 	if ws, ok := traceScopeWorkspace(ctx); ok {
 		where = append(where, "c.workspace_id = "+args.add(ws))
 	}
+	if user, ok := analyticsUserScope(ctx); ok {
+		where = append(where, "c.user_id = "+args.add(user))
+	}
 	if !from.IsZero() {
 		where = append(where, "c.started_at >= "+args.add(from))
 	}
@@ -410,6 +413,9 @@ func (p *Postgres) GetTrace(ctx context.Context, traceID string) (*service.Trace
 	if ws, ok := traceScopeWorkspace(ctx); ok {
 		ds = ds.Where(goqu.C("workspace_id").Eq(ws))
 	}
+	if user, ok := analyticsUserScope(ctx); ok {
+		ds = ds.Where(goqu.C("user_id").Eq(user))
+	}
 	query, _, err := ds.ToSQL()
 	if err != nil {
 		return nil, fmt.Errorf("build trace observations query: %w", err)
@@ -507,6 +513,9 @@ func (p *Postgres) ListTraceSessions(ctx context.Context, q service.TraceSession
 	where := []string{"c.session_id <> ''", "c.trace_id <> ''"}
 	if ws, ok := traceScopeWorkspace(ctx); ok {
 		where = append(where, "c.workspace_id = "+args.add(ws))
+	}
+	if user, ok := analyticsUserScope(ctx); ok {
+		where = append(where, "c.user_id = "+args.add(user))
 	}
 	if !q.From.IsZero() {
 		where = append(where, "c.started_at >= "+args.add(q.From))
@@ -665,14 +674,22 @@ const traceFacetLimit = 200
 func (p *Postgres) GetTraceFacets(ctx context.Context, from time.Time) (*service.TraceFacets, error) {
 	facets := &service.TraceFacets{}
 	ws, scoped := traceScopeWorkspace(ctx)
-	distinct := func(table, column, extra string, since string) ([]string, error) {
+	user, ownOnly := analyticsUserScope(ctx)
+	// alias names the row for the own-records check: "" means the table has
+	// user_id itself (observations); otherwise its trace must hold one of the
+	// caller's observations.
+	distinct := func(table, column, alias string, since string) ([]string, error) {
 		var args sqlArgs
 		where := []string{column + " <> ''"}
-		if extra != "" {
-			where = append(where, extra)
-		}
 		if scoped {
 			where = append(where, "workspace_id = "+args.add(ws))
+		}
+		if ownOnly {
+			if alias == "" {
+				where = append(where, "user_id = "+args.add(user))
+			} else {
+				where = append(where, p.traceUserExists(alias, &args, user))
+			}
 		}
 		if !from.IsZero() && since != "" {
 			where = append(where, since+" >= "+args.add(from))
@@ -713,13 +730,13 @@ func (p *Postgres) GetTraceFacets(ctx context.Context, from time.Time) (*service
 	if facets.EndUsers, err = distinct(calls, "user_field", "", "started_at"); err != nil {
 		return nil, err
 	}
-	if facets.Names, err = distinct(traces, "name", "", "updated_at"); err != nil {
+	if facets.Names, err = distinct(traces+" t", "name", "t", "updated_at"); err != nil {
 		return nil, err
 	}
-	if facets.Tags, err = distinct("(SELECT workspace_id, updated_at, unnest(tags) AS tag FROM "+traces+") tg", "tag", "", "updated_at"); err != nil {
+	if facets.Tags, err = distinct("(SELECT workspace_id, trace_id, updated_at, unnest(tags) AS tag FROM "+traces+") tg", "tag", "tg", "updated_at"); err != nil {
 		return nil, err
 	}
-	if facets.ScoreNames, err = distinct(p.tableTraceScores.GetTable(), "name", "", "created_at"); err != nil {
+	if facets.ScoreNames, err = distinct(p.tableTraceScores.GetTable()+" s", "name", "s", "created_at"); err != nil {
 		return nil, err
 	}
 	return facets, nil
@@ -734,6 +751,11 @@ func (p *Postgres) traceWorkspace(ctx context.Context, traceID, observationID, t
 		where = append(where, "workspace_id = "+args.add(workspaceID))
 	} else if ws, ok := traceScopeWorkspace(ctx); ok {
 		where = append(where, "workspace_id = "+args.add(ws))
+	}
+	if workspaceID == "" {
+		if user, ok := analyticsUserScope(ctx); ok {
+			where = append(where, "user_id = "+args.add(user))
+		}
 	}
 	if observationID != "" {
 		where = append(where, "id = "+args.add(observationID))
@@ -808,6 +830,9 @@ func (p *Postgres) DeleteTraceScore(ctx context.Context, id string) error {
 	where := []string{"id = " + args.add(id)}
 	if ws, ok := traceScopeWorkspace(ctx); ok {
 		where = append(where, "workspace_id = "+args.add(ws))
+	}
+	if user, ok := analyticsUserScope(ctx); ok {
+		where = append(where, p.traceUserExists(p.tableTraceScores.GetTable(), &args, user))
 	}
 	var source, author string
 	err := p.db.QueryRowContext(ctx, fmt.Sprintf("SELECT source, author_user_id FROM %s WHERE %s", p.tableTraceScores.GetTable(), strings.Join(where, " AND ")), args...).Scan(&source, &author)

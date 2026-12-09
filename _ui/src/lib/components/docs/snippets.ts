@@ -142,7 +142,7 @@ function gatewayPath(baseUrl: string, endpoint: string): string {
  * `plugins` as `{package, options}` objects.
  */
 const opencodeProviderPackage = '@opencode/ai/providers/openai-compatible';
-const opencodeDiscoveryPlugin = 'opencode-models-discovery@2.0.0';
+const opencodeDiscoveryPlugin = 'opencode-models-discovery@latest';
 
 function opencodeConfig(opts: {
   instanceName: string;

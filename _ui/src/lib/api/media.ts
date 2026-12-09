@@ -143,8 +143,10 @@ const mediaPath = (id: string) => `/media/${encodeURIComponent(id)}`;
  * selected workspace and it rides the nonsecret query selector, the same
  * contract as `fileServeUrl`.
  */
-export const mediaImageURL = (id: string, workspace?: string) =>
-  `api/v1/media/${encodeURIComponent(id)}${workspace ? `?workspace_id=${encodeURIComponent(workspace)}` : ''}`;
+export const mediaImageURL = (id: string, workspace?: string, thumb = false) => {
+  const query = [workspace ? `workspace_id=${encodeURIComponent(workspace)}` : '', thumb ? 'thumb=1' : ''].filter(Boolean).join('&');
+  return `api/v1/media/${encodeURIComponent(id)}${query ? `?${query}` : ''}`;
+};
 
 /** Multipart upload. The server sniffs the type and ignores our Content-Type. */
 export async function uploadMedia(file: Blob, name = 'image'): Promise<MediaObject> {

@@ -51,6 +51,10 @@ export interface Workflow {
   updated_at: string;
   created_by?: string;
   updated_by?: string;
+  /** Set for a personal workflow; never sent by the client. */
+  owner_user_id?: string;
+  /** Derived on reads; on create selects where the workflow lives (default workspace). */
+  scope?: 'personal' | 'workspace';
 }
 
 export interface WorkflowVersion {
@@ -130,6 +134,18 @@ export async function updateWorkflow(id: string, workflow: Partial<Workflow>): P
 
 export async function deleteWorkflow(id: string): Promise<void> {
   await api.delete(`/workflows/${id}`);
+}
+
+/** Copies a personal workflow into the workspace; the personal one remains. */
+export async function publishWorkflow(id: string): Promise<Workflow> {
+  const res = await api.post<Workflow>(`/workflows/${id}/publish`);
+  return res.data;
+}
+
+/** Copies a workflow under the next free "<name> N" name. */
+export async function duplicateWorkflow(id: string): Promise<Workflow> {
+  const res = await api.post<Workflow>(`/workflows/${id}/duplicate`);
+  return res.data;
 }
 
 export async function runWorkflow(id: string, inputs: Record<string, any>, sync = false, version?: number, entryNodeIds?: string[]): Promise<Record<string, any>> {

@@ -92,7 +92,7 @@ func (p *Postgres) CreateWorkflowExecution(ctx context.Context, value service.Wo
 	if bw.actor.WorkspaceID != value.WorkspaceID {
 		return nil, service.ErrAccessDenied
 	}
-	if err := p.businessReference(ctx, bw, p.tableWorkflows, "id", value.WorkflowID); err != nil {
+	if err := p.workflowOwnedReference(ctx, bw, value.WorkflowID, true); err != nil {
 		return nil, err
 	}
 	data, err := json.Marshal(value.Payload)
@@ -156,7 +156,7 @@ func (p *Postgres) DecideWorkflowExecution(ctx context.Context, workflowID, id s
 		return err
 	}
 	defer bw.tx.Rollback() //nolint:errcheck
-	if err := p.businessReference(ctx, bw, p.tableWorkflows, "id", workflowID); err != nil {
+	if err := p.workflowOwnedReference(ctx, bw, workflowID, true); err != nil {
 		return err
 	}
 	a := bw.actor

@@ -163,6 +163,18 @@ func (p *Postgres) businessReadScope(ctx context.Context, table interface{}) (ex
 	if table == p.tableRoutingProfiles {
 		predicate = goqu.And(predicate, routingProfileOwnerPredicate(a.UserID))
 	}
+	// Rows keyed by workflow_id follow the workflow's ownership: another
+	// account's personal workflow, its versions and triggers do not exist
+	// for the caller.
+	if table == p.tableWorkflowVersions || table == p.tableTriggers {
+		visible := goqu.C("workflow_id").In(p.goqu.From(p.tableWorkflows).Select("id").Where(
+			goqu.C("workspace_id").Eq(a.WorkspaceID), workflowOwnerVisible(ctx, a)))
+		if table == p.tableTriggers {
+			predicate = goqu.And(predicate, goqu.Or(goqu.C("workflow_id").Eq(""), visible))
+		} else {
+			predicate = goqu.And(predicate, visible)
+		}
+	}
 	return predicate, nil
 }
 

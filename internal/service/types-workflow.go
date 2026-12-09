@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/rakunlabs/query"
@@ -46,7 +47,12 @@ type WorkflowEdge struct {
 
 // Workflow represents a saved workflow definition.
 type Workflow struct {
-	WorkspaceID   string        `json:"workspace_id"`
+	WorkspaceID string `json:"workspace_id"`
+	// OwnerUserID is set for a personal workflow, visible only to its owner.
+	// It is stamped from the authenticated account, never from a request.
+	OwnerUserID string `json:"owner_user_id,omitempty"`
+	// Scope is derived on reads: "personal" or "workspace".
+	Scope         string        `json:"scope,omitempty"`
 	ID            string        `json:"id"`
 	Name          string        `json:"name"`
 	Description   string        `json:"description"`
@@ -82,6 +88,13 @@ type WorkflowStorer interface {
 	CreateWorkflow(ctx context.Context, w Workflow) (*Workflow, error)
 	UpdateWorkflow(ctx context.Context, id string, w Workflow) (*Workflow, error)
 	DeleteWorkflow(ctx context.Context, id string) error
+}
+
+// WorkflowCopier copies workflows: a personal one into the workspace
+// (publish), or any visible one under a new name (duplicate).
+type WorkflowCopier interface {
+	PublishWorkflowToWorkspace(ctx context.Context, id, by string) (*Workflow, error)
+	DuplicateWorkflow(ctx context.Context, id, by string) (*Workflow, error)
 }
 
 // WorkflowVersionStorer defines operations for workflow version history.
@@ -205,4 +218,37 @@ type NodeConfigStorer interface {
 	CreateNodeConfig(ctx context.Context, nc NodeConfig) (*NodeConfig, error)
 	UpdateNodeConfig(ctx context.Context, id string, nc NodeConfig) (*NodeConfig, error)
 	DeleteNodeConfig(ctx context.Context, id string) error
+}
+
+// WorkflowCopyBase strips a trailing " N" copy counter, so duplicating
+// "report 2" continues the "report" series.
+func WorkflowCopyBase(name string) string {
+	i := strings.LastIndexByte(name, ' ')
+	if i <= 0 {
+		return name
+	}
+	if n, err := strconv.Atoi(name[i+1:]); err == nil && n > 0 {
+		return name[:i]
+	}
+	return name
+}
+
+// NextWorkflowCopyName returns "<base> N" for the smallest N ≥ 2 above every
+// counter already used by existing names of the series.
+func NextWorkflowCopyName(name string, existing []string) string {
+	base := WorkflowCopyBase(name)
+	next := 2
+	for _, e := range existing {
+		if e == base {
+			continue
+		}
+		rest, ok := strings.CutPrefix(e, base+" ")
+		if !ok {
+			continue
+		}
+		if n, err := strconv.Atoi(rest); err == nil && n >= next {
+			next = n + 1
+		}
+	}
+	return base + " " + strconv.Itoa(next)
 }

@@ -168,20 +168,55 @@ test('an SSE response body is parsed', async () => {
   assert.equal(client.parseSSE(': keep-alive\n\n'), null);
 });
 
-// "Failed to fetch" is an error the user cannot act on. A browser cannot tell
-// a refused connection from a refused cross-origin request, so the hint names
-// both rather than pretending to know.
-test('a refused request reports the headers the MCP server must send', async () => {
-  const fetchImpl = async () => { throw new TypeError('Failed to fetch'); };
+// "Failed to fetch" is an error the user cannot act on. A no-cors probe tells
+// "nothing is listening" from "listening but refusing this page", and only the
+// latter gets the CORS header advice.
+test('a CORS refusal reports the headers the MCP server must send', async () => {
+  const fetchImpl = async (_url, init) => {
+    if (init.mode === 'no-cors') return stubResponse({ body: '' });
+    throw new TypeError('Failed to fetch');
+  };
   const c = new client.LocalMCPClient('http://127.0.0.1:3000/mcp', { fetchImpl });
   await assert.rejects(() => c.listTools(), err => {
     assert.equal(err.kind, 'blocked');
+    assert.match(err.message, /CORS/);
     assert.match(err.hint, /Access-Control-Allow-Origin/);
     assert.match(err.hint, /Access-Control-Expose-Headers/);
     assert.match(err.hint, /Access-Control-Allow-Private-Network/);
 
     return true;
   });
+});
+
+test('a server that is not running is not blamed on CORS', async () => {
+  const fetchImpl = async () => { throw new TypeError('Failed to fetch'); };
+  const c = new client.LocalMCPClient('http://127.0.0.1:3000/mcp', { fetchImpl });
+  await assert.rejects(() => c.listTools(), err => {
+    assert.equal(err.kind, 'unreachable');
+    assert.match(err.message, /Nothing answered/);
+    assert.doesNotMatch(err.hint, /Access-Control/);
+
+    return true;
+  });
+});
+
+test('mixed content and timeouts are named as such', async () => {
+  const d = await client.diagnoseFetchFailure('http://mcp.example.com/mcp', async () => ({}), 'https:');
+  assert.match(d.message, /mixed content/);
+  const local = await client.diagnoseFetchFailure('http://localhost:3000/mcp', async () => { throw new TypeError('x'); }, 'https:');
+  assert.equal(local.kind, 'unreachable');
+  const bad = await client.diagnoseFetchFailure('not a url');
+  assert.match(bad.message, /not a valid URL/);
+
+  const hang = (_url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))));
+  const c = new client.LocalMCPClient('http://127.0.0.1:3000/mcp', { fetchImpl: hang, timeoutMs: 10 });
+  await assert.rejects(() => c.listTools(), err => /did not answer within/.test(err.message) && !/Access-Control/.test(err.hint));
+});
+
+test('HTTP refusals carry an actionable hint', async () => {
+  const fetchImpl = async () => stubResponse({ status: 401, body: 'unauthorized' });
+  const c = new client.LocalMCPClient('http://127.0.0.1:3000/mcp', { fetchImpl });
+  await assert.rejects(() => c.listTools(), err => /HTTP 401/.test(err.message) && /Authorization/.test(err.hint));
 });
 
 test('an MCP error is a tool failure, not a transport failure', async () => {

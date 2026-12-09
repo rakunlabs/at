@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -116,6 +117,21 @@ func (s *Server) CreateWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 		httpResponse(w, "name is required", http.StatusBadRequest)
 		return
 	}
+	// The owner always comes from the signed-in account. Without a scope the
+	// workflow is a workspace workflow, which keeps existing API clients,
+	// tools and packs working unchanged.
+	req.OwnerUserID = ""
+	if req.Scope == "personal" {
+		principal, ok := service.AccessPrincipalFromContext(r.Context())
+		if !ok || principal.UserID == "" {
+			httpResponse(w, "personal workflows require a signed-in account", http.StatusBadRequest)
+			return
+		}
+		req.OwnerUserID = principal.UserID
+	} else if req.Scope != "" && req.Scope != "workspace" {
+		httpResponse(w, `scope must be "personal" or "workspace"`, http.StatusBadRequest)
+		return
+	}
 
 	userEmail := s.getUserEmail(r)
 	req.CreatedBy = userEmail
@@ -123,6 +139,10 @@ func (s *Server) CreateWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 	record, err := s.workflowStore.CreateWorkflow(r.Context(), req)
 	if err != nil {
 		slog.Error("create workflow failed", "name", req.Name, "error", err)
+		if errors.Is(err, service.ErrWorkspaceConflict) {
+			httpResponse(w, err.Error(), http.StatusConflict)
+			return
+		}
 		if workspaceBusinessError(w, err) {
 			return
 		}
@@ -191,6 +211,9 @@ func (s *Server) UpdateWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 		cronChanged, err = s.syncTriggers(r.Context(), id, &req.Graph, userEmail)
 		if err != nil {
 			slog.Error("sync triggers failed", "id", id, "error", err)
+			if workspaceBusinessError(w, err) {
+				return
+			}
 			httpResponse(w, fmt.Sprintf("failed to sync triggers: %v", err), http.StatusInternalServerError)
 			return
 		}
@@ -199,6 +222,10 @@ func (s *Server) UpdateWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 	record, err := s.workflowStore.UpdateWorkflow(r.Context(), id, req)
 	if err != nil {
 		slog.Error("update workflow failed", "id", id, "error", err)
+		if errors.Is(err, service.ErrWorkspaceConflict) {
+			httpResponse(w, err.Error(), http.StatusConflict)
+			return
+		}
 		if workspaceBusinessError(w, err) {
 			return
 		}
@@ -277,6 +304,9 @@ func (s *Server) DeleteWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.workflowStore.DeleteWorkflow(r.Context(), id); err != nil {
 		slog.Error("delete workflow failed", "id", id, "error", err)
+		if workspaceBusinessError(w, err) {
+			return
+		}
 		httpResponse(w, fmt.Sprintf("failed to delete workflow: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -1173,4 +1203,47 @@ func mapKeys(m map[string]any) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// PublishWorkflowAPI handles POST /api/v1/workflows/{id}/publish: copies the
+// caller's personal workflow into the workspace. The personal one remains.
+func (s *Server) PublishWorkflowAPI(w http.ResponseWriter, r *http.Request) {
+	s.copyWorkflowAPI(w, r, func(ctx context.Context, c service.WorkflowCopier, id, by string) (*service.Workflow, error) {
+		return c.PublishWorkflowToWorkspace(ctx, id, by)
+	})
+}
+
+// DuplicateWorkflowAPI handles POST /api/v1/workflows/{id}/duplicate: copies a
+// workflow under the next free "<name> N" name.
+func (s *Server) DuplicateWorkflowAPI(w http.ResponseWriter, r *http.Request) {
+	s.copyWorkflowAPI(w, r, func(ctx context.Context, c service.WorkflowCopier, id, by string) (*service.Workflow, error) {
+		return c.DuplicateWorkflow(ctx, id, by)
+	})
+}
+
+func (s *Server) copyWorkflowAPI(w http.ResponseWriter, r *http.Request, run func(context.Context, service.WorkflowCopier, string, string) (*service.Workflow, error)) {
+	copier, ok := s.workflowStore.(service.WorkflowCopier)
+	if !ok {
+		httpResponse(w, "copying workflows is not supported", http.StatusServiceUnavailable)
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" {
+		httpResponse(w, "workflow id is required", http.StatusBadRequest)
+		return
+	}
+	record, err := run(r.Context(), copier, id, s.getUserEmail(r))
+	if err != nil {
+		slog.Error("copy workflow failed", "id", id, "error", err)
+		if errors.Is(err, service.ErrWorkspaceConflict) {
+			httpResponse(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if workspaceBusinessError(w, err) {
+			return
+		}
+		httpResponse(w, fmt.Sprintf("failed to copy workflow: %v", err), http.StatusInternalServerError)
+		return
+	}
+	httpResponseJSON(w, record, http.StatusCreated)
 }

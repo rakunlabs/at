@@ -35,6 +35,8 @@
   import SortableHeader, { type SortEntry } from '@/lib/components/SortableHeader.svelte';
   import { can } from '@/lib/store/workspace.svelte';
   import { isNativeAdmin, storeAuth } from '@/lib/store/auth.svelte';
+  import { routeAllowed } from '@/lib/helper/navigation';
+  import { routeFeatureEnabled } from '@/lib/helper/feature-routes';
   import { listAgents, type Agent } from '@/lib/api/agents';
 
   storeNavbar.title = 'Skills';
@@ -42,6 +44,9 @@
   // ─── Tab State ───
 
   const tabRoute = routeChoice('tab', ['my-skills', 'workspace-skills', 'store'] as const, 'my-skills');
+  // The Marketplaces page is installation administration; hide the link for
+  // anyone it would only answer "Access unavailable".
+  let marketplacesReachable = $derived(routeAllowed('/marketplaces') && routeFeatureEnabled('/marketplaces'));
   let activeTab = $derived(tabRoute.value);
   let mayPublish = $derived(isNativeAdmin() || can('skills.write'));
 
@@ -658,6 +663,7 @@
           <Store size={14} />
           Skill Store
         </button>
+        {#if marketplacesReachable}
         <a
           href="#/marketplaces?tab=remote"
           class="flex items-center gap-1.5 px-1 pb-2 text-sm font-medium border-b-2 border-transparent text-dark-text-muted hover:text-dark-text-secondary"
@@ -666,6 +672,7 @@
           <Globe size={14} />
           Marketplaces
         </a>
+        {/if}
       </div>
 
       {#if activeTab === 'my-skills' || activeTab === 'workspace-skills'}

@@ -47,10 +47,10 @@ func (p *Postgres) triggerReferences(ctx context.Context, w *businessWrite, t se
 		}
 		return p.businessReference(ctx, w, p.tableOrganizations, "id", t.TargetID)
 	}
-	if !w.actor.Allows("workflows.write", service.AccessResource{WorkspaceID: w.actor.WorkspaceID, ID: t.WorkflowID}) {
+	if !p.mayWriteWorkflowTrigger(ctx, w, t.WorkflowID) {
 		return service.ErrAccessDenied
 	}
-	if err := p.businessReference(ctx, w, p.tableWorkflows, "id", t.WorkflowID); err != nil {
+	if err := p.workflowOwnedReference(ctx, w, t.WorkflowID, true); err != nil {
 		return err
 	}
 	if t.EntryNodeID != "" {
@@ -90,11 +90,25 @@ func (p *Postgres) beginTriggerWrite(ctx context.Context, id string) (*businessW
 		_ = w.tx.Rollback()
 		return nil, service.ErrAccessResourceNotFound
 	}
-	if !w.actor.Allows("workflows.write", service.AccessResource{WorkspaceID: w.actor.WorkspaceID, ID: target}) {
+	if !p.mayWriteWorkflowTrigger(ctx, w, target) {
 		_ = w.tx.Rollback()
 		return nil, service.ErrAccessDenied
 	}
 	return w, nil
+}
+
+// mayWriteWorkflowTrigger admits trigger management for a target the writer
+// may change: any target with workflows.write, or the writer's own personal
+// workflow. Another account's personal workflow is never a target.
+func (p *Postgres) mayWriteWorkflowTrigger(ctx context.Context, w *businessWrite, target string) bool {
+	var owner string
+	found, err := w.tx.From(p.tableWorkflows).Select("owner_user_id").
+		Where(goqu.C("workspace_id").Eq(w.actor.WorkspaceID), goqu.C("id").Eq(target)).
+		ScanValContext(ctx, &owner)
+	if err == nil && found && owner != "" {
+		return owner == w.actor.UserID
+	}
+	return w.actor.Allows("workflows.write", service.AccessResource{WorkspaceID: w.actor.WorkspaceID, ID: target})
 }
 
 func (p *Postgres) orgAgentReadScope(ctx context.Context) (exp.Expression, error) {
@@ -255,7 +269,7 @@ func (p *Postgres) agentReferences(ctx context.Context, w *businessWrite, c serv
 		}
 	}
 	for _, name := range c.Workflows {
-		if err := p.businessNamedReference(ctx, w, p.tableWorkflows, "name", name); err != nil {
+		if err := p.workflowNamedReference(ctx, w, name, personal); err != nil {
 			return err
 		}
 	}
@@ -302,7 +316,43 @@ func (p *Postgres) businessProviderReference(ctx context.Context, w *businessWri
 	return nil
 }
 
-func (p *Postgres) workflowReferences(ctx context.Context, w *businessWrite, g service.WorkflowGraph) error {
+// workflowOwnedReference admits a workflow ID of this workspace that the
+// writer may bind: a workspace workflow, or for a personal record also the
+// writer's own personal workflow. Another account's personal workflow does not
+// exist for the writer.
+func (p *Postgres) workflowOwnedReference(ctx context.Context, w *businessWrite, id string, personal bool) error {
+	if id == "" {
+		return nil
+	}
+	owners := exp.Expression(goqu.C("owner_user_id").Eq(""))
+	if personal {
+		owners = goqu.Or(owners, goqu.C("owner_user_id").Eq(w.actor.UserID))
+	}
+	var found string
+	ok, err := w.tx.From(p.tableWorkflows).Select("id").
+		Where(goqu.C("workspace_id").Eq(w.actor.WorkspaceID), goqu.C("id").Eq(id), owners).
+		ForKeyShare(goqu.Wait).ScanValContext(ctx, &found)
+	if err != nil {
+		return fmt.Errorf("validate workflow reference: %w", err)
+	}
+	if !ok {
+		return service.ErrAccessResourceNotFound
+	}
+	return nil
+}
+
+// workflowNamedReference is workflowOwnedReference by name (or ID).
+func (p *Postgres) workflowNamedReference(ctx context.Context, w *businessWrite, value string, personal bool) error {
+	if personal {
+		return p.ownedBusinessNamedReference(ctx, w, p.tableWorkflows, "name", value)
+	}
+	return p.workspaceBusinessNamedReference(ctx, w, p.tableWorkflows, "name", value)
+}
+
+// workflowReferences validates a graph's references. personal is true when the
+// graph belongs to a personal workflow, which may also use the writer's own
+// personal workflows, skills and MCP sets.
+func (p *Postgres) workflowReferences(ctx context.Context, w *businessWrite, g service.WorkflowGraph, personal bool) error {
 	nodes := map[string]bool{}
 	for _, node := range g.Nodes {
 		if node.ID == "" || nodes[node.ID] {
@@ -328,7 +378,13 @@ func (p *Postgres) workflowReferences(ctx context.Context, w *businessWrite, g s
 				if !ok {
 					return service.ErrAccessDenied
 				}
-				if err := p.businessReference(ctx, w, ref.table, "id", id); err != nil {
+				var err error
+				if ref.key == "workflow_id" {
+					err = p.workflowOwnedReference(ctx, w, id, personal)
+				} else {
+					err = p.businessReference(ctx, w, ref.table, "id", id)
+				}
+				if err != nil {
 					return err
 				}
 			}
@@ -353,9 +409,14 @@ func (p *Postgres) workflowReferences(ctx context.Context, w *businessWrite, g s
 					return err
 				}
 				for _, v := range values {
-					if ref.workspaceOwned {
+					switch {
+					case ref.table == p.tableWorkflows:
+						err = p.workflowNamedReference(ctx, w, v, personal)
+					case ref.workspaceOwned && personal:
+						err = p.ownedBusinessNamedReference(ctx, w, ref.table, "name", v)
+					case ref.workspaceOwned:
 						err = p.workspaceBusinessNamedReference(ctx, w, ref.table, "name", v)
-					} else {
+					default:
 						err = p.businessNamedReference(ctx, w, ref.table, "name", v)
 					}
 					if err != nil {
@@ -514,7 +575,7 @@ func (p *Postgres) mcpReferences(ctx context.Context, w *businessWrite, c servic
 		return err
 	}
 	for _, id := range c.WorkflowIDs {
-		if err := p.businessReference(ctx, w, p.tableWorkflows, "id", id); err != nil {
+		if err := p.workflowOwnedReference(ctx, w, id, false); err != nil {
 			return err
 		}
 	}
@@ -534,7 +595,7 @@ func (p *Postgres) mcpSetReferences(ctx context.Context, w *businessWrite, c ser
 		return err
 	}
 	for _, id := range c.WorkflowIDs {
-		if err := p.businessReference(ctx, w, p.tableWorkflows, "id", id); err != nil {
+		if err := p.workflowOwnedReference(ctx, w, id, true); err != nil {
 			return err
 		}
 	}

@@ -109,6 +109,14 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"PUT", "/routing-profiles/{id}", "providers.write", "routing_profiles", "id"},
 		{"DELETE", "/routing-profiles/{id}", "providers.write", "routing_profiles", "id"},
 		{"GET", "/workflow-node-types", "workflows.read", "", ""},
+		// Personal workflows: members with workflows.read create and change
+		// their own; workspace workflows still need workflows.write, which
+		// the store enforces per record.
+		{"POST", "/workflows", "workflows.read", "", ""},
+		{"PUT", "/workflows/{id}", "workflows.read", "workflows", "id"},
+		{"DELETE", "/workflows/{id}", "workflows.read", "workflows", "id"},
+		{"POST", "/workflows/{id}/publish", "workflows.write", "workflows", "id"},
+		{"POST", "/workflows/{id}/duplicate", "workflows.read", "workflows", "id"},
 		{"POST", "/workflows/run/{id}", "workflows.execute", "workflows", "id"},
 		{"POST", "/workflows/run-stream/{id}", "workflows.execute", "workflows", "id"},
 		{"GET", "/workflows/{id}/executions", "workflows.read", "workflows", "id"},
@@ -117,9 +125,9 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"POST", "/workflows/{id}/executions/{execution}/{action}", "workflows.execute", "workflows", "id"},
 		{"GET", "/workflows/{id}/versions", "workflows.read", "workflows", "id"},
 		{"GET", "/workflows/{id}/versions/{version}", "workflows.read", "workflows", "id"},
-		{"PUT", "/workflows/{id}/active-version", "workflows.write", "workflows", "id"},
+		{"PUT", "/workflows/{id}/active-version", "workflows.read", "workflows", "id"},
 		{"GET", "/workflows/{id}/triggers", "workflows.read", "workflows", "id"},
-		{"POST", "/workflows/{id}/triggers", "workflows.write", "workflows", "id"},
+		{"POST", "/workflows/{id}/triggers", "workflows.read", "workflows", "id"},
 		{"GET", "/runs", "workflows.read", "", ""},
 		{"POST", "/runs/{id}/cancel", "workflows.execute", "", ""},
 		{"GET", "/providers", "providers.read", "", ""},

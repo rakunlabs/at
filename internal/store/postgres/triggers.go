@@ -186,7 +186,7 @@ func (p *Postgres) CreateTrigger(ctx context.Context, t service.Trigger) (*servi
 	if err != nil {
 		return nil, err
 	}
-	w, err := p.beginBusinessWrite(ctx, p.tableTriggers, "workflows.write", t.WorkflowID)
+	w, err := p.beginBusinessWrite(ctx, p.tableTriggers, "workflows.read", t.WorkflowID)
 	if err != nil {
 		return nil, err
 	}

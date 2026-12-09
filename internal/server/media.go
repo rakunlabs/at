@@ -487,6 +487,28 @@ func (s *Server) mediaServe(w http.ResponseWriter, r *http.Request, store servic
 		nativeError(w, http.StatusConflict, fmt.Sprintf("media object is stored on the %q backend while %q is configured", object.Backend, settings.Backend))
 		return
 	}
+	if r.URL.Query().Get("thumb") == "1" && mediaInlineContentType(object.ContentType) {
+		key := mediaThumbKey(object.ID)
+		thumb, ok := mediaThumbs.get(key)
+		if !ok {
+			if reader, _, err := target.Get(r.Context(), object.StorageKey); err == nil {
+				thumb, ok = mediaThumbnail(r.Context(), key, object.ContentType, object.SizeBytes, reader)
+				_ = reader.Close()
+			}
+		}
+		if ok {
+			w.Header().Set("Content-Type", thumb.contentType)
+			w.Header().Set("Content-Length", strconv.Itoa(len(thumb.data)))
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Security-Policy", "sandbox")
+			w.Header().Set("Content-Disposition", "inline")
+			// The object behind an ID never changes, so neither does its thumbnail.
+			w.Header().Set("Cache-Control", fmt.Sprintf("private, max-age=%d, immutable", mediaThumbCacheMaxAge))
+			_, _ = w.Write(thumb.data)
+			return
+		}
+		// Not thumbnailable (video, WebP, very large): serve the original.
+	}
 	reader, _, err := target.Get(r.Context(), object.StorageKey)
 	if err != nil {
 		slog.Error("media read failed", "backend", object.Backend, "key", object.StorageKey, "error", err.Error())

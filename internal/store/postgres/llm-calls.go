@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/doug-martin/goqu/v9"
+	"github.com/doug-martin/goqu/v9/exp"
 	"github.com/oklog/ulid/v2"
 	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/query"
@@ -323,7 +324,11 @@ func llmCallWriteWorkspace(ctx context.Context, call service.LLMCall) string {
 }
 
 func (p *Postgres) ListLLMCalls(ctx context.Context, q *query.Query) (*service.ListResult[service.LLMCall], error) {
-	sql, total, err := p.buildListQuery(ctx, p.tableLLMCalls, q, llmCallListColumns()...)
+	var extra exp.Expression
+	if user, ok := analyticsUserScope(ctx); ok {
+		extra = goqu.C("user_id").Eq(user)
+	}
+	sql, total, err := p.buildListQueryWhere(ctx, p.tableLLMCalls, q, extra, llmCallListColumns()...)
 	if err != nil {
 		return nil, fmt.Errorf("build list llm calls query: %w", err)
 	}
@@ -368,12 +373,39 @@ func traceWorkspaceScope(ctx context.Context) (string, bool) {
 	return "", false
 }
 
+// analyticsNoUser never matches a stored user_id, so a restricted principal
+// without an account ID sees nothing rather than every unattributed row.
+const analyticsNoUser = "\u2400no-user"
+
+// analyticsUserScope returns the user a Usage/Traces read is limited to when
+// the caller may see only their own records (see AccessPrincipal.AnalyticsOwnOnly).
+func analyticsUserScope(ctx context.Context) (string, bool) {
+	a, ok := service.AccessPrincipalFromContext(ctx)
+	if !ok || a.WorkspaceID == "" || !a.AnalyticsOwnOnly() {
+		return "", false
+	}
+	if a.UserID == "" {
+		return analyticsNoUser, true
+	}
+	return a.UserID, true
+}
+
+// traceUserExists is an SQL condition requiring an observation of the
+// caller's own in the trace of a row of alias (llm_traces, trace_scores).
+func (p *Postgres) traceUserExists(alias string, args *sqlArgs, user string) string {
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM %[1]s ou WHERE ou.workspace_id = %[2]s.workspace_id AND ou.trace_id = %[2]s.trace_id AND ou.user_id = %[3]s)",
+		p.tableLLMCalls.GetTable(), alias, args.add(user))
+}
+
 func (p *Postgres) GetLLMCall(ctx context.Context, id string) (*service.LLMCall, error) {
 	ds := p.goqu.From(p.tableLLMCalls).
 		Select(llmCallColumns...).
 		Where(goqu.I("id").Eq(id))
 	if ws, ok := traceWorkspaceScope(ctx); ok {
 		ds = ds.Where(goqu.C("workspace_id").Eq(ws))
+	}
+	if user, ok := analyticsUserScope(ctx); ok {
+		ds = ds.Where(goqu.C("user_id").Eq(user))
 	}
 	query, _, err := ds.ToSQL()
 	if err != nil {
@@ -404,6 +436,9 @@ func (p *Postgres) ListLLMCallTraces(ctx context.Context, q *query.Query) (*serv
 	ds := p.goqu.From(p.tableLLMCalls).Where(goqu.I("trace_id").Neq(""))
 	if ws, ok := traceWorkspaceScope(ctx); ok {
 		ds = ds.Where(goqu.C("workspace_id").Eq(ws))
+	}
+	if user, ok := analyticsUserScope(ctx); ok {
+		ds = ds.Where(goqu.C("user_id").Eq(user))
 	}
 	if q != nil {
 		if exprs := adaptergoqu.Expression(q); len(exprs) > 0 {

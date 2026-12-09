@@ -20,6 +20,9 @@ func (p *Postgres) ListLLMCallConversations(ctx context.Context, q *query.Query)
 	if ws, ok := traceWorkspaceScope(ctx); ok {
 		ds = ds.Where(goqu.C("workspace_id").Eq(ws))
 	}
+	if user, ok := analyticsUserScope(ctx); ok {
+		ds = ds.Where(goqu.C("user_id").Eq(user))
+	}
 	if q != nil {
 		ds = ds.Where(adaptergoqu.Expression(q)...)
 	}

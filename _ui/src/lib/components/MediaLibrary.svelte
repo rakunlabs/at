@@ -20,6 +20,8 @@
 
   const workspace = $derived(workspaceTransport.selected || undefined);
   const url = (object: MediaObject) => mediaImageURL(object.id, workspace);
+  // Grid tiles load a small server-made thumbnail; the preview loads the original.
+  const thumbUrl = (object: MediaObject) => mediaImageURL(object.id, workspace, true);
 
   function kind(object: MediaObject): 'image' | 'video' | 'audio' | 'pdf' | 'other' {
     const type = object.content_type || '';
@@ -135,7 +137,7 @@
               >
                 <span class="flex aspect-square w-full items-center justify-center overflow-hidden bg-dark-base">
                   {#if kind(object) === 'image'}
-                    <img src={url(object)} alt={mediaObjectName(object)} loading="lazy" class="size-full object-cover" />
+                    <img src={thumbUrl(object)} alt={mediaObjectName(object)} loading="lazy" decoding="async" class="size-full object-cover" />
                   {:else}
                     <Icon size={28} class="text-dark-text-secondary" />
                   {/if}

@@ -95,7 +95,10 @@ func (p *Postgres) GetWorkflowVersion(ctx context.Context, workflowID string, ve
 }
 
 func (p *Postgres) CreateWorkflowVersion(ctx context.Context, v service.WorkflowVersion) (*service.WorkflowVersion, error) {
-	w, err := p.beginBusinessWrite(ctx, p.tableWorkflows, "workflows.write", v.WorkflowID)
+	if v.WorkflowID == "" {
+		return nil, service.ErrAccessResourceNotFound
+	}
+	w, owner, err := p.beginWorkflowWrite(ctx, v.WorkflowID)
 	if err != nil {
 		return nil, err
 	}
@@ -103,13 +106,7 @@ func (p *Postgres) CreateWorkflowVersion(ctx context.Context, v service.Workflow
 	if v.WorkspaceID != "" && v.WorkspaceID != w.actor.WorkspaceID {
 		return nil, service.ErrAccessDenied
 	}
-	if v.WorkflowID == "" {
-		return nil, service.ErrAccessResourceNotFound
-	}
-	if err = p.businessReference(ctx, w, p.tableWorkflows, "id", v.WorkflowID); err != nil {
-		return nil, err
-	}
-	if err = p.workflowReferences(ctx, w, v.Graph); err != nil {
+	if err = p.workflowReferences(ctx, w, v.Graph, owner != ""); err != nil {
 		return nil, err
 	}
 	graphJSON, err := json.Marshal(v.Graph)
@@ -173,7 +170,7 @@ func (p *Postgres) CreateWorkflowVersion(ctx context.Context, v service.Workflow
 }
 
 func (p *Postgres) SetActiveVersion(ctx context.Context, workflowID string, version int) error {
-	w, err := p.beginBusinessWrite(ctx, p.tableWorkflows, "workflows.write", workflowID)
+	w, _, err := p.beginWorkflowWrite(ctx, workflowID)
 	if err != nil {
 		return err
 	}

@@ -274,7 +274,7 @@ OpenAI HTTP API. Endpoints exposed today:
 | `GET /gateway/v1/health` | Liveness — returns `{status, providers{}, version}`. No auth required. |
 | `GET /gateway/v1/health/{provider}` | Per-provider readiness check (without dialing upstream). |
 | `GET /gateway/v1/models` | OpenAI-shape model list (chat + embedding models). |
-| `GET /gateway/v1/model/info` | LiteLLM-shape model metadata for discovery clients. Uses the same gateway-token model filtering as `/models`; includes context/capability metadata and configured input/output/cache prices. Models without pricing remain listed with cost fields absent, while an explicit zero-price row is advertised as free. The Documentation page's opencode (V2) snippet pins `opencode-models-discovery@2.0.0` with `modelsDiscovery: {enabled, endpoint: "<deployment path>/gateway/v1/models", smartModelName: true, modelInfoFormat: "litellm", modelInfoEndpoint: "<deployment path>/gateway/v1/model/info", cache: {enabled: true, ttlSeconds: 86400}}`. V2 caches discovery responses and enrichment metadata in persistent plugin storage; a fresh cache avoids network discovery during startup. `/models-discovery-refresh` refreshes it manually; `/models-discovery-console` browses models, inspects/clears the cache and (2.0.0+) edits per-model overrides; the `models_discovery_status` tool inspects cache state. The plugin's `omniroute` format reads only limits/capabilities from `/models` and never prices, so it left opencode without cost data; `litellm` reads limits, reasoning variants and prices from this endpoint. |
+| `GET /gateway/v1/model/info` | LiteLLM-shape model metadata for discovery clients. Uses the same gateway-token model filtering as `/models`; includes context/capability metadata and configured input/output/cache prices. Models without pricing remain listed with cost fields absent, while an explicit zero-price row is advertised as free. The Documentation page's opencode (V2) snippet uses `opencode-models-discovery@latest` with `modelsDiscovery: {enabled, endpoint: "<deployment path>/gateway/v1/models", smartModelName: true, modelInfoFormat: "litellm", modelInfoEndpoint: "<deployment path>/gateway/v1/model/info", cache: {enabled: true, ttlSeconds: 86400}}`. V2 caches discovery responses and enrichment metadata in persistent plugin storage; a fresh cache avoids network discovery during startup. `/models-discovery-refresh` refreshes it manually; `/models-discovery-console` browses models, inspects/clears the cache and (2.0.0+) edits per-model overrides; the `models_discovery_status` tool inspects cache state. The plugin's `omniroute` format reads only limits/capabilities from `/models` and never prices, so it left opencode without cost data; `litellm` reads limits, reasoning variants and prices from this endpoint. |
 | `/gateway/v1/providers/{provider}/*` | Native provider passthrough — bypasses the OpenAI envelope. Useful for SigV4-signed Bedrock URLs, Cohere internal endpoints, etc. |
 | `GET /gateway/v1/mcp/{name}/ws` | Raw WebSocket passthrough. When the named MCP server's `config.ws_upstream` is set (`{url, headers?, pass_query_params?, pass_headers?}`, `ws://`/`wss://`, header values support `{{var:key}}`), the upgrade request is reverse-proxied and frames are tunneled untouched. Same auth as the MCP endpoint (Bearer / `public` flag) plus a `?token=` query fallback for browser WS clients; AT's `Authorization`/`Cookie` never leak upstream. `pass_query_params` allowlists client query params (empty = all except AT `token`), and `pass_headers` allowlists raw client headers while preserving WebSocket handshake headers. |
 
@@ -1267,7 +1267,12 @@ non-platform principal to their workspace while the installation administrator
 keeps the installation-wide dashboard; `GetLLMCall`, `ListLLMCallTraces` and
 `ListLLMCallConversations` bound any scoped principal to their workspace,
 matching what `ListLLMCalls` already derived from `businessReadScope`, so one
-Traces page cannot mix scopes. Regression: `TestWorkspacePostgresAnalyticsScope`
+Traces page cannot mix scopes. Below workspace admin rank, every Usage and
+Traces read is additionally limited to the caller's own rows (`user_id`;
+unattributed rows hidden), even when a bundle grants `usage.read` /
+`traces.read` (`AccessPrincipal.AnalyticsOwnOnly`, `analyticsUserScope`);
+workspace admins/owners and platform administrators see the whole workspace.
+Regression: `TestWorkspacePostgresAnalyticsScope`
 and `TestWorkspaceAnalyticsCapabilityRank`
 (`internal/store/postgres/analytics-scope_test.go`).
 
@@ -2143,6 +2148,29 @@ run listing/cancellation use selected-workspace admission. Active runs capture
 their workspace at registration; one workspace cannot list or cancel another's
 run. Existing workflows remain in their persisted workspace (legacy data in
 Default); switching workspace changes visibility rather than moving records.
+
+**Personal workflows** (migration 125, `workflows.owner_user_id`) follow the
+skills/agents model. `POST /workflows` with `scope: "personal"` stamps the
+owner from the signed-in account; without `scope` a workflow is a workspace
+workflow, so existing clients, built-in tools and packs are unchanged. Anyone
+with `workflows.read` creates and changes their own; workspace workflows still
+need `workflows.write` (`beginWorkflowWrite`). Another account's personal
+workflow, its versions and triggers read as not found
+(`workflowVisibilityScope`, `businessReadScope` for `workflow_versions` /
+`triggers`); platform administrators can list them. Names are unique per scope;
+`GetWorkflowByName` prefers the caller's own, then the workspace's. References
+follow ownership: workspace agents, workflows and MCP servers may name only
+workspace workflows, personal ones also the writer's own
+(`workflowOwnedReference`). Runs, durable executions and triggers are admitted
+for the owner. `POST /workflows/{id}/publish` (`workflows.write`) copies a
+personal workflow into the workspace; `POST /workflows/{id}/duplicate` copies
+any visible workflow as `<name> N` (`NextWorkflowCopyName`), into the caller's
+personal workflows when they cannot write the workspace. Copies drop trigger
+IDs and aliases, so their triggers are created on first save, and carry no
+versions. Account deletion removes personal workflows with their versions and
+triggers. UI: Workflows page tabs All / Personal / Workspace, "Visible to" on
+create, duplicate and copy-to-workspace row actions. Regression:
+`TestWorkflowOwnershipPostgres`, `TestNextWorkflowCopyName`.
 
 Bots CRUD/start/stop/status and API token CRUD/usage/reset also use selected-
 workspace admission. Bot lifecycle helpers check the persisted workspace before

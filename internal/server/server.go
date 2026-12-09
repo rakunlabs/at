@@ -1013,6 +1013,8 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	apiGroup.GET("/v1/workflows/{id}", s.GetWorkflowAPI)
 	apiGroup.PUT("/v1/workflows/{id}", s.UpdateWorkflowAPI)
 	apiGroup.DELETE("/v1/workflows/{id}", s.DeleteWorkflowAPI)
+	apiGroup.POST("/v1/workflows/{id}/publish", s.PublishWorkflowAPI)
+	apiGroup.POST("/v1/workflows/{id}/duplicate", s.DuplicateWorkflowAPI)
 
 	// Workflow version management
 	apiGroup.GET("/v1/workflows/{id}/versions", s.ListWorkflowVersionsAPI)

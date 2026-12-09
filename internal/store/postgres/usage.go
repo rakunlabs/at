@@ -23,10 +23,16 @@ func applyUsageScope(ctx context.Context, where string, args []interface{}) (str
 		return where, args
 	}
 	cond := "workspace_id = $" + strconv.Itoa(len(args)+1)
-	if where == "" {
-		return " WHERE " + cond, append(args, a.WorkspaceID)
+	args = append(args, a.WorkspaceID)
+	// Members below workspace admin see only their own spend.
+	if user, own := analyticsUserScope(ctx); own {
+		cond += " AND user_id = $" + strconv.Itoa(len(args)+1)
+		args = append(args, user)
 	}
-	return where + " AND " + cond, append(args, a.WorkspaceID)
+	if where == "" {
+		return " WHERE " + cond, args
+	}
+	return where + " AND " + cond, args
 }
 
 // applyUsageFilter builds a WHERE clause and args ($1..) matching UsageFilter.

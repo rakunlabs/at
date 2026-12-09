@@ -498,7 +498,7 @@
         {/key}
       {:else if selection.kind === 'api'}
         {#if activeSection}
-          <div class="mx-auto w-full max-w-4xl px-5 pb-12 pt-8 sm:px-10">
+          <div class="mx-auto w-full max-w-6xl px-5 pb-12 pt-8 sm:px-10">
             <DocsPaneHeader
               title={activeSection.title}
               description={activeSection.description}
@@ -540,11 +540,11 @@
           <DocsPager prev={pager.prev} next={pager.next} />
         </div>
       {:else if guidesLoading}
-        <div class="mx-auto w-full max-w-4xl px-5 py-10 sm:px-10">
+        <div class="mx-auto w-full max-w-6xl px-5 py-10 sm:px-10">
           <p class="text-sm text-dark-text-muted">Loading guide…</p>
         </div>
       {:else}
-        <div class="mx-auto w-full max-w-4xl px-5 py-16 text-center sm:px-10">
+        <div class="mx-auto w-full max-w-6xl px-5 py-16 text-center sm:px-10">
           <BookOpen size={22} class="mx-auto text-dark-text-muted" aria-hidden="true" />
           <h1 class="mt-3 text-base font-semibold text-dark-text">Guide not found</h1>
           <p class="mt-1 text-sm leading-relaxed text-dark-text-muted">

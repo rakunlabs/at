@@ -83,7 +83,7 @@ func (p *Postgres) StartWorkflowRun(ctx context.Context, run service.WorkflowRun
 	owned := p.goqu.From(p.tableWorkflows).Select(
 		goqu.V(run.ID), goqu.C("workspace_id"), goqu.C("id"), goqu.V(run.OwnerUserID),
 		goqu.V(run.Source), goqu.V(run.TriggerID), goqu.V(service.WorkflowRunRunning),
-	).Where(goqu.Ex{"id": run.WorkflowID, "workspace_id": run.WorkspaceID})
+	).Where(goqu.Ex{"id": run.WorkflowID, "workspace_id": run.WorkspaceID, "owner_user_id": []string{"", run.OwnerUserID}})
 	res, err := p.goqu.Insert(p.executionTable("workflow_runs")).
 		Cols("id", "workspace_id", "workflow_id", "owner_user_id", "source", "trigger_id", "status").
 		FromQuery(owned).Executor().ExecContext(ctx)

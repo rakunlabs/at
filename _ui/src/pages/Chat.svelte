@@ -35,7 +35,7 @@
   import { isFeatureEnabled } from '@/lib/store/features.svelte';
   import { workspaceTransport } from '@/lib/api/transport';
   import { listSkills, type Skill } from '@/lib/api/skills';
-  import { listMCPSets, listMCPSetTools, callMCPSetTool, getMCPSetPrompt, type MCPSet } from '@/lib/api/mcp-sets';
+  import { listMCPSets, listMCPSetTools, callMCPSetTool, getMCPSetPrompt, type MCPSet, type MCPSetToolsResult } from '@/lib/api/mcp-sets';
   import {
     listLocalMCPServers,
     saveLocalMCPServers,
@@ -128,7 +128,7 @@
   } from '@/lib/api/media';
   import ConversationList from '@/lib/components/playground/ConversationList.svelte';
   import ShareDialog from '@/lib/components/playground/ShareDialog.svelte';
-  import { X, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo } from 'lucide-svelte';
+  import { X, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip } from 'lucide-svelte';
   import { onDestroy, untrack, tick } from 'svelte';
   import { push, router } from 'svelte-spa-router';
   import { callDeveloperTool, listDeveloperTools, type DeveloperToolDef } from '@/lib/api/developer-spaces';
@@ -606,6 +606,7 @@
   }
 
   function forgetLocalClient(server: LocalMCPServer) {
+    localToolCache.delete(server.id);
     for (const key of [...localClients.keys()]) {
       if (key.startsWith(`${server.id}|`)) localClients.delete(key);
     }
@@ -2106,7 +2107,19 @@
    * return rather than repeating "failed to fetch", which the reader cannot
    * act on.
    */
-  async function discoverLocalTools(server: LocalMCPServer): Promise<LocalMCPTool[]> {
+  function discoverLocalTools(server: LocalMCPServer): Promise<LocalMCPTool[]> {
+    // Toggling another tool source re-runs discovery; a server is not dialled
+    // again (nor its failure re-reported) until it is edited, disabled,
+    // re-approved or retried — those paths call forgetLocalClient.
+    let pending = localToolCache.get(server.id);
+    if (!pending) {
+      pending = dialLocalTools(server);
+      localToolCache.set(server.id, pending);
+    }
+    return pending;
+  }
+
+  async function dialLocalTools(server: LocalMCPServer): Promise<LocalMCPTool[]> {
     localStatus = { ...localStatus, [server.id]: { tools: [], error: '', hint: '', busy: true } };
     try {
       const client = await localClientFor(server);
@@ -2118,7 +2131,10 @@
 
       return tools;
     } catch (e: any) {
+      const failed = localToolCache.get(server.id);
       forgetLocalClient(server);
+      // Keep the failure cached; forgetLocalClient dropped it with the client.
+      if (failed) localToolCache.set(server.id, failed);
       localStatus = {
         ...localStatus,
         [server.id]: { tools: [], error: e?.message || 'could not be reached', hint: e?.hint || '', busy: false },
@@ -2127,8 +2143,36 @@
     }
   }
 
+  /** Reconnects one local MCP server (the retry action next to a failure). */
+  function retryLocalServer(server: LocalMCPServer) {
+    forgetLocalClient(server);
+    void discoverTools();
+  }
+
   /** Discover tools from MCP sets, enabled builtins, and frontend tools. Build the dispatch map. */
   let toolDiscoveryVersion = 0;
+  // Per-page caches of discovered tool lists. Selecting one source must not
+  // reconnect every other selected MCP set or local server. Failures are
+  // cached too, so a broken server is not re-dialled (and re-reported) on
+  // every click; the Retry action next to the failure clears its entry.
+  const mcpSetToolCache = new Map<string, Promise<MCPSetToolsResult>>();
+  const localToolCache = new Map<string, Promise<LocalMCPTool[]>>();
+
+  function mcpSetTools(setName: string): Promise<MCPSetToolsResult> {
+    let pending = mcpSetToolCache.get(setName);
+    if (!pending) {
+      pending = listMCPSetTools(setName);
+      mcpSetToolCache.set(setName, pending);
+    }
+    return pending;
+  }
+
+  /** Reconnects one MCP set (the retry action next to a failure). */
+  function retryMCPSet(setName: string) {
+    mcpSetToolCache.delete(setName);
+    void discoverTools();
+  }
+
   function refreshTools() {
     workbenchChanged();
     return discoverTools();
@@ -2159,11 +2203,21 @@
       // are no longer discovered here — register the server as an MCP set so it
       // carries credentials and execution admission with it.
 
-      // 2. Discover MCP Set tools (server-side resolution)
-      for (const setName of selections.mcp_sets) {
-        mcpSetStatus = { ...mcpSetStatus, [setName]: { tools: [], warnings: [], error: '', busy: true } };
+      // 2. Discover MCP Set tools (server-side resolution). All sets are
+      // requested at once; already discovered sets come from the cache.
+      const freshSets = new Set<string>();
+      const setRequests = selections.mcp_sets.map(setName => {
+        if (!mcpSetToolCache.has(setName)) {
+          freshSets.add(setName);
+          mcpSetStatus = { ...mcpSetStatus, [setName]: { tools: [], warnings: [], error: '', busy: true } };
+        }
+        const request = mcpSetTools(setName);
+        request.catch(() => {});
+        return request;
+      });
+      for (const [i, setName] of selections.mcp_sets.entries()) {
         try {
-          const res = await listMCPSetTools(setName);
+          const res = await setRequests[i];
           if (version !== toolDiscoveryVersion) return;
           mcpSetStatus = {
             ...mcpSetStatus,
@@ -2197,7 +2251,7 @@
           if (version !== toolDiscoveryVersion) return;
           const message = e?.response?.data?.message || e.message || 'failed to discover tools';
           mcpSetStatus = { ...mcpSetStatus, [setName]: { tools: [], warnings: [], error: message, busy: false } };
-          addToast(`MCP Set "${setName}": ${message}`, 'alert');
+          if (freshSets.has(setName)) addToast(`MCP Set "${setName}": ${message}`, 'alert');
         }
       }
 
@@ -2705,6 +2759,7 @@
   async function beginLocalApproval(server: LocalMCPServer) {
     localApprovalFor = server;
     localApprovalTools = [];
+    forgetLocalClient(server);
     try {
       localApprovalTools = await discoverLocalTools(server);
     } catch {
@@ -2951,7 +3006,12 @@
     // A command bound to a model runs that one message on it, then hands the
     // conversation back to the model it was on.
     if (custom.model && custom.model !== selectedModel) {
-      if (!models.includes(custom.model)) { addToast(`/${name} uses ${custom.model}, which is not available.`, 'alert'); userInput = `/${name}${args ? ' ' + args : ''}`; return true; }
+      if (!models.includes(custom.model)) {
+        const hint = custom.scope === 'workspace' && !custom.can_edit ? ' Copy it to your commands (tools → Commands → copy to me) and choose a model you can use.' : '';
+        addToast(`/${name} uses ${custom.model}, which is not available.${hint}`, 'alert');
+        userInput = `/${name}${args ? ' ' + args : ''}`;
+        return true;
+      }
       selectedModel = custom.model;
     }
     const items = [...queuedMessages, queuedMessage(text, [])];
@@ -4655,6 +4715,7 @@
                   {#if selectedMCPSetNames.includes(mcpSet.name) && !status?.busy && (status?.error || status?.warnings.length)}
                     <p role="status" class="basis-full text-red-400">
                       {mcpSet.name}: {status.error || status.warnings[0]}
+                      <button type="button" class="ml-2 underline text-dark-text-secondary hover:text-dark-text" onclick={() => retryMCPSet(mcpSet.name)}>Retry</button>
                     </p>
                   {/if}
                 {/each}
@@ -4888,7 +4949,9 @@
                       </p>
                     {/if}
                     {#if status?.error}
-                      <p class="mt-1 text-red-400">{status.error}</p>
+                      <p class="mt-1 text-red-400">{status.error}
+                        {#if approved}<button type="button" class="ml-2 underline text-dark-text-secondary hover:text-dark-text" onclick={() => retryLocalServer(server)}>Retry</button>{/if}
+                      </p>
                       {#if status.hint}
                         <p class="mt-0.5 text-dark-text-muted">{status.hint}</p>
                       {/if}
@@ -5150,7 +5213,7 @@
               <span class="h-px flex-1 bg-dark-border"></span>
             </div>
           {/if}
-          <div class={['group mb-4 min-w-0 px-4 sm:px-[22px]', meta[i]?.compaction ? 'border-l border-[var(--oc-violet)]' : '']}>
+          <div class={['group relative min-w-0 px-4 sm:px-[22px]', closesTurn || !finished ? 'mb-4' : 'mb-1', meta[i]?.compaction ? 'border-l border-[var(--oc-violet)]' : '']}>
             {#if meta[i]?.compaction}
               <details class="text-dark-text-secondary">
                 <summary class="cursor-pointer text-[var(--oc-violet)] focus-visible:outline-1 focus-visible:outline-accent">summary · {messageText(msg.content).length.toLocaleString()} chars</summary>
@@ -5165,7 +5228,7 @@
             {/if}
             <!-- Results remain attached to their originating call. -->
             {#if msg.tool_calls && msg.tool_calls.length > 0}
-              <div class="my-2.5 min-w-0">
+              <div class={['min-w-0', messageText(msg.content).trim() ? 'my-2.5' : 'my-0.5']}>
                 {#each msg.tool_calls as tc}
                   {@const source = toolSourceMap[tc.function.name]}
                   {#if pendingQuestion && ((activeTool?.messageIndex === i && activeTool?.callID === tc.id) || storedQuestionCallId === tc.id) && tc.function.name === 'question'}
@@ -5192,23 +5255,31 @@
                 {/each}
               </div>
             {/if}
-            <div class={['flex flex-wrap items-center gap-x-[1ch] text-dark-text-faint', closesTurn ? 'mt-2' : 'mt-0.5']}>
-              {#if closesTurn}
+            {#if closesTurn}
+              <div class="mt-2 flex flex-wrap items-center gap-x-[1ch] text-dark-text-faint">
                 <span class="text-accent" aria-hidden="true">▣</span>
                 <span class="text-dark-text">{activePresetName || 'Chat'}</span>
                 <span aria-hidden="true">·</span>
                 <span class="text-dark-text-muted">{@render modelBadge(i)}</span>
                 {#if meta[i]?.created_at}<span aria-hidden="true">·</span>{/if}
-              {/if}
-              {#if closesTurn || meta[i]?.created_at}
-                <span class={closesTurn ? '' : 'opacity-0 group-hover:opacity-100'}>{@render messageTime(i)}</span>
-              {/if}
-              <span class="ml-[1ch] flex gap-[2ch]">
+                {@render messageTime(i)}
+                <span class="ml-[1ch] flex gap-[2ch]">
+                  {@render copyAction(i)}
+                  {@render rawToggle(i)}
+                  {@render forkAction(i)}
+                </span>
+              </div>
+            {:else}
+              <!-- Intermediate steps (tool calls) take no row of their own:
+                   time and actions float at the top right on hover, so
+                   consecutive tool steps stay packed together. -->
+              <div class="pointer-events-none absolute right-4 top-0 z-10 flex items-center gap-[2ch] bg-dark-base pl-[1ch] text-dark-text-faint opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-has-[:focus-visible]:pointer-events-auto group-has-[:focus-visible]:opacity-100 sm:right-[22px]">
+                {@render messageTime(i)}
                 {@render copyAction(i)}
                 {@render rawToggle(i)}
                 {@render forkAction(i)}
-              </span>
-            </div>
+              </div>
+            {/if}
           </div>
         {/if}
         <!-- Tool messages are rendered in the originating assistant's cards. -->
@@ -5426,9 +5497,9 @@
           onclick={() => fileInput?.click()}
           disabled={models.length === 0}
           aria-label="Attach files"
-          title={`Attach files — paste or drop works too. This model reads: ${acceptedInputs ? acceptedInputs.join(', ') : 'unknown (the provider decides)'}. Text files are sent as text to any model.`}
-          class="oc-link shrink-0 disabled:opacity-40 focus-visible:outline-1 focus-visible:outline-accent"
-        >+ attach</button>
+          title={`Attach — paste or drop works too. This model reads: ${acceptedInputs ? acceptedInputs.join(', ') : 'unknown (the provider decides)'}. Text files are sent as text to any model.`}
+          class="oc-link shrink-0 inline-flex items-center gap-1 disabled:opacity-40 focus-visible:outline-1 focus-visible:outline-accent"
+        ><Paperclip size={14} aria-hidden="true" /></button>
         <VoiceInput compact contextKey={voiceContext} disabled={models.length === 0} bind:recording={chatRecording} bind:transcribing={chatTranscribing} ontext={text => { userInput = (userInput ? userInput + ' ' : '') + text; }} />
         {#if streaming}
           <button

@@ -2,8 +2,10 @@
   import { push } from 'svelte-spa-router';
   import { storeNavbar } from '@/lib/store/store.svelte';
   import { addToast } from '@/lib/store/toast.svelte';
-  import { listWorkflows, createWorkflow, deleteWorkflow, getWorkflow, runWorkflowStream, type Workflow, type WorkflowNode, type WorkflowStreamEvent } from '@/lib/api/workflows';
-  import { Plus, RefreshCw, Trash2, Pencil, Play, Workflow as WorkflowIcon, Copy, X, Loader2, SquareCheck, AlertTriangle } from 'lucide-svelte';
+  import { listWorkflows, createWorkflow, deleteWorkflow, getWorkflow, publishWorkflow, duplicateWorkflow, runWorkflowStream, type Workflow, type WorkflowNode, type WorkflowStreamEvent } from '@/lib/api/workflows';
+  import { Plus, RefreshCw, Trash2, Pencil, Play, Workflow as WorkflowIcon, Copy, X, Loader2, SquareCheck, AlertTriangle, CopyPlus, Upload } from 'lucide-svelte';
+  import { can } from '@/lib/store/workspace.svelte';
+  import { isNativeAdmin, storeAuth } from '@/lib/store/auth.svelte';
   import { formatDateTime, formatUTCDateTime } from '@/lib/helper/format';
   import { toggleSort, buildSortParam } from '@/lib/helper/sort';
   import DataTable from '@/lib/components/DataTable.svelte';
@@ -23,7 +25,22 @@
   let searchQuery = $state('');
   let sorts = $state<SortEntry[]>([{ field: 'updated_at', desc: true }]);
 
+  // Which workflows the list shows. Personal workflows are visible only to
+  // their owner; workspace ones to everyone with workflows.read.
+  type ScopeTab = 'all' | 'personal' | 'workspace';
+  let scopeTab = $state<ScopeTab>('all');
+  let mayWriteWorkspace = $derived(isNativeAdmin() || can('workflows.write'));
+  let myId = $derived(storeAuth.identity?.subject ?? '');
+
+  function selectScope(tab: ScopeTab) {
+    if (scopeTab === tab) return;
+    scopeTab = tab;
+    offset = 0;
+    loadWorkflows();
+  }
+
   // Create form state
+  let newScope = $state<'personal' | 'workspace'>('personal');
   let showCreateForm = $state(false);
   let newName = $state('');
   let newDescription = $state('');
@@ -37,6 +54,8 @@
     try {
       const params: any = { _offset: offset, _limit: limit };
       if (searchQuery) params['name[like]'] = `%${searchQuery}%`;
+      if (scopeTab === 'workspace') params.owner_user_id = '';
+      else if (scopeTab === 'personal') params.owner_user_id = myId || '[none]';
       const sortParam = buildSortParam(sorts);
       if (sortParam) params._sort = sortParam;
       const res = await listWorkflows(params);
@@ -77,6 +96,7 @@
       const wf = await createWorkflow({
         name: newName.trim(),
         description: newDescription.trim(),
+        scope: mayWriteWorkspace ? newScope : 'personal',
         graph: { nodes: [], edges: [] },
       });
       addToast(`Workflow "${wf.name}" created`, 'info');
@@ -88,6 +108,34 @@
       addToast(e?.response?.data?.message || 'Failed to create workflow', 'alert');
     } finally {
       creating = false;
+    }
+  }
+
+  let copyingId = $state<string | null>(null);
+
+  async function handleDuplicate(wf: Workflow) {
+    copyingId = wf.id;
+    try {
+      const copy = await duplicateWorkflow(wf.id);
+      addToast(`Created "${copy.name}"${copy.scope === 'personal' && wf.scope !== 'personal' ? ' in your personal workflows' : ''}`, 'info');
+      await loadWorkflows();
+    } catch (e: any) {
+      addToast(e?.response?.data?.message || 'Failed to duplicate workflow', 'alert');
+    } finally {
+      copyingId = null;
+    }
+  }
+
+  async function handlePublish(wf: Workflow) {
+    copyingId = wf.id;
+    try {
+      const copy = await publishWorkflow(wf.id);
+      addToast(`Copied "${copy.name}" to the workspace. Your personal workflow is unchanged.`, 'info');
+      await loadWorkflows();
+    } catch (e: any) {
+      addToast(e?.response?.data?.message || 'Failed to copy the workflow to the workspace', 'alert');
+    } finally {
+      copyingId = null;
     }
   }
 
@@ -288,6 +336,17 @@
         </div>
       </div>
 
+      <div role="tablist" aria-label="Workflow scope" class="mb-4 flex gap-0 border-b border-dark-border">
+        {#each [['all', 'All'], ['personal', 'Personal'], ['workspace', 'Workspace']] as [tab, label]}
+          <button
+            role="tab"
+            aria-selected={scopeTab === tab}
+            onclick={() => selectScope(tab as ScopeTab)}
+            class={['-mb-px border-b-2 px-3 py-1.5 text-xs font-medium', scopeTab === tab ? 'border-accent text-dark-text' : 'border-transparent text-dark-text-muted hover:text-dark-text']}
+          >{label}</button>
+        {/each}
+      </div>
+
       <!-- Create Form -->
       {#if showCreateForm}
         <div class="border border-dark-border mb-6 bg-dark-surface overflow-hidden">
@@ -319,6 +378,22 @@
                   class="col-span-3 border border-dark-border-subtle bg-dark-elevated px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-dark-border-subtle text-dark-text placeholder:text-dark-text-muted"
                 />
               </label>
+            </div>
+            <div class="grid grid-cols-4 gap-3 items-center">
+              <label class="contents">
+                <span class="text-sm font-medium text-dark-text-secondary">Visible to</span>
+                <select
+                  bind:value={newScope}
+                  disabled={!mayWriteWorkspace}
+                  class="col-span-3 border border-dark-border-subtle bg-dark-elevated px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 text-dark-text disabled:opacity-60"
+                >
+                  <option value="personal">Only me (personal)</option>
+                  <option value="workspace">Workspace</option>
+                </select>
+              </label>
+              {#if !mayWriteWorkspace}
+                <span class="col-span-3 col-start-2 text-[11px] text-dark-text-muted">Workspace workflows need the workflows.write permission; yours will be personal.</span>
+              {/if}
             </div>
             <div class="flex justify-end gap-2 pt-3 border-t border-dark-border">
               <button
@@ -371,6 +446,9 @@
                   class="text-left font-medium text-accent-text hover:text-accent hover:underline block"
                 >
                   {wf.name}
+                  {#if wf.scope === 'personal'}
+                    <span class="ml-1 border border-dark-border-subtle px-1 text-[10px] font-normal text-dark-text-muted" title={wf.owner_user_id === myId ? 'Only you can see this workflow' : `Personal workflow of ${wf.owner_user_id}`}>personal</span>
+                  {/if}
                 </button>
                 <div class="flex items-center gap-1 text-[10px] text-dark-text-muted mt-0.5 group">
                   <span class="font-mono">{wf.id}</span>
@@ -408,6 +486,24 @@
                 >
                   <Pencil size={14} />
                 </button>
+                <button
+                  onclick={() => handleDuplicate(wf)}
+                  disabled={copyingId === wf.id}
+                  class="p-1.5 hover:bg-dark-elevated text-dark-text-muted hover:text-dark-text disabled:opacity-40"
+                  title={wf.scope === 'personal' || mayWriteWorkspace ? 'Duplicate' : 'Duplicate into your personal workflows'}
+                >
+                  <CopyPlus size={14} />
+                </button>
+                {#if wf.scope === 'personal' && wf.owner_user_id === myId && mayWriteWorkspace}
+                  <button
+                    onclick={() => handlePublish(wf)}
+                    disabled={copyingId === wf.id}
+                    class="p-1.5 hover:bg-dark-elevated text-dark-text-muted hover:text-dark-text disabled:opacity-40"
+                    title="Copy to workspace workflows"
+                  >
+                    <Upload size={14} />
+                  </button>
+                {/if}
                 {#if deletingId === wf.id}
                   <span class="text-xs text-red-400 mr-1">Delete?</span>
                   <button

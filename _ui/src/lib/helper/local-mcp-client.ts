@@ -156,10 +156,11 @@ export class LocalMCPClient {
       if (this.signal?.aborted) {
         throw new LocalMCPError('unreachable', 'cancelled');
       }
-      const reason = (e as Error)?.name === 'AbortError'
-        ? `no response within ${Math.round(this.timeoutMs / 1000)}s`
-        : 'could not be reached from this browser';
-      throw new LocalMCPError('blocked', `${this.url} ${reason}`, CORS_HINT);
+      if ((e as Error)?.name === 'AbortError') {
+        throw new LocalMCPError('unreachable', `${this.url} did not answer within ${Math.round(this.timeoutMs / 1000)}s`, 'Check that the server is running and not stuck; a long-running tool may need a longer timeout.');
+      }
+      const d = await diagnoseFetchFailure(this.url, this.fetchImpl);
+      throw new LocalMCPError(d.kind, d.message, d.hint);
     } finally {
       clearTimeout(timer);
       this.signal?.removeEventListener('abort', abort);
@@ -174,7 +175,12 @@ export class LocalMCPClient {
     if (res.status === 202 || res.status === 204) return null;
     if (!res.ok) {
       const text = await safeText(res);
-      throw new LocalMCPError('protocol', `HTTP ${res.status} from ${this.url}${text ? `: ${text}` : ''}`);
+      const hint = res.status === 401 || res.status === 403
+        ? 'The server refused the credentials: check the Authorization header or token configured for this server.'
+        : res.status === 404 || res.status === 405
+          ? 'The URL is used exactly as entered: check the endpoint path (often ends in /mcp).'
+          : '';
+      throw new LocalMCPError('protocol', `HTTP ${res.status} from ${this.url}${text ? `: ${text.slice(0, 500)}` : ''}`, hint);
     }
 
     const message = await decodeBody(res);
@@ -254,4 +260,56 @@ export async function probeReachable(url: string, fetchImpl: typeof fetch = fetc
   } catch {
     return false;
   }
+}
+
+function isLoopbackHost(host: string): boolean {
+  const h = host.replace(/^\[|\]$/g, '').toLowerCase();
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127\./.test(h);
+}
+
+export interface FetchFailureDiagnosis {
+  kind: LocalMCPFailure;
+  message: string;
+  hint: string;
+}
+
+/**
+ * Turns a bare `TypeError: Failed to fetch` into the actual cause where the
+ * browser lets us tell: an invalid URL, mixed content (an https page calling
+ * plain http), nothing answering at the address, or a server that answered but
+ * refused this page (CORS). Only the last case gets the CORS header advice.
+ */
+export async function diagnoseFetchFailure(
+  rawUrl: string,
+  fetchImpl: typeof fetch = fetch,
+  pageProtocol: string = typeof location !== 'undefined' ? location.protocol : 'https:',
+): Promise<FetchFailureDiagnosis> {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return { kind: 'unreachable', message: `"${rawUrl}" is not a valid URL`, hint: 'Use the full address, e.g. http://localhost:3000/mcp.' };
+  }
+  if (pageProtocol === 'https:' && url.protocol === 'http:' && !isLoopbackHost(url.hostname)) {
+    return {
+      kind: 'blocked',
+      message: `${rawUrl} uses plain http, which the browser blocks on this https page (mixed content)`,
+      hint: 'Serve the MCP server over https, or use localhost/127.0.0.1 if it runs on this computer.',
+    };
+  }
+  if (!(await probeReachable(rawUrl, fetchImpl))) {
+    const cert = url.protocol === 'https:'
+      ? ' If it uses a self-signed certificate, open the URL in a new tab and accept it, or trust it on this device.'
+      : '';
+    return {
+      kind: 'unreachable',
+      message: `Nothing answered at ${rawUrl}`,
+      hint: `Check that the server is running and that the host, port and path are correct.${cert}`,
+    };
+  }
+  return {
+    kind: 'blocked',
+    message: `${rawUrl} answered but the browser blocked the response (CORS)`,
+    hint: CORS_HINT,
+  };
 }

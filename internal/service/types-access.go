@@ -73,6 +73,15 @@ func KnownAccessCapability(key string) (AccessCapability, bool) {
 	return AccessCapability{}, false
 }
 
+// AnalyticsOwnOnly reports whether Usage and Traces reads must be limited to
+// the principal's own records. Platform administrators and workspace
+// admins/owners see the whole workspace; everyone else, even with usage.read
+// or traces.read granted through a bundle, sees only rows stamped with their
+// own user ID (unattributed rows included in the hidden set).
+func (a AccessPrincipal) AnalyticsOwnOnly() bool {
+	return !a.PlatformAdmin && WorkspaceRoleRank(a.Role) < WorkspaceRoleRank("admin")
+}
+
 func WorkspaceRoleRank(role string) int {
 	switch role {
 	case "viewer":

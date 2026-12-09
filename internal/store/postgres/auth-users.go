@@ -45,6 +45,8 @@ var authUserDeletionTables = []struct {
 	{"channel_developer_state", "user_id"},
 	{"channel_push_subscriptions", "user_id"},
 	{"agents", "owner_user_id"},
+	// Personal workflows; versions and triggers go with them by cascade.
+	{"workflows", "owner_user_id"},
 	{"tokens", "owner_user_id"},
 	{"routing_profiles", "owner_user_id"},
 	{"providers", "owner_user_id"},
@@ -111,6 +113,12 @@ func (p *Postgres) DeleteAuthUser(ctx context.Context, id string) (bool, error) 
 		goqu.And(goqu.Ex{"member_kind": service.ChannelMemberAgent}, goqu.C("member_id").In(personalAgents)),
 	)).Executor().ExecContext(ctx); err != nil {
 		return false, fmt.Errorf("delete auth user channel memberships: %w", err)
+	}
+	for _, child := range []string{"triggers", "workflow_versions"} {
+		personalWorkflows := p.goqu.From(p.workspaceTable("workflows")).Select("id").Where(goqu.Ex{"owner_user_id": id})
+		if _, err := tx.Delete(p.workspaceTable(child)).Where(goqu.C("workflow_id").In(personalWorkflows)).Executor().ExecContext(ctx); err != nil {
+			return false, fmt.Errorf("delete auth user personal workflow %s: %w", child, err)
+		}
 	}
 	for _, t := range authUserDeletionTables {
 		if _, err := tx.Delete(p.workspaceTable(t.table)).Where(goqu.Ex{t.column: id}).Executor().ExecContext(ctx); err != nil {

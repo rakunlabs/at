@@ -9,6 +9,9 @@ import (
 	"image/jpeg"
 	"image/png"
 	"net/http"
+
+	// Registers WebP with image.Decode for previews and media thumbnails.
+	_ "golang.org/x/image/webp"
 )
 
 // imagePreviewMaxSide bounds the longest side of the preview a calling model
@@ -18,9 +21,13 @@ const imagePreviewMaxSide = 768
 
 // imagePreview returns a downscaled copy for inline display. Opaque images
 // become JPEG; images with transparency stay PNG so a cutout still looks like
-// one. Anything that cannot be decoded (WebP, for instance) is returned
-// unchanged.
+// one. Anything that cannot be decoded is returned unchanged.
 func imagePreview(data []byte) ([]byte, string) {
+	return imageScaled(data, imagePreviewMaxSide)
+}
+
+// imageScaled is imagePreview with a caller-chosen longest side.
+func imageScaled(data []byte, maxSide int) ([]byte, string) {
 	original := http.DetectContentType(data)
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -32,8 +39,8 @@ func imagePreview(data []byte) ([]byte, string) {
 		return data, original
 	}
 	scale := 1.0
-	if longest := max(w, h); longest > imagePreviewMaxSide {
-		scale = float64(imagePreviewMaxSide) / float64(longest)
+	if longest := max(w, h); longest > maxSide {
+		scale = float64(maxSide) / float64(longest)
 	}
 	dw, dh := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
 	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))

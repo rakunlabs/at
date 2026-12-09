@@ -303,10 +303,30 @@
     }
   }
 
+  // Scope tabs, like Workflows and Skills: whose agents the list shows.
+  type ScopeTab = 'all' | 'personal' | 'workspace' | 'global';
+  let scopeTab = $state<ScopeTab>('all');
+  let scopeCounts = $derived.by(() => {
+    const counts = { all: agents.length, personal: 0, workspace: 0, global: 0, others: 0 };
+    for (const a of agents) counts[agentTab(a)]++;
+    return counts;
+  });
+  // Administrators also see other accounts' personal agents; those appear
+  // only under All, so "My agents" is exactly the signed-in account's own.
+  function agentTab(a: Agent): 'personal' | 'workspace' | 'global' | 'others' {
+    if (a.scope === 'personal') return a.owner_user_id && a.owner_user_id !== storeAuth.identity?.subject ? 'others' : 'personal';
+    return a.scope === 'global' ? 'global' : 'workspace';
+  }
+  function selectScope(tab: ScopeTab) {
+    scopeTab = tab;
+    offset = 0;
+  }
+
   let filteredAgents = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return agents;
-    return agents.filter((a) => {
+    const inTab = scopeTab === 'all' ? agents : agents.filter(a => agentTab(a) === scopeTab);
+    if (!q) return inTab;
+    return inTab.filter((a) => {
       const hay = [
         a.name,
         a.config.group,
@@ -1179,6 +1199,18 @@
 
       <!-- Agent list -->
       {#if !showForm}
+        <div role="tablist" aria-label="Agent scope" class="mb-4 flex gap-0 border-b border-dark-border">
+          {#each [['all', 'All'], ['personal', 'My agents'], ['workspace', 'Workspace'], ['global', 'Global']] as [tab, label]}
+            {#if tab !== 'global' || scopeCounts.global > 0}
+              <button
+                role="tab"
+                aria-selected={scopeTab === tab}
+                onclick={() => selectScope(tab as ScopeTab)}
+                class={['-mb-px border-b-2 px-3 py-1.5 text-xs font-medium', scopeTab === tab ? 'border-accent text-dark-text' : 'border-transparent text-dark-text-muted hover:text-dark-text']}
+              >{label} <span class="text-dark-text-faint">{scopeCounts[tab as ScopeTab]}</span></button>
+            {/if}
+          {/each}
+        </div>
         <DataTable
           error={page.list.error('Agents')}
           onretry={loadData}

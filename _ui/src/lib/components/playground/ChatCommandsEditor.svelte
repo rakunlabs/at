@@ -38,8 +38,24 @@
 
   function edit(c: ChatCommand) {
     confirmDelete = '';
+    copyNote = '';
     draft = { id: c.id, scope: c.scope, name: c.name, description: c.description ?? '', template: c.template, model: c.model ?? '' };
   }
+
+  /** Opens a new command prefilled from c in the other list: share a personal
+   * one with the workspace, or keep an editable copy of a shared one. The
+   * original is left as it is. */
+  function copyTo(c: ChatCommand, scope: Draft['scope']) {
+    confirmDelete = '';
+    // A copy taken from a shared command may name a model this account cannot
+    // use (another member's personal provider); start it on the conversation's
+    // model and let the person choose their own.
+    const usable = !c.model || models.includes(c.model);
+    copyNote = usable ? '' : `The original uses ${c.model}, which you cannot use. Choose a model for your copy, or keep the conversation's model.`;
+    draft = { id: '', scope, name: c.name, description: c.description ?? '', template: c.template, model: usable ? c.model ?? '' : '' };
+  }
+
+  let copyNote = $state('');
 
   async function save() {
     if (!draft || saving || nameProblem) return;
@@ -105,7 +121,18 @@
             <li class="flex items-baseline gap-[2ch] py-1.5">
               <span class="shrink-0 text-dark-text">/{c.name}</span>
               <span class="min-w-0 flex-1 truncate text-dark-text-muted" title={c.template}>{c.description || c.template.split('\n')[0]}</span>
-              {#if c.model}<span class="hidden shrink-0 text-dark-text-faint sm:inline">{c.model}</span>{/if}
+              {#if c.model}
+                {#if models.includes(c.model)}
+                  <span class="hidden shrink-0 text-dark-text-faint sm:inline">{c.model}</span>
+                {:else}
+                  <span class="shrink-0 text-[var(--oc-peach)]" title={`${c.model} is not available to you. Copy the command to choose your own model.`}>model not available</span>
+                {/if}
+              {/if}
+              {#if c.scope === 'personal'}
+                <button onclick={() => copyTo(c, 'workspace')} disabled={saving} title="Share a copy with everyone in this workspace" class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent">share</button>
+              {:else if !c.can_edit}
+                <button onclick={() => copyTo(c, 'personal')} disabled={saving} title="Keep your own editable copy" class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent">copy to me</button>
+              {/if}
               {#if c.can_edit}
                 <button onclick={() => edit(c)} disabled={saving} class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent">edit</button>
                 <button onclick={() => remove(c)} disabled={saving} class={['shrink-0 focus-visible:outline-1 focus-visible:outline-accent', confirmDelete === c.id ? 'text-[var(--oc-red)]' : 'oc-link']}>{confirmDelete === c.id ? 'confirm delete' : 'delete'}</button>
@@ -151,6 +178,7 @@
           {#each models as model}<option value={model}>{model}</option>{/each}
         </select>
         <span class="mt-1 block text-dark-text-faint">A chosen model answers this one message; the conversation then continues on its own model.</span>
+        {#if copyNote && !draft.id}<span role="status" class="mt-1 block text-[var(--oc-peach)]">{copyNote}</span>{/if}
       </label>
       <div class="flex gap-2">
         <button type="submit" disabled={saving || !draft.name.trim() || !draft.template.trim() || !!nameProblem} class="bg-accent px-3 py-1.5 text-sm text-dark-base hover:bg-accent-hover disabled:opacity-30">{draft.id ? 'Save changes' : draft.scope === 'workspace' ? 'Share command' : 'Save command'}</button>
@@ -158,6 +186,6 @@
       </div>
     </form>
   {:else}
-    <button onclick={() => { confirmDelete = ''; draft = empty(); }} class="border border-dark-border-subtle px-3 py-1.5 text-sm text-dark-text-secondary hover:bg-dark-elevated">New command</button>
+    <button onclick={() => { confirmDelete = ''; copyNote = ''; draft = empty(); }} class="border border-dark-border-subtle px-3 py-1.5 text-sm text-dark-text-secondary hover:bg-dark-elevated">New command</button>
   {/if}
 </div>

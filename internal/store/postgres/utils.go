@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/doug-martin/goqu/v9"
+	"github.com/doug-martin/goqu/v9/exp"
 	"github.com/rakunlabs/query"
 	"github.com/rakunlabs/query/adapter/adaptergoqu"
 )
@@ -14,11 +15,26 @@ func (p *Postgres) buildListQuery(
 	q *query.Query,
 	cols ...interface{},
 ) (string, uint64, error) {
+	return p.buildListQueryWhere(ctx, table, q, nil, cols...)
+}
+
+// buildListQueryWhere is buildListQuery with an additional fixed condition
+// applied before filters, counting and pagination.
+func (p *Postgres) buildListQueryWhere(
+	ctx context.Context,
+	table any,
+	q *query.Query,
+	extra exp.Expression,
+	cols ...any,
+) (string, uint64, error) {
 	scope, err := p.businessReadScope(ctx, table)
 	if err != nil {
 		return "", 0, err
 	}
 	ds := p.goqu.From(table).Where(scope)
+	if extra != nil {
+		ds = ds.Where(extra)
+	}
 
 	// 1. Calculate Total Count (applying only Where)
 	countDs := ds
