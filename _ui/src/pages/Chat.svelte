@@ -108,6 +108,9 @@
     playgroundRoute,
     playgroundTitleFrom,
     truncatePlaygroundMessages,
+    listPlaygroundBranches,
+    activatePlaygroundBranch,
+    type PlaygroundBranch,
     getPlaygroundDefaults,
     savePlaygroundDefaults,
     listChatPresets,
@@ -137,6 +140,9 @@
   import { FEATURE_DEVELOPER_SPACES } from '@/lib/api/features';
   import VoiceInput from '@/lib/components/VoiceInput.svelte';
   import MessageContent from '@/lib/components/playground/MessageContent.svelte';
+  import ArtifactPanel from '@/lib/components/playground/ArtifactPanel.svelte';
+  import { applyArtifactCall, artifactEditPreamble, artifactIdForCall, collectArtifacts, isArtifactTool, latestVersion, splitArtifactEdits, type ArtifactEdit } from '@/lib/helper/chat-artifacts';
+  import { branchPosition, branchTarget } from '@/lib/helper/chat-branches';
   import McpElicitation from '@/lib/components/McpElicitation.svelte';
   import { latestTodos, normalizeTodos, type TodoItem } from '@/lib/helper/chat-todos';
   import CommandPalette, { type PaletteGroup } from '@/lib/components/playground/CommandPalette.svelte';
@@ -313,6 +319,62 @@
             custom: { type: 'boolean', description: 'Allow typing a custom answer (default true)' },
           },
           required: ['question', 'options'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'artifact_create',
+        description: 'Create an artifact: a self-contained document shown to the user in a side panel with a live preview, where they can read, edit and download it. Use it for content the user will reuse or iterate on (a web page or small app, an SVG, a diagram, a long document, a complete code file), not for short snippets or explanations, which belong in your reply. Types: html (one complete HTML file with inline CSS/JS; it runs in a sandbox and may load scripts from public CDNs), svg, mermaid (diagram source without fences), markdown (a document), code (set language). Afterwards mention the artifact briefly in your reply instead of repeating its content.',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'Short title shown to the user' },
+            type: { type: 'string', enum: ['html', 'svg', 'mermaid', 'markdown', 'code'] },
+            language: { type: 'string', description: 'For type code: the language, e.g. python, typescript, go' },
+            content: { type: 'string', description: 'The complete content' },
+            id: { type: 'string', description: 'Optional id (lowercase letters, digits, dashes); generated from the title when omitted' },
+          },
+          required: ['title', 'type', 'content'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'artifact_update',
+        description: 'Change an existing artifact, creating a new version. Prefer edits for small changes: each old_text must occur exactly once in the current content and is replaced by new_text, applied in order. Pass content instead to replace the whole artifact. The user may have edited the artifact in the canvas; their content then arrives in their message, or read it with artifact_read.',
+        parameters: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'The artifact id' },
+            edits: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { old_text: { type: 'string' }, new_text: { type: 'string' } },
+                required: ['old_text', 'new_text'],
+              },
+            },
+            content: { type: 'string', description: 'Full replacement content' },
+            title: { type: 'string', description: 'New title (optional)' },
+          },
+          required: ['id'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'artifact_read',
+        description: 'Read an artifact of this chat. Without id, lists the artifacts. Returns the latest version unless a version number is given.',
+        parameters: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            version: { type: 'number' },
+          },
         },
       },
     },
@@ -1021,6 +1083,48 @@
   let pendingQuestion = $state<PendingQuestion | null>(null);
   let questionSelections = $state<string[]>([]);
 
+  // Artifacts are rebuilt from the transcript; canvas edits wait here until
+  // they are sent with the next message.
+  let pendingArtifactEdits = $state<ArtifactEdit[]>([]);
+  let openArtifactId = $state('');
+  let openArtifactVersion = $state(0);
+  let sentArtifacts = $derived(collectArtifacts(messages));
+  let artifacts = $derived(pendingArtifactEdits.length ? collectArtifacts(messages, pendingArtifactEdits) : sentArtifacts);
+  let openArtifact = $derived(openArtifactId ? artifacts.get(openArtifactId) ?? null : null);
+
+  function showArtifact(id: string, version = 0) {
+    const artifact = artifacts.get(id);
+    if (!artifact) return;
+    openArtifactId = id;
+    openArtifactVersion = version || artifact.versions.length;
+  }
+
+  function editArtifact(id: string, content: string) {
+    pendingArtifactEdits = [...pendingArtifactEdits.filter(e => e.id !== id), { id, content }];
+    openArtifactVersion = artifacts.get(id)?.versions.length ?? openArtifactVersion;
+  }
+
+  /** A user message as shown: canvas edits become labels instead of raw text. */
+  function userDisplay(msg: ChatMessage): { message: ChatMessage; edits: ArtifactEdit[] } {
+    const visible = (text: string) => {
+      const split = splitArtifactEdits(text);
+      return { edits: split.edits, text: split.edits.length ? split.text.replace(/^I edited artifact .*? in the canvas\..*\n*/, '') : text };
+    };
+    if (typeof msg.content === 'string') {
+      const v = visible(msg.content);
+      return { message: v.edits.length ? { ...msg, content: v.text } : msg, edits: v.edits };
+    }
+    if (!Array.isArray(msg.content)) return { message: msg, edits: [] };
+    const edits: ArtifactEdit[] = [];
+    const content = msg.content.map(part => {
+      if (part.type !== 'text' || typeof part.text !== 'string') return part;
+      const v = visible(part.text);
+      edits.push(...v.edits);
+      return v.edits.length ? { ...part, text: v.text } : part;
+    });
+    return { message: edits.length ? { ...msg, content } : msg, edits };
+  }
+
   // Discovered tools and dispatch map
   let discoveredTools = $state<ToolDefinition[]>([]);
   let toolSourceMap = $state<Record<string, ToolSource>>({});
@@ -1309,6 +1413,10 @@
     queuedMessages = [];
     todos = [];
     pendingQuestion = null;
+    pendingArtifactEdits = [];
+    openArtifactId = '';
+    branches = [];
+    editingIndex = -1;
     pendingDeveloperApproval = null;
     developerProject = '';
     developerApprovals = [];
@@ -1397,6 +1505,7 @@
       rawMessages = {};
       meta = loaded.map(m => ({ id: m.id, sequence: m.sequence, provider_key: m.provider_key, model: m.model, created_at: m.created_at, imageNames: [], compaction: m.data?.[COMPACTION_FLAG] === true, usage: storedUsage(m.data) }));
       if (c.forked_from_id) void loadParentTitle(c.forked_from_id);
+      void loadBranches(id);
       void discoverTools();
       scrollToBottom(true);
       if (backgroundAvailable) void attachBackgroundRun(id, generation);
@@ -1531,8 +1640,11 @@
     }
   }
 
-  /** Keep the first `keep` messages, and drop the stored tail to match. */
-  async function truncateFrom(keep: number) {
+  /**
+   * Keep the first `keep` messages, and drop the stored tail to match. With
+   * `archive` the stored tail becomes a branch instead of being deleted.
+   */
+  async function truncateFrom(keep: number, archive = false) {
     const generation = turnLifecycle.generation();
     const removed = meta.slice(keep).map(m => m.sequence).filter((s): s is number => s !== null);
     messages = messages.slice(0, keep);
@@ -1541,11 +1653,64 @@
     const remainingTodos = latestTodos(messages);
     if (remainingTodos || !historyTruncated) todos = remainingTodos ?? [];
     if (!conversationId || removed.length === 0) return;
+    const id = conversationId;
     try {
-      await truncatePlaygroundMessages(conversationId, Math.min(...removed));
+      await truncatePlaygroundMessages(id, Math.min(...removed), archive);
+      if (disposed || turnLifecycle.generation() !== generation) return;
+      void loadBranches(id);
     } catch (e) {
       if (disposed || turnLifecycle.generation() !== generation) return;
       addToast(playgroundErrorMessage(e, 'Failed to trim stored history'), 'alert');
+    }
+  }
+
+  // ─── Branches ───
+
+  let branches = $state<PlaygroundBranch[]>([]);
+  let switchingBranch = $state(false);
+
+  async function loadBranches(id: string) {
+    try {
+      const list = await listPlaygroundBranches(id);
+      if (!disposed && conversationId === id) branches = list;
+    } catch {
+      // Navigation between answers is optional; the transcript still works.
+    }
+  }
+
+  function branchNav(index: number) {
+    return branchPosition(branches, meta[index]?.sequence, meta[index]?.created_at ?? '');
+  }
+
+  /** Swap in another answer (or version of an edited message) at `index`. */
+  async function switchBranch(index: number, step: number) {
+    const position = branchNav(index);
+    const target = position ? branchTarget(position, step) : '';
+    if (!target || !conversationId || streaming || saving || switchingBranch || unsavedCount > 0) return;
+    const id = conversationId, generation = turnLifecycle.generation();
+    const previousTop = chatContainer?.scrollTop ?? 0;
+    switchingBranch = true;
+    try {
+      await activatePlaygroundBranch(id, target);
+      const [res, list] = await Promise.all([listPlaygroundMessages(id, { limit: HISTORY_PAGE_SIZE }), listPlaygroundBranches(id)]);
+      if (disposed || generation !== turnLifecycle.generation() || conversationId !== id) return;
+      const loaded = res.data ?? [];
+      historyCursor = res.meta?.next_before ?? '';
+      historyTruncated = !!historyCursor;
+      messages = loaded.map(toChatMessage);
+      meta = loaded.map(m => ({ id: m.id, sequence: m.sequence, provider_key: m.provider_key, model: m.model, created_at: m.created_at, imageNames: [], compaction: m.data?.[COMPACTION_FLAG] === true, usage: storedUsage(m.data) }));
+      rawMessages = {};
+      todos = latestTodos(messages) ?? [];
+      branches = list;
+      pendingArtifactEdits = [];
+      if (openArtifactId && !collectArtifacts(messages).has(openArtifactId)) openArtifactId = '';
+      await tick();
+      if (chatContainer) chatContainer.scrollTop = previousTop;
+    } catch (e) {
+      if (disposed || generation !== turnLifecycle.generation()) return;
+      addToast(playgroundErrorMessage(e, 'Failed to switch to that version'), 'alert');
+    } finally {
+      switchingBranch = false;
     }
   }
 
@@ -2830,6 +2995,17 @@
 
         return JSON.stringify({ answer });
       }
+      case 'artifact_create':
+      case 'artifact_update':
+      case 'artifact_read': {
+        // Calls apply to the transcript's state, exactly as the rebuild does.
+        const applied = applyArtifactCall(sentArtifacts, name, args);
+        if (applied.id && name !== 'artifact_read' && !applied.result.startsWith('Error')) {
+          openArtifactId = applied.id;
+          openArtifactVersion = applied.state.get(applied.id)?.versions.length ?? 1;
+        }
+        return applied.result;
+      }
       default:
         return `Error: unknown frontend tool "${name}"`;
     }
@@ -2853,12 +3029,14 @@
     // is never swallowed.
     const slash = pendingImages.length === 0 && !streaming ? parseSlashInput(text) : null;
     if (slash && runSlashCommand(slash.name, slash.args)) { if (!userInput) pasted.clear(); return; }
-    if ((!text && pendingImages.length === 0) || !selectedModel) return;
+    if ((!text && pendingImages.length === 0 && pendingArtifactEdits.length === 0) || !selectedModel) return;
     if (pendingRefusals.length > 0) {
       addToast(pendingRefusals[0], 'alert');
       return;
     }
-    const item = queuedMessage(text, pendingImages);
+    if (!streaming && !setupReady()) return;
+    const item = queuedMessage(artifactEditPreamble(pendingArtifactEdits) + text, pendingImages);
+    pendingArtifactEdits = [];
     // A running turn takes the message at its next step boundary, so the
     // composer stays usable while the agent works.
     if (streaming) {
@@ -2868,7 +3046,6 @@
       pendingImages = [];
       return;
     }
-    if (!setupReady()) return;
     userInput = '';
     pasted.clear();
     pendingImages = [];
@@ -4081,7 +4258,61 @@
     if (!conversationId) systemPrompt = '';
   }
 
-  /** Retry from a specific user message index. */
+  // ─── Editing a sent message ───
+
+  let editingIndex = $state(-1);
+  let editText = $state('');
+
+  function startEditing(index: number) {
+    if (streaming || saving) return;
+    const msg = messages[index];
+    if (msg?.role !== 'user') return;
+    editText = messageText(userDisplay(msg).message.content);
+    editingIndex = index;
+  }
+
+  /**
+   * Replace the user message at `index` and answer it again. The original
+   * message and everything after it stay available as a branch.
+   */
+  async function submitEdit(index: number) {
+    const text = editText.trim();
+    const original = messages[index];
+    if (!text || original?.role !== 'user' || streaming || saving) return;
+    if (!setupReady()) return;
+    const turn = beginTurn();
+    if (!turn) return;
+    editingIndex = -1;
+    try {
+      // Canvas edits carried by the original message stay with it.
+      const edits = userDisplay(original).edits;
+      const body = artifactEditPreamble(edits) + text;
+      const content: string | ContentPart[] = Array.isArray(original.content)
+        ? [...original.content.filter(part => part.type !== 'text'), { type: 'text', text: body }]
+        : body;
+      const pair = splitModel(turn.model);
+      await truncateFrom(index, true);
+      turnLifecycle.assert(turn);
+      messages = [...messages, { role: 'user', content }];
+      meta = [...meta, { sequence: null, provider_key: pair.provider_key, model: pair.model, created_at: new Date().toISOString(), imageNames: [] }];
+      scrollToBottom(true);
+      await persistPending();
+      turnLifecycle.assert(turn);
+      await runCompletion(turn);
+      if (!turnLifecycle.current(turn)) return;
+      await persistPending();
+    } catch (e) {
+      if (turnLifecycle.current(turn) && !turn.controller.signal.aborted && (e as Error).name !== 'AbortError') {
+        turn.failed = true;
+        addToast((e as Error).message || 'Chat request failed', 'alert');
+      }
+    } finally {
+      finishTurn(turn);
+      continueWithQueue(turn);
+    }
+  }
+
+  /** Retry from a specific user message index. The previous answer is kept as a branch. */
   async function retryFromIndex(index: number) {
     // Truncating while an append is in flight would desync stored sequences.
     if (streaming || saving) return;
@@ -4090,7 +4321,7 @@
     if (!turn) return;
     try {
       // Trim stored history first so it matches what the user sees.
-      await truncateFrom(index + 1);
+      await truncateFrom(index + 1, true);
       turnLifecycle.assert(turn);
       scrollToBottom();
       await runCompletion(turn);
@@ -4393,6 +4624,18 @@
   {@const stamp = meta[index]?.created_at ?? ''}
   {#if stamp}
     <span class="tabular-nums whitespace-nowrap" title={formatUTCDateTime(stamp)}>{formatMessageTime(stamp)}</span>
+  {/if}
+{/snippet}
+
+{#snippet branchSwitcher(index: number)}
+  {@const position = branchNav(index)}
+  {#if position}
+    {@const blocked = streaming || saving || switchingBranch || unsavedCount > 0}
+    <span class="inline-flex items-center text-dark-text-muted" title={blocked ? 'Wait for the answer to finish and save' : 'Earlier versions are kept when you retry or edit'}>
+      <button onclick={() => switchBranch(index, -1)} disabled={blocked || position.index === 0} aria-label="Previous version" class="px-0.5 hover:text-dark-text disabled:opacity-30 focus-visible:outline-1 focus-visible:outline-accent">‹</button>
+      <span class="tabular-nums">{position.index + 1}/{position.order.length}</span>
+      <button onclick={() => switchBranch(index, 1)} disabled={blocked || position.index === position.order.length - 1} aria-label="Next version" class="px-0.5 hover:text-dark-text disabled:opacity-30 focus-visible:outline-1 focus-visible:outline-accent">›</button>
+    </span>
   {/if}
 {/snippet}
 
@@ -5182,16 +5425,52 @@
       {/if}
       {#each messages as msg, i}
         {#if msg.role === 'user'}
+          {@const shown = userDisplay(msg)}
           <div class="group my-5 border-l-2 border-accent bg-dark-surface px-4 py-3 sm:px-[22px] sm:py-3.5">
+            {#if shown.edits.length}
+              <p class="mb-1 flex flex-wrap gap-x-[2ch] text-dark-text-muted">
+                {#each shown.edits as edit}
+                  <button onclick={() => showArtifact(edit.id)} class="hover:text-dark-text focus-visible:outline-1 focus-visible:outline-accent"><span class="text-[var(--oc-peach)]">✎</span> edited {artifacts.get(edit.id) ? latestVersion(artifacts.get(edit.id)!).title : edit.id}</button>
+                {/each}
+              </p>
+            {/if}
+            {#if editingIndex === i}
+              <!-- svelte-ignore a11y_autofocus -->
+              <textarea
+                bind:value={editText}
+                autofocus
+                rows={Math.min(12, Math.max(2, editText.split('\n').length))}
+                aria-label="Edit message"
+                onkeydown={e => {
+                  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); editingIndex = -1; }
+                  else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void submitEdit(i); }
+                }}
+                class="w-full resize-y bg-dark-base px-2 py-1.5 text-dark-text outline-1 outline-dark-border focus:outline-accent"
+              ></textarea>
+              <div class="mt-1.5 flex items-center gap-[2ch] text-dark-text-faint">
+                <span>the original and its answers stay available as an earlier version</span>
+                <span class="flex-1"></span>
+                <button onclick={() => (editingIndex = -1)} class="oc-link focus-visible:outline-1 focus-visible:outline-accent">cancel</button>
+                <button onclick={() => submitEdit(i)} disabled={!editText.trim() || streaming || saving} class="text-accent hover:underline underline-offset-4 disabled:opacity-40 focus-visible:outline-1 focus-visible:outline-accent">send</button>
+              </div>
+            {:else}
             <div class="text-dark-text">
-              <MessageContent message={msg} workspace={workspaceTransport.selected} formatSize={formatFileSize} />
+              <MessageContent message={shown.message} workspace={workspaceTransport.selected} formatSize={formatFileSize} />
             </div>
             <div class="mt-1.5 flex items-center gap-[2ch] text-dark-text-faint">
               {@render messageTime(i)}
+              {@render branchSwitcher(i)}
               <span class="flex-1"></span>
               {@render copyAction(i)}
               {@render forkAction(i)}
               {#if !streaming}
+                <button
+                  onclick={() => startEditing(i)}
+                  disabled={saving}
+                  aria-label="Edit this message"
+                  title="Edit and resend; the original is kept as an earlier version"
+                  class="oc-link opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 focus-visible:opacity-100 focus-visible:outline-1 focus-visible:outline-accent"
+                >edit</button>
                 <button
                   onclick={() => retryFromIndex(i)}
                   disabled={saving}
@@ -5201,10 +5480,17 @@
                 >retry</button>
               {/if}
             </div>
+            {/if}
           </div>
         {:else if msg.role === 'assistant'}
           {@const finished = !(streaming && i === messages.length - 1)}
           {@const closesTurn = finished && !msg.tool_calls?.length && messages[i + 1]?.role !== 'assistant' && messages[i + 1]?.role !== 'tool'}
+          {#if branchNav(i)}
+            <div class="mb-1 flex items-center gap-[1ch] px-4 text-dark-text-faint sm:px-[22px]">
+              <span>answer</span>
+              {@render branchSwitcher(i)}
+            </div>
+          {/if}
           {#if meta[i]?.compaction}
             <div class="my-5 flex items-center gap-[1ch] text-dark-text-faint" role="separator" aria-label="Conversation compacted">
               <span class="h-px flex-1 bg-dark-border"></span>
@@ -5245,6 +5531,23 @@
                       source={source?.type === 'developer' ? 'Developer Space' : source?.type === 'skill' ? 'Agent skill' : source?.type === 'mcpset' ? `MCP: ${source.mcpSetName}` : source?.type === 'builtin' ? 'Built-in' : source?.type === 'local' ? `This machine: ${localServers.find(s => s.id === source.localServerId)?.name ?? 'local MCP'}` : source?.type === 'extension' ? `Extension: ${extensions.find(e => e.id === source.extensionId)?.name ?? source.extensionId}` : source?.type === 'frontend' ? 'Chat' : ''}
                     />
                     {#if bindingRequestFor(toolResults.get(i)?.get(tc.id))}<BindingApproval request={bindingRequestFor(toolResults.get(i)?.get(tc.id))!} />{/if}
+                    {#if isArtifactTool(tc.function.name)}
+                      {@const resultText = toolResults.get(i)?.get(tc.id) ? messageText(toolResults.get(i)!.get(tc.id)!.content) : undefined}
+                      {@const artifactId = artifactIdForCall(tc.function.name, tc.function.arguments, resultText)}
+                      {@const artifact = artifactId ? artifacts.get(artifactId) : undefined}
+                      {#if artifact}
+                        {@const version = (() => { try { return Number(JSON.parse(resultText!).version) || 0; } catch { return 0; } })()}
+                        <button
+                          onclick={() => showArtifact(artifact.id, version)}
+                          class={['my-1.5 flex w-full max-w-md items-center gap-[1ch] border px-3 py-2 text-left hover:bg-dark-surface focus-visible:outline-1 focus-visible:outline-accent', openArtifactId === artifact.id ? 'border-accent' : 'border-dark-border']}
+                        >
+                          <span class="text-[var(--oc-violet)]">◆</span>
+                          <span class="min-w-0 flex-1 truncate text-dark-text">{artifact.versions[(version || artifact.versions.length) - 1]?.title ?? artifact.id}</span>
+                          <span class="shrink-0 text-dark-text-faint">{latestVersion(artifact).type}{version ? ` · v${version}` : ''}</span>
+                          <span class="shrink-0 text-accent">open</span>
+                        </button>
+                      {/if}
+                    {/if}
                     {#if tc.function.name.startsWith('dev_') && toolResults.get(i)?.get(tc.id)}
                       {@render developerChanges(parseDeveloperResult(messageText(toolResults.get(i)!.get(tc.id)!.content)))}
                     {/if}
@@ -5394,6 +5697,17 @@
 
     <div class={['border-l-2 bg-dark-elevated px-4 pt-3 pb-2.5 sm:px-[22px] sm:pt-3.5', streaming ? 'border-[var(--oc-peach)]' : 'border-accent']}>
       <!-- Pending attachments -->
+      {#if pendingArtifactEdits.length > 0}
+        <p class="mb-2 flex flex-wrap items-center gap-x-[2ch] text-dark-text-muted">
+          {#each pendingArtifactEdits as edit}
+            <span class="inline-flex items-center gap-[1ch]">
+              <button onclick={() => showArtifact(edit.id)} class="hover:text-dark-text focus-visible:outline-1 focus-visible:outline-accent"><span class="text-[var(--oc-peach)]">✎</span> {artifacts.get(edit.id) ? latestVersion(artifacts.get(edit.id)!).title : edit.id}</button>
+              <button onclick={() => (pendingArtifactEdits = pendingArtifactEdits.filter(e => e.id !== edit.id))} aria-label="Discard this edit" title="Discard this edit" class="text-dark-text-faint hover:text-[var(--oc-red)] focus-visible:outline-1 focus-visible:outline-accent"><X size={12} /></button>
+            </span>
+          {/each}
+          <span class="text-dark-text-faint">· sent with your next message</span>
+        </p>
+      {/if}
       {#if pendingImages.length > 0}
         <div class="mb-2.5 flex flex-wrap gap-2">
           {#each pendingImages as att, i}
@@ -5463,12 +5777,9 @@
           onclick={() => (palette = 'models')}
           disabled={loading || models.length === 0}
           aria-label={`Model: ${selectedModel || 'none'}`}
-          title="Model (ctrl+m)"
+          title={providerLabel(selectedModel) ? `Model (ctrl+m) · ${providerLabel(selectedModel)}` : 'Model (ctrl+m)'}
           class="min-w-0 truncate text-dark-text hover:underline underline-offset-4 decoration-dark-text-faint disabled:text-dark-text-muted focus-visible:outline-1 focus-visible:outline-accent"
         >{selectedModel ? modelLabel(selectedModel) : 'no model'}{#if selectedModel && !models.includes(selectedModel)}<span class="text-[var(--oc-red)]"> · unavailable</span>{/if}</button>
-        {#if providerLabel(selectedModel)}
-          <span class="hidden min-w-0 truncate text-dark-text-muted sm:inline">{providerLabel(selectedModel)}</span>
-        {/if}
         {#if reasoningEffortOptions.length > 0}
           <button
             onclick={() => (palette = 'effort')}
@@ -5522,7 +5833,7 @@
             title="Send (Enter) — Shift+Enter for a new line"
             aria-label="Send message"
             class="shrink-0 text-accent hover:underline underline-offset-4 disabled:text-dark-text-faint disabled:no-underline focus-visible:outline-1 focus-visible:outline-accent"
-          >send ↵</button>
+          >↵</button>
         {/if}
       </div>
     </div>
@@ -5645,6 +5956,23 @@
     {/if}
   {/snippet}
 </div>
+
+  {#if openArtifact}
+    <!-- Artifact canvas: beside the transcript on wide screens, over it below lg. -->
+    <div class="fixed inset-0 z-40 flex min-h-0 lg:static lg:z-auto lg:w-[min(48%,56rem)] lg:min-w-[22rem] lg:shrink-0 lg:border-l lg:border-dark-border">
+      <div class="min-h-0 min-w-0 flex-1">
+        <ArtifactPanel
+          artifact={openArtifact}
+          version={Math.min(openArtifactVersion || openArtifact.versions.length, openArtifact.versions.length)}
+          sentVersions={sentArtifacts.get(openArtifact.id)?.versions.length ?? 0}
+          readonly={streaming}
+          onversion={v => (openArtifactVersion = v)}
+          onclose={() => (openArtifactId = '')}
+          onedit={content => editArtifact(openArtifact!.id, content)}
+        />
+      </div>
+    </div>
+  {/if}
 
   {#if showSessionPanel}
     <!-- Session sidebar: what this conversation runs with and has produced. -->

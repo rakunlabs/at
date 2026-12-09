@@ -36,6 +36,8 @@ func (s *Server) registerChatWorkbenchRoutes(api *ada.Mux) {
 	api.GET("/v1/chats/conversations/{id}/messages", s.PlaygroundMessagesAPI)
 	api.POST("/v1/chats/conversations/{id}/messages", s.PlaygroundMessagesAPI)
 	api.DELETE("/v1/chats/conversations/{id}/messages", s.PlaygroundMessagesAPI)
+	api.GET("/v1/chats/conversations/{id}/branches", s.PlaygroundBranchesAPI)
+	api.POST("/v1/chats/conversations/{id}/branches/{branch}/activate", s.PlaygroundBranchActivateAPI)
 
 	// Server-side runs that keep answering after the page is closed.
 	api.POST("/v1/chats/conversations/{id}/run", s.ChatRunAPI)

@@ -564,6 +564,20 @@ workspace profiles keep their behaviour. APIs for private profiles live beneath
 read/write. Account deletion sweeps them. See `docs/free-tier-providers.md` for
 limits, recovery and regression paths.
 
+### Provider templates
+
+Migration 126 (`provider_templates`, `provider-templates.go` in server and
+store). Administrators save a provider form as a template (*Save as template*
+in the provider editor); everyone sees it first in Providers → *From Template*
+and gets the form prefilled (`fillFormFromConfig`), then fills the rest (API
+key) and creates the provider through the normal, fully admitted endpoints. A
+template is presentation only: nothing is locked and it grants nothing.
+`workspace_id` NULL = every workspace (platform administrators only); workspace
+templates need `providers.write`. Listing rides `workspace.read`.
+`SanitizeProviderTemplateConfig` drops `api_key`, `credentials_json`, OAuth
+tokens, `disabled` and global sharing on write and read; header values are kept
+and readable by members. Regression: `TestProviderTemplatesScopeAndSecrets`.
+
 ### Personal tokens reach their owner's providers
 
 The gateway registry (`s.providers`) holds only Default-workspace providers by
@@ -1528,6 +1542,52 @@ clamped at use. The browser loop snapshots the value per turn, background runs
 read it from the stored config, and the workflow builder's chat panel uses the
 account default. Regressions: `TestChatMaxIterations`, the `max_iterations`
 case in `_ui/tests/chat-workbench.test.mjs`.
+
+**Artifacts (canvas).** Three browser Chat tools (`artifact_create`,
+`artifact_update`, `artifact_read`; `helper/chat-artifacts.ts`) let a model
+write a document beside the conversation: `html`, `svg`, `mermaid`,
+`markdown` or `code`. They have no storage: every version is a tool call or
+a canvas edit in the transcript, rebuilt by `collectArtifacts`, so reloads,
+forks, shares and imports keep them. The executor and the rebuild share
+`applyArtifactCall`; failed and unanswered calls change nothing. Updates take
+a full replacement or `edits` (`old_text` must match exactly once, applied in
+order; ≤512 KiB). `ArtifactPanel.svelte` previews in iframes without
+`allow-same-origin` (HTML runs scripts but cannot reach the app's origin; SVG
+gets an empty sandbox), shows versions, copies and downloads. A reader's edit
+is held in `pendingArtifactEdits` and prepended to the next user message as an
+`<at-artifact-edit id="…">` block (`artifactEditPreamble`), which is how the
+model learns of it; the transcript shows it as an "edited" label. Editing is
+disabled while a turn runs. Background runs do not offer these tools
+(`BACKGROUND_UNSUPPORTED_FRONTEND_TOOLS`). Regression:
+`_ui/tests/chat-artifacts.test.mjs`.
+
+**Edit, retry and branches** (migration 127). Retry and editing a sent user
+message no longer delete the tail: `DELETE …/messages?from_sequence=N&archive=true`
+(`ArchivePlaygroundMessages`) moves it into `playground_branches` /
+`playground_branch_messages`. The active path stays linear in
+`playground_messages`, so model requests, shares, forks, compaction and
+background runs are unchanged. Archiving also re-parents branches that
+started inside the tail (`parent_branch_id`), so a subtree travels with its
+tail. `GET …/branches` lists those hanging off the active path;
+`POST …/branches/{branch}/activate` archives the current tail at the branch
+point and restores the branch with its original IDs and sequences (refused
+with 409 unless the transcript ends right before it). The message at a branch
+point shows `‹ k/n ›` (`helper/chat-branches.ts`, ordered by first-write time
+at second precision). Clear (no `archive`) also deletes branches at or after
+the cut. Writes take the conversation lock and refuse during a background
+run. ≤500 branches per conversation; older ones are dropped. Regressions:
+`internal/store/postgres/playground-branches_test.go`,
+`_ui/tests/chat-branches.test.mjs`.
+
+**Past chats as a tool.** `chat_history_search` / `chat_history_read`
+(non-host, "Other" family, feature `playground`;
+`builtin-tools-chat-history.go`) search the run account's own saved Chats
+messages (user and assistant text, every word, case-insensitive, LIKE
+metacharacters literal, newest first, current conversation excluded via the
+session ID) and read a window of one conversation. Only the active path is
+searched. Runs whose answers other people see are refused: service bindings
+(bots, schedules, MCP servers), the agent gateway and channel runs.
+Regression: `internal/server/builtin-tools-chat-history_test.go`.
 
 **Slash commands and compaction.** Typing `/` on an empty composer lists
 commands (↑↓ select, Enter run, Tab fill, Esc close); `/name args` on Enter

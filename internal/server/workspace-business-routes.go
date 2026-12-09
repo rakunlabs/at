@@ -101,6 +101,12 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"GET", "/api-tokens/{id}/usage", "tokens.read", "tokens", "id"},
 		{"GET", "/api-tokens/{id}/accounts", "tokens.read", "tokens", "id"},
 		{"POST", "/api-tokens/{id}/usage/reset", "tokens.write", "tokens", "id"},
+		// Provider templates are presentation only: everyone may list them,
+		// saving one is provider configuration.
+		{"GET", "/provider-templates", "workspace.read", "", ""},
+		{"POST", "/provider-templates", "providers.write", "", ""},
+		{"PUT", "/provider-templates/{id}", "providers.write", "", ""},
+		{"DELETE", "/provider-templates/{id}", "providers.write", "", ""},
 		// A routing profile is provider configuration, so it reuses the provider
 		// capability rather than a new kind every existing bundle would lack.
 		{"GET", "/routing-profiles", "providers.read", "", ""},
@@ -240,6 +246,8 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"GET", "/chats/conversations/{id}/messages", "models.use", "", ""},
 		{"POST", "/chats/conversations/{id}/messages", "models.use", "", ""},
 		{"DELETE", "/chats/conversations/{id}/messages", "models.use", "", ""},
+		{"GET", "/chats/conversations/{id}/branches", "models.use", "", ""},
+		{"POST", "/chats/conversations/{id}/branches/{branch}/activate", "models.use", "", ""},
 		// Background runs execute tools server-side; the execution policy
 		// still decides each tool, skill and MCP set like the browser loop.
 		{"POST", "/chats/conversations/{id}/run", "models.use", "", ""},

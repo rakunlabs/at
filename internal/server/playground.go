@@ -382,12 +382,25 @@ func (s *Server) PlaygroundMessagesAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		httpResponseJSON(w, playgroundList[service.PlaygroundMessage]{Data: stored}, http.StatusCreated)
 	case http.MethodDelete:
-		from, err := strconv.ParseInt(r.URL.Query().Get("from_sequence"), 10, 64)
+		query := r.URL.Query()
+		from, err := strconv.ParseInt(query.Get("from_sequence"), 10, 64)
 		if err != nil || from < 1 {
 			nativeError(w, http.StatusBadRequest, "from_sequence must be a positive integer")
 			return
 		}
-		if err := store.TruncatePlaygroundMessages(r.Context(), owner, id, from); err != nil {
+		// archive=true keeps the removed tail as a branch (retry and edit);
+		// without it the messages are deleted (clear).
+		if query.Get("archive") == "true" {
+			branches, ok := store.(service.PlaygroundBranchStorer)
+			if !ok {
+				nativeError(w, http.StatusServiceUnavailable, "conversation branches are not supported by this store")
+				return
+			}
+			err = branches.ArchivePlaygroundMessages(r.Context(), owner, id, from)
+		} else {
+			err = store.TruncatePlaygroundMessages(r.Context(), owner, id, from)
+		}
+		if err != nil {
 			playgroundError(w, err)
 			return
 		}
@@ -395,4 +408,47 @@ func (s *Server) PlaygroundMessagesAPI(w http.ResponseWriter, r *http.Request) {
 	default:
 		nativeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+func (s *Server) playgroundBranchAccess(w http.ResponseWriter, r *http.Request) (service.PlaygroundBranchStorer, string) {
+	store, owner := s.playgroundAccess(w, r)
+	if store == nil {
+		return nil, ""
+	}
+	branches, ok := store.(service.PlaygroundBranchStorer)
+	if !ok {
+		nativeError(w, http.StatusServiceUnavailable, "conversation branches are not supported by this store")
+		return nil, ""
+	}
+	return branches, owner
+}
+
+// PlaygroundBranchesAPI handles GET /v1/chats/conversations/{id}/branches:
+// the archived tails hanging off the active transcript.
+func (s *Server) PlaygroundBranchesAPI(w http.ResponseWriter, r *http.Request) {
+	store, owner := s.playgroundBranchAccess(w, r)
+	if store == nil {
+		return
+	}
+	items, err := store.ListPlaygroundBranches(r.Context(), owner, r.PathValue("id"))
+	if err != nil {
+		playgroundError(w, err)
+		return
+	}
+	httpResponseJSON(w, playgroundList[service.PlaygroundBranch]{Data: items}, http.StatusOK)
+}
+
+// PlaygroundBranchActivateAPI handles POST
+// /v1/chats/conversations/{id}/branches/{branch}/activate. The current tail
+// at the branch point becomes a branch itself, so nothing is lost.
+func (s *Server) PlaygroundBranchActivateAPI(w http.ResponseWriter, r *http.Request) {
+	store, owner := s.playgroundBranchAccess(w, r)
+	if store == nil {
+		return
+	}
+	if err := store.ActivatePlaygroundBranch(r.Context(), owner, r.PathValue("id"), r.PathValue("branch")); err != nil {
+		playgroundError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

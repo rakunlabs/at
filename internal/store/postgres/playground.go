@@ -635,6 +635,10 @@ func (p *Postgres) TruncatePlaygroundMessages(ctx context.Context, owner, id str
 		if _, err := tx.Delete(p.tablePlaygroundMessages).Where(goqu.Ex{"conversation_id": id}, goqu.I("sequence").Gte(fromSequence)).Executor().ExecContext(ctx); err != nil {
 			return fmt.Errorf("truncate playground messages: %w", err)
 		}
+		// Branches of the removed messages have nothing left to attach to.
+		if _, err := tx.Delete(p.tablePlaygroundBranches).Where(goqu.Ex{"conversation_id": id, "parent_branch_id": nil}, goqu.I("from_sequence").Gte(fromSequence)).Executor().ExecContext(ctx); err != nil {
+			return fmt.Errorf("delete playground branches: %w", err)
+		}
 		if _, err := tx.Update(p.tablePlaygroundChats).Set(goqu.Record{"updated_at": goqu.L("clock_timestamp()")}).Where(goqu.Ex{"id": id, "owner_user_id": owner}).Executor().ExecContext(ctx); err != nil {
 			return fmt.Errorf("touch playground conversation: %w", err)
 		}

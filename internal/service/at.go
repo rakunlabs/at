@@ -69,6 +69,7 @@ type Storer interface {
 	MarketplaceSourceStorer
 	UserPreferenceStorer
 	WorkspaceChatPresetStorer
+	ProviderTemplateStorer
 	WorkspaceChatCommandStorer
 	OrganizationStorer
 	GoalStorer

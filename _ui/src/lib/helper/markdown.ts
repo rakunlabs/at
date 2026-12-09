@@ -82,8 +82,9 @@ function ensureMermaidInit() {
   mermaidInitialized = true;
   mermaid.initialize({
     startOnLoad: false,
-    theme: 'default',
-    securityLevel: 'loose',
+    theme: 'dark',
+    // Diagrams come from model output: no scripts, click handlers or raw HTML labels.
+    securityLevel: 'strict',
     fontFamily: 'inherit',
   });
 }

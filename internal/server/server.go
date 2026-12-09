@@ -993,6 +993,12 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	apiGroup.GET("/v1/api-tokens/{id}/accounts", s.GetAPITokenAccountsAPI)
 	apiGroup.POST("/v1/api-tokens/{id}/usage/reset", s.ResetTokenUsageAPI)
 
+	// Provider templates
+	apiGroup.GET("/v1/provider-templates", s.ListProviderTemplatesAPI)
+	apiGroup.POST("/v1/provider-templates", s.CreateProviderTemplateAPI)
+	apiGroup.PUT("/v1/provider-templates/{id}", s.UpdateProviderTemplateAPI)
+	apiGroup.DELETE("/v1/provider-templates/{id}", s.DeleteProviderTemplateAPI)
+
 	// Routing profile management
 	apiGroup.GET("/v1/routing-profiles", s.ListRoutingProfilesAPI)
 	apiGroup.POST("/v1/routing-profiles", s.CreateRoutingProfileAPI)

@@ -44,7 +44,7 @@ var builtinToolRegistryErr error
 var builtinTools []builtinToolDef
 
 func init() {
-	builtinToolRegistry, builtinToolRegistryErr = newBuiltinRegistry(append(append([]builtinToolDef{}, builtinToolSchemas...), memoryToolSchemas...), builtinToolBindings)
+	builtinToolRegistry, builtinToolRegistryErr = newBuiltinRegistry(append(append(append([]builtinToolDef{}, builtinToolSchemas...), memoryToolSchemas...), chatHistoryToolSchemas...), builtinToolBindings)
 	if builtinToolRegistryErr != nil {
 		slog.Error("built-in tool registry unavailable", "error", builtinToolRegistryErr)
 		return
@@ -141,6 +141,8 @@ var builtinToolBindings = []builtinToolBinding{
 	{Name: "memory_links", Execute: (*Server).execMemoryLinks, Class: builtinNonHost},
 	{Name: "memory_daily", Execute: (*Server).execMemoryDaily, Class: builtinNonHost},
 	{Name: "memory_delete", Execute: (*Server).execMemoryDelete, Class: builtinNonHost},
+	{Name: "chat_history_search", Execute: (*Server).execChatHistorySearch, Class: builtinNonHost},
+	{Name: "chat_history_read", Execute: (*Server).execChatHistoryRead, Class: builtinNonHost},
 	{Name: "set_user_preference", Execute: (*Server).execSetUserPreference, Class: builtinNonHost},
 	{Name: "get_user_preferences", Execute: (*Server).execGetUserPreferences, Class: builtinNonHost},
 	{Name: "task_create", Execute: (*Server).execTaskCreate, Class: builtinHost},

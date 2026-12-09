@@ -60,6 +60,7 @@ type Postgres struct {
 	tableTokenUsage                 exp.IdentifierExpression
 	tableUserPreferences            exp.IdentifierExpression
 	tableWorkspaceChatPresets       exp.IdentifierExpression
+	tableProviderTemplates          exp.IdentifierExpression
 	tableWorkspaceChatCommands      exp.IdentifierExpression
 	tableOrganizations              exp.IdentifierExpression
 	tableGoals                      exp.IdentifierExpression
@@ -107,6 +108,8 @@ type Postgres struct {
 	tableAuthChallenges             exp.IdentifierExpression
 	tablePlaygroundChats            exp.IdentifierExpression
 	tablePlaygroundMessages         exp.IdentifierExpression
+	tablePlaygroundBranches         exp.IdentifierExpression
+	tablePlaygroundBranchMessages   exp.IdentifierExpression
 	tableStorageSettings            exp.IdentifierExpression
 	tableTaskBoard                  exp.IdentifierExpression
 	tableMediaObjects               exp.IdentifierExpression
@@ -220,6 +223,8 @@ func New(ctx context.Context, cfg *config.StorePostgres, encKey []byte) (*Postgr
 		tableAuthChallenges:             goqu.T(tablePrefix + "auth_challenges"),
 		tablePlaygroundChats:            goqu.T(tablePrefix + "playground_conversations"),
 		tablePlaygroundMessages:         goqu.T(tablePrefix + "playground_messages"),
+		tablePlaygroundBranches:         goqu.T(tablePrefix + "playground_branches"),
+		tablePlaygroundBranchMessages:   goqu.T(tablePrefix + "playground_branch_messages"),
 		tableStorageSettings:            goqu.T(tablePrefix + "storage_settings"),
 		tableTaskBoard:                  goqu.T(tablePrefix + "task_board_settings"),
 		tableMediaObjects:               goqu.T(tablePrefix + "storage_objects"),
@@ -244,6 +249,7 @@ func New(ctx context.Context, cfg *config.StorePostgres, encKey []byte) (*Postgr
 		tableTokenUsage:                 goqu.T(tablePrefix + "token_usage"),
 		tableUserPreferences:            goqu.T(tablePrefix + "user_preferences"),
 		tableWorkspaceChatPresets:       goqu.T(tablePrefix + "workspace_chat_presets"),
+		tableProviderTemplates:          goqu.T(tablePrefix + "provider_templates"),
 		tableWorkspaceChatCommands:      goqu.T(tablePrefix + "workspace_chat_commands"),
 		tableOrganizations:              goqu.T(tablePrefix + "organizations"),
 		tableGoals:                      goqu.T(tablePrefix + "goals"),

@@ -17,7 +17,7 @@ export interface BackgroundBrowserSources {
 }
 
 /** Browser-only helper tools a background run cannot offer. */
-export const BACKGROUND_UNSUPPORTED_FRONTEND_TOOLS: string[] = [];
+export const BACKGROUND_UNSUPPORTED_FRONTEND_TOOLS: string[] = ['artifact_create', 'artifact_update', 'artifact_read'];
 
 export const QUESTION_TOOL = 'question';
 

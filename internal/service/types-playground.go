@@ -112,6 +112,66 @@ type PlaygroundStorer interface {
 	TruncatePlaygroundMessages(ctx context.Context, owner, id string, fromSequence int64) error
 }
 
+// PlaygroundBranchesMax caps archived tails per conversation. Archiving past it
+// drops the oldest ones, so retrying indefinitely cannot grow a conversation
+// without bound.
+const PlaygroundBranchesMax = 500
+
+// PlaygroundBranch is an archived transcript tail: an earlier answer (or an
+// earlier version of an edited message and everything after it) that the
+// reader can switch back to. Only branches hanging off the active path are
+// listed; branches inside an archived tail come back when it does.
+type PlaygroundBranch struct {
+	ID           string `json:"id"`
+	FromSequence int64  `json:"from_sequence"`
+	MessageCount int    `json:"message_count"`
+	// StartedAt is when the tail's first message was written; siblings at one
+	// sequence are ordered by it.
+	StartedAt string `json:"started_at"`
+	// Role and Preview describe the tail's first message.
+	Role    string `json:"role"`
+	Preview string `json:"preview"`
+}
+
+// PlaygroundBranchStorer keeps earlier versions of a conversation's tail.
+// Writes take the conversation lock and refuse while a background run owns
+// the transcript, like appends.
+type PlaygroundBranchStorer interface {
+	// ArchivePlaygroundMessages moves every message at or after fromSequence
+	// into a new branch, together with the branches that started inside it.
+	// Nothing to move is not an error.
+	ArchivePlaygroundMessages(ctx context.Context, owner, id string, fromSequence int64) error
+	ListPlaygroundBranches(ctx context.Context, owner, id string) ([]PlaygroundBranch, error)
+	// ActivatePlaygroundBranch archives the active tail at the branch's
+	// sequence and restores the branch in its place. An unknown branch, or
+	// one that is not reachable from the active path, is ErrPlaygroundNotFound.
+	ActivatePlaygroundBranch(ctx context.Context, owner, id, branchID string) error
+}
+
+// PlaygroundSearchHit is one saved Chats message matching a history search.
+type PlaygroundSearchHit struct {
+	ConversationID string `json:"conversation_id"`
+	Title          string `json:"title"`
+	Sequence       int64  `json:"sequence"`
+	Role           string `json:"role"`
+	CreatedAt      string `json:"created_at"`
+	// Text is the message's text; callers cut snippets from it.
+	Text string `json:"-"`
+}
+
+// PlaygroundSearcher lets a run look through its own account's saved Chats
+// conversations. Only the owner's conversations are ever read, and only the
+// active path of each (archived branches are not searched).
+type PlaygroundSearcher interface {
+	// SearchPlaygroundMessages returns user and assistant messages containing
+	// every term (case-insensitive), newest first, skipping the conversation
+	// named by exclude (the one asking, whose messages are already in context).
+	SearchPlaygroundMessages(ctx context.Context, owner, exclude string, terms []string, limit int) ([]PlaygroundSearchHit, error)
+	// ReadPlaygroundMessages returns up to limit messages at or after
+	// fromSequence, in order.
+	ReadPlaygroundMessages(ctx context.Context, owner, id string, fromSequence int64, limit int) ([]PlaygroundMessage, error)
+}
+
 // ErrPlaygroundRunBusy is returned when another writer owns the transcript: a
 // live background run refuses browser appends, and a run whose receipt was
 // lost or replaced may no longer write.

@@ -377,9 +377,32 @@ export async function appendPlaygroundMessages(id: string, messages: PlaygroundM
   return res.data?.data ?? [];
 }
 
-/** Drops every message with `sequence >= fromSequence`. */
-export async function truncatePlaygroundMessages(id: string, fromSequence: number): Promise<void> {
-  await api.delete(`${conversationPath(id)}/messages?from_sequence=${encodeURIComponent(String(fromSequence))}`);
+/**
+ * Drops every message with `sequence >= fromSequence`. With `archive` the
+ * dropped tail is kept as a branch the reader can switch back to.
+ */
+export async function truncatePlaygroundMessages(id: string, fromSequence: number, archive = false): Promise<void> {
+  await api.delete(`${conversationPath(id)}/messages?from_sequence=${encodeURIComponent(String(fromSequence))}${archive ? '&archive=true' : ''}`);
+}
+
+/** An earlier version of the transcript tail starting at `from_sequence`. */
+export interface PlaygroundBranch {
+  id: string;
+  from_sequence: number;
+  message_count: number;
+  started_at: string;
+  role: string;
+  preview: string;
+}
+
+export async function listPlaygroundBranches(id: string): Promise<PlaygroundBranch[]> {
+  const res = await api.get<PlaygroundList<PlaygroundBranch>>(`${conversationPath(id)}/branches`);
+  return res.data.data ?? [];
+}
+
+/** Swap the active tail at the branch point with the branch. */
+export async function activatePlaygroundBranch(id: string, branchID: string): Promise<void> {
+  await api.post(`${conversationPath(id)}/branches/${encodeURIComponent(branchID)}/activate`);
 }
 
 // ─── Image persistence ───

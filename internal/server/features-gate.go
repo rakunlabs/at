@@ -234,7 +234,7 @@ func featureKeyForRoute(path, method, basePath string) string {
 		}
 
 		return service.FeatureProviderSetup
-	case "personal-providers":
+	case "personal-providers", "provider-templates":
 		return service.FeatureProviderSetup
 	case "provider-budgets", "provider-budget-overrides", "virtual-providers":
 		return service.FeatureProviderSetup
@@ -501,6 +501,7 @@ var builtinToolFeaturePrefixes = []struct {
 	{"connection_", service.FeatureExternalConnections},
 	{"guide_", service.FeatureGuides},
 	{"memory_", service.FeatureMemory},
+	{"chat_history_", service.FeaturePlayground},
 	{"bot_", service.FeatureBots},
 	{"llm_trace_", service.FeatureLLMTraces},
 	{"llm_observation_", service.FeatureLLMTraces},

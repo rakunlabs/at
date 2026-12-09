@@ -32,6 +32,13 @@
     type ProviderCompatibility,
     type ModelCapabilityConfig,
   } from '@/lib/api/providers';
+  import {
+    listProviderTemplates,
+    createProviderTemplate,
+    updateProviderTemplate,
+    deleteProviderTemplate,
+    type ProviderTemplate,
+  } from '@/lib/api/provider-templates';
   import { providerReasoningEfforts } from '@/lib/helper/reasoning';
   import type { ModelCapabilities } from '@/lib/api/gateway';
   import { INPUT_MODALITIES } from '@/lib/helper/attachments';
@@ -44,7 +51,7 @@
     { key: 'web_search', label: 'Web search' },
     { key: 'prompt_caching', label: 'Prompt caching' },
   ];
-  import { Plus, Pencil, Trash2, X, Save, ChevronDown, BookOpen, Layers, ExternalLink, RefreshCw, LogIn, FileCode, Copy, Check, KeyRound, DownloadCloud, Power, PowerOff, Boxes } from 'lucide-svelte';
+  import { Plus, Pencil, Trash2, X, Save, ChevronDown, BookOpen, Layers, ExternalLink, RefreshCw, LogIn, FileCode, Copy, Check, KeyRound, DownloadCloud, Power, PowerOff, Boxes, BookmarkPlus } from 'lucide-svelte';
   import { generateYamlSnippet, generateJsonSnippet } from '@/lib/helper/config-snippet';
   import { toggleSort, buildSortParam } from '@/lib/helper/sort';
   import { priceFormFromConfig, priceConfigFromForm, validatePriceForm, setPriceField, type ModelPriceForm } from '@/lib/helper/model-pricing';
@@ -1120,6 +1127,14 @@
   let editingPersonalId = $state<string | null>(null);
   let deleteConfirm = $state<string | null>(null);
   let activePreset = $state<Preset | null>(null);
+  // Templates defined by administrators (workspace or installation-wide).
+  let templates = $state<ProviderTemplate[]>([]);
+  let templatesLoading = $state(false);
+  let activeTemplate = $state<ProviderTemplate | null>(null);
+  let canManageTemplates = $derived(can('providers.write') || isNativeAdmin());
+  let templateDialog = $state<{ name: string; description: string; global: boolean; updateId: string } | null>(null);
+  let templateSaving = $state(false);
+  let templateDeleteConfirm = $state<string | null>(null);
   // Per-row in-flight guard for the availability toggle.
   let changingDisabled = $state<Record<string, boolean>>({});
 
@@ -1325,6 +1340,8 @@
     editingKey = null;
     editingPersonalId = null;
     activePreset = null;
+    activeTemplate = null;
+    templateDialog = null;
     showForm = false;
     showPresets = false;
   }
@@ -1339,6 +1356,78 @@
   function openPresets() {
     resetForm();
     showPresets = true;
+    void loadTemplates();
+  }
+
+  async function loadTemplates() {
+    templatesLoading = true;
+    try {
+      templates = await listProviderTemplates();
+    } catch (e: any) {
+      templates = [];
+      addToast(e?.response?.data?.message || 'Failed to load provider templates', 'alert');
+    } finally {
+      templatesLoading = false;
+    }
+  }
+
+  function applyTemplate(template: ProviderTemplate) {
+    resetForm();
+    activeTemplate = template;
+    formScope = canManagePersonal ? 'personal' : 'workspace';
+    formKey = template.key;
+    formType = template.config.type || 'openai';
+    fillFormFromConfig(template.config);
+    showForm = true;
+  }
+
+  function openTemplateDialog() {
+    const own = activeTemplate?.can_edit ? activeTemplate : null;
+    templateDialog = {
+      name: own?.name ?? '',
+      description: own?.description ?? '',
+      global: own?.global ?? false,
+      updateId: own?.id ?? '',
+    };
+  }
+
+  async function saveTemplate() {
+    if (!templateDialog || templateSaving) return;
+    if (!templateDialog.name.trim()) {
+      addToast('Template name is required', 'alert');
+      return;
+    }
+    templateSaving = true;
+    try {
+      const input = {
+        name: templateDialog.name,
+        description: templateDialog.description,
+        key: formKey,
+        global: templateDialog.global,
+        // Credentials are removed by the server as well; never send them.
+        config: { ...buildConfig(), api_key: undefined, credentials_json: undefined },
+      };
+      const saved = templateDialog.updateId
+        ? await updateProviderTemplate(templateDialog.updateId, input)
+        : await createProviderTemplate(input);
+      if (activeTemplate) activeTemplate = saved;
+      templateDialog = null;
+      addToast(`Template "${saved.name}" saved`, 'info');
+    } catch (e: any) {
+      addToast(e?.response?.data?.message || 'Failed to save template', 'alert');
+    } finally {
+      templateSaving = false;
+    }
+  }
+
+  async function removeTemplate(id: string) {
+    try {
+      await deleteProviderTemplate(id);
+      templates = templates.filter((t) => t.id !== id);
+      templateDeleteConfirm = null;
+    } catch (e: any) {
+      addToast(e?.response?.data?.message || 'Failed to delete template', 'alert');
+    }
   }
 
   function applyPreset(preset: Preset) {
@@ -1384,30 +1473,36 @@
     formApiKey = rec.config.api_key === '***' ? '' : (rec.config.api_key || '');
     formHasStoredKey = !!rec.config.api_key;
     formHasStoredCredentials = !!rec.config.credentials_json;
-    formBaseUrl = rec.config.base_url || '';
-    formModel = rec.config.model;
-    formQuota = structuredClone($state.snapshot(rec.config.quota || {}));
-    formFreeTier = rec.config.free_tier || '';
-    formModels = [...(rec.config.models || [])];
+    fillFormFromConfig(rec.config);
+    detectedCapabilities = { ...(rec.model_capabilities || {}) };
+    showForm = true;
+  }
+
+  /** Fills every non-secret form field from a provider config. */
+  function fillFormFromConfig(cfg: Partial<LLMConfig>) {
+    formBaseUrl = cfg.base_url || '';
+    formModel = cfg.model || '';
+    formQuota = structuredClone($state.snapshot(cfg.quota || {}));
+    formFreeTier = cfg.free_tier || '';
+    formModels = [...(cfg.models || [])];
     formModelLimits = Object.fromEntries(
-      Object.entries(rec.config.model_limits || {}).map(([model, limit]) => [
+      Object.entries(cfg.model_limits || {}).map(([model, limit]) => [
         model,
         { context: String(limit.context), output: String(limit.output) },
       ]),
     );
     showModelLimitsSection = Object.keys(formModelLimits).length > 0;
-    formModelPricing = priceFormFromConfig(rec.config.model_pricing);
+    formModelPricing = priceFormFromConfig(cfg.model_pricing);
     showModelPricingSection = Object.keys(formModelPricing).length > 0;
-    formModelCapabilities = structuredClone($state.snapshot(rec.config.model_capabilities || {}));
-    detectedCapabilities = { ...(rec.model_capabilities || {}) };
+    formModelCapabilities = structuredClone($state.snapshot(cfg.model_capabilities || {}));
     showModelCapabilitiesSection = Object.keys(formModelCapabilities).length > 0;
-    formEmbeddingModels = [...(rec.config.embedding_models || [])];
-    formEmbeddingMaxInputs = rec.config.embedding_max_inputs ? String(rec.config.embedding_max_inputs) : '';
-    formAuthType = rec.config.auth_type || '';
-    formProxy = rec.config.proxy || '';
-    formInsecureSkipVerify = rec.config.insecure_skip_verify || false;
+    formEmbeddingModels = [...(cfg.embedding_models || [])];
+    formEmbeddingMaxInputs = cfg.embedding_max_inputs ? String(cfg.embedding_max_inputs) : '';
+    formAuthType = cfg.auth_type || '';
+    formProxy = cfg.proxy || '';
+    formInsecureSkipVerify = cfg.insecure_skip_verify || false;
     {
-      const c = rec.config.compatibility ?? {};
+      const c = cfg.compatibility ?? {};
       formCompat = {
         cache_format: c.cache_format || '', cache_ttl: c.cache_ttl || '', reasoning_field: c.reasoning_field || '',
         require_reasoning: triState(c.require_reasoning), max_tokens_field: c.max_tokens_field || '',
@@ -1416,10 +1511,10 @@
       };
       showCompatSection = Object.keys(c).length > 0;
     }
-    formExtraHeaders = Object.entries(rec.config.extra_headers || {}).map(
+    formExtraHeaders = Object.entries(cfg.extra_headers || {}).map(
       ([key, value]) => ({ key, value })
     );
-    const rl = rec.config.rate_limit;
+    const rl = cfg.rate_limit;
     formRateLimitRPM = rl?.requests_per_minute ? String(rl.requests_per_minute) : '';
     formRateLimitITPM = rl?.input_tokens_per_minute ? String(rl.input_tokens_per_minute) : '';
     formRateLimitMaxConcurrent = rl?.max_concurrent ? String(rl.max_concurrent) : '';
@@ -1432,7 +1527,6 @@
       !!rl.requests_per_minute || !!rl.input_tokens_per_minute ||
       !!rl.max_concurrent || !!rl.wait_timeout_ms || !!rl.retry_after_cap_ms
     );
-    showForm = true;
   }
 
   function buildConfig(): LLMConfig {
@@ -2270,12 +2364,60 @@
     <FreeTierSetup ondone={load} />
   {/if}
   {#if showPresets}
+    {#if templatesLoading || templates.length > 0}
+      <div class="border border-dark-border mb-4">
+        <div class="flex items-center justify-between px-4 py-3 border-b border-dark-border">
+          <div>
+            <div class="text-sm font-medium text-dark-text">Organization templates</div>
+            <div class="text-xs text-dark-text-muted mt-0.5">Prepared by your administrators; most fields are already filled in.</div>
+          </div>
+          <button onclick={resetForm} class="p-1 hover:bg-dark-highest text-dark-text-faint hover:text-dark-text-secondary">
+            <X size={14} />
+          </button>
+        </div>
+        <div class="p-4">
+          {#if templatesLoading}
+            <div class="text-xs text-dark-text-faint">Loading…</div>
+          {:else}
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+              {#each templates as template (template.id)}
+                <div class="border border-dark-border hover:border-dark-border-subtle flex flex-col">
+                  <button onclick={() => applyTemplate(template)} class="text-left p-3 flex-1">
+                    <div class="font-medium text-sm text-dark-text">{template.name}</div>
+                    {#if template.description}
+                      <div class="text-xs text-dark-text-muted mt-1 leading-relaxed line-clamp-3">{template.description}</div>
+                    {/if}
+                    <div class="mt-2.5 flex flex-wrap gap-1.5">
+                      <span class="text-xs px-1.5 py-0.5 bg-dark-elevated text-dark-text-secondary font-mono">{template.config.type}</span>
+                      <span class="text-xs px-1.5 py-0.5 bg-dark-elevated text-dark-text-muted">{template.global ? 'All workspaces' : 'Workspace'}</span>
+                    </div>
+                  </button>
+                  {#if template.can_edit}
+                    <div class="flex justify-end gap-1 px-2 pb-2">
+                      {#if templateDeleteConfirm === template.id}
+                        <button onclick={() => removeTemplate(template.id)} class="text-xs px-2 py-0.5 bg-red-900/40 text-oc-red hover:bg-red-900/60">Delete</button>
+                        <button onclick={() => (templateDeleteConfirm = null)} class="text-xs px-2 py-0.5 text-dark-text-muted hover:text-dark-text">Cancel</button>
+                      {:else}
+                        <button onclick={() => applyTemplate(template)} title="Edit template: open it, change fields, then Save as template" class="p-1 text-dark-text-faint hover:text-dark-text-secondary"><Pencil size={12} /></button>
+                        <button onclick={() => (templateDeleteConfirm = template.id)} title="Delete template" class="p-1 text-dark-text-faint hover:text-oc-red"><Trash2 size={12} /></button>
+                      {/if}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
     <div class="border border-dark-border mb-6 bg-dark-surface overflow-hidden">
       <div class="flex items-center justify-between px-4 py-3 border-b border-dark-border">
-        <span class="text-sm font-medium text-dark-text">Choose a Template</span>
-        <button onclick={resetForm} class="p-1 hover:bg-dark-highest text-dark-text-faint hover:text-dark-text-secondary">
-          <X size={14} />
-        </button>
+        <span class="text-sm font-medium text-dark-text">Built-in templates</span>
+        {#if !templatesLoading && templates.length === 0}
+          <button onclick={resetForm} class="p-1 hover:bg-dark-highest text-dark-text-faint hover:text-dark-text-secondary">
+            <X size={14} />
+          </button>
+        {/if}
       </div>
       <div class="p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
         {#each PRESETS as preset}
@@ -2303,6 +2445,8 @@
             Edit: {editingKey}
           {:else if activePreset}
             New Provider: {activePreset.name}
+          {:else if activeTemplate}
+            New Provider: {activeTemplate.name}
           {:else}
             New Provider (Custom)
           {/if}
@@ -2320,6 +2464,15 @@
             rejected, and model discovery is unavailable. Saving keeps it disabled - use the power button in the list
             to enable it.
           </span>
+        </div>
+      {/if}
+
+      {#if activeTemplate}
+        <div class="border-b border-dark-border bg-blue-900/20 px-4 py-3 text-xs text-dark-text-secondary leading-relaxed">
+          <div class="flex items-start gap-2.5">
+            <BookOpen size={14} class="text-blue-600 mt-0.5 shrink-0" />
+            <div class="min-w-0 whitespace-pre-line">{activeTemplate.description || 'Fields are prefilled from the template. Fill in the remaining ones, such as your API key, and create the provider.'}</div>
+          </div>
         </div>
       {/if}
 
@@ -3460,8 +3613,49 @@
           </div>
         </div>
 
+        {#if templateDialog}
+          <div class="border border-dark-border p-3 space-y-3">
+            <div class="text-sm font-medium text-dark-text">{templateDialog.updateId ? 'Update template' : 'Save as template'}</div>
+            <p class="text-xs text-dark-text-muted">
+              Saves the fields above (without the API key or service-account key) so others can start from them.
+              Header values are saved as entered and are readable by everyone who sees the template.
+            </p>
+            <label class="block text-xs text-dark-text-secondary">
+              Name
+              <input bind:value={templateDialog.name} maxlength="80" class="mt-1 w-full border border-dark-border bg-dark-base px-2 py-1.5 text-sm text-dark-text" />
+            </label>
+            <label class="block text-xs text-dark-text-secondary">
+              Instructions for users
+              <textarea bind:value={templateDialog.description} rows="3" maxlength="1000" placeholder="e.g. Paste your personal key from the internal portal" class="mt-1 w-full border border-dark-border bg-dark-base px-2 py-1.5 text-sm text-dark-text"></textarea>
+            </label>
+            {#if isNativeAdmin() && !templateDialog.updateId}
+              <label class="flex items-center gap-2 text-xs text-dark-text-secondary">
+                <input type="checkbox" bind:checked={templateDialog.global} />
+                Offer in every workspace
+              </label>
+            {/if}
+            {#if activeTemplate?.can_edit && templateDialog.updateId}
+              <button type="button" onclick={() => templateDialog && (templateDialog.updateId = '')} class="text-xs text-dark-text-muted hover:text-dark-text">Save as a new template instead</button>
+            {/if}
+            <div class="flex justify-end gap-2">
+              <button type="button" onclick={() => (templateDialog = null)} class="px-3 py-1.5 text-sm border border-dark-border-subtle hover:bg-dark-highest text-dark-text-secondary">Cancel</button>
+              <button type="button" disabled={templateSaving} onclick={saveTemplate} class="px-3 py-1.5 text-sm bg-accent text-dark-base hover:bg-accent-hover disabled:opacity-50">Save template</button>
+            </div>
+          </div>
+        {/if}
+
         <!-- Actions -->
         <div class="flex justify-end gap-2 pt-3 border-t border-dark-border">
+          {#if canManageTemplates && !templateDialog}
+            <button
+              type="button"
+              onclick={openTemplateDialog}
+              class="mr-auto flex items-center gap-1.5 px-3 py-1.5 text-sm border border-dark-border-subtle hover:bg-dark-highest text-dark-text-secondary"
+            >
+              <BookmarkPlus size={14} />
+              {activeTemplate?.can_edit ? 'Update template' : 'Save as template'}
+            </button>
+          {/if}
           <button
             type="button"
             onclick={resetForm}
