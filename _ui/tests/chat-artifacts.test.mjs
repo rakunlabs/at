@@ -7,7 +7,7 @@ const source = await readFile(new URL('../src/lib/helper/chat-artifacts.ts', imp
 const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
 const {
   applyArtifactCall, collectArtifacts, artifactSlug, splitArtifactEdits, artifactEditPreamble,
-  artifactIdForCall, artifactFileName, latestVersion,
+  artifactIdForCall, artifactFileName, latestVersion, visibleUserText,
 } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 
 const call = (id, name, args) => ({ id, function: { name, arguments: JSON.stringify(args) } });
@@ -63,6 +63,9 @@ test('rebuilds from the transcript: failed and unanswered calls and user edits',
   const split = splitArtifactEdits(`${edit}now make it blue`);
   assert.equal(split.edits.length, 1);
   assert.match(split.text, /^I edited artifact "page" in the canvas\. .*\n*now make it blue$/s);
+  assert.deepEqual(visibleUserText(`${edit}now make it blue`), { text: 'now make it blue', edits: split.edits });
+  assert.equal(visibleUserText(edit).text, '', 'an edit sent alone shows no text');
+  assert.deepEqual(visibleUserText('plain'), { text: 'plain', edits: [] });
 });
 
 test('inline card ids and file names', () => {

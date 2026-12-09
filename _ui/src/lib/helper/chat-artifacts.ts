@@ -205,6 +205,13 @@ export function artifactEditPreamble(edits: ArtifactEdit[]): string {
   return `I edited artifact ${names} in the canvas. The block below is the new full content; build on it.\n${edits.map(encodeArtifactEdit).join('')}\n`;
 }
 
+/** A user message's text as shown to people: edit blocks and their preamble removed. */
+export function visibleUserText(text: string): { text: string; edits: ArtifactEdit[] } {
+  const split = splitArtifactEdits(text);
+  if (!split.edits.length) return { text, edits: [] };
+  return { text: split.text.replace(/^I edited artifact .*? in the canvas\..*(\n+|$)/, ''), edits: split.edits };
+}
+
 // ─── Transcript rebuild ───
 
 interface TranscriptMessage {

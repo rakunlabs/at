@@ -22,13 +22,15 @@
     sentVersions: number;
     /** A turn is running: editing now would race the model's own changes. */
     readonly?: boolean;
+    /** Why editing is off, shown on the edit button. */
+    readonlyReason?: string;
     onversion: (version: number) => void;
     onclose: () => void;
     /** Save a canvas edit; it is sent with the next message. */
     onedit: (content: string) => void;
   }
 
-  let { artifact, version, sentVersions, readonly = false, onversion, onclose, onedit }: Props = $props();
+  let { artifact, version, sentVersions, readonly = false, readonlyReason = 'Wait for the answer to finish', onversion, onclose, onedit }: Props = $props();
 
   const current = $derived(artifact.versions[Math.min(Math.max(version, 1), artifact.versions.length) - 1]);
   const total = $derived(artifact.versions.length);
@@ -115,7 +117,7 @@
         <button onclick={() => (view = 'source')} class={[view === 'source' ? 'text-dark-text' : 'oc-link', 'focus-visible:outline-1 focus-visible:outline-accent']}>source</button>
       {/if}
       <span class="flex-1"></span>
-      <button onclick={startEdit} disabled={version !== total || readonly} title={readonly ? 'Wait for the answer to finish' : version !== total ? 'Only the latest version can be edited' : 'Edit; the change is sent with your next message'} class="oc-link inline-flex items-center gap-1 disabled:opacity-30 focus-visible:outline-1 focus-visible:outline-accent"><Pencil size={12} />edit</button>
+      <button onclick={startEdit} disabled={version !== total || readonly} title={readonly ? readonlyReason : version !== total ? 'Only the latest version can be edited' : 'Edit; the change is sent with your next message'} class="oc-link inline-flex items-center gap-1 disabled:opacity-30 focus-visible:outline-1 focus-visible:outline-accent"><Pencil size={12} />edit</button>
       <button onclick={copy} class="oc-link inline-flex items-center gap-1 focus-visible:outline-1 focus-visible:outline-accent"><Copy size={12} />copy</button>
       <button onclick={download} class="oc-link inline-flex items-center gap-1 focus-visible:outline-1 focus-visible:outline-accent"><Download size={12} />download</button>
     {/if}

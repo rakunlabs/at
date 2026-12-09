@@ -141,7 +141,7 @@
   import VoiceInput from '@/lib/components/VoiceInput.svelte';
   import MessageContent from '@/lib/components/playground/MessageContent.svelte';
   import ArtifactPanel from '@/lib/components/playground/ArtifactPanel.svelte';
-  import { applyArtifactCall, artifactEditPreamble, artifactIdForCall, collectArtifacts, isArtifactTool, latestVersion, splitArtifactEdits, type ArtifactEdit } from '@/lib/helper/chat-artifacts';
+  import { applyArtifactCall, artifactEditPreamble, artifactIdForCall, collectArtifacts, isArtifactTool, latestVersion, visibleUserText, type ArtifactEdit } from '@/lib/helper/chat-artifacts';
   import { branchPosition, branchTarget } from '@/lib/helper/chat-branches';
   import McpElicitation from '@/lib/components/McpElicitation.svelte';
   import { latestTodos, normalizeTodos, type TodoItem } from '@/lib/helper/chat-todos';
@@ -1106,10 +1106,7 @@
 
   /** A user message as shown: canvas edits become labels instead of raw text. */
   function userDisplay(msg: ChatMessage): { message: ChatMessage; edits: ArtifactEdit[] } {
-    const visible = (text: string) => {
-      const split = splitArtifactEdits(text);
-      return { edits: split.edits, text: split.edits.length ? split.text.replace(/^I edited artifact .*? in the canvas\..*\n*/, '') : text };
-    };
+    const visible = visibleUserText;
     if (typeof msg.content === 'string') {
       const v = visible(msg.content);
       return { message: v.edits.length ? { ...msg, content: v.text } : msg, edits: v.edits };
@@ -3488,7 +3485,12 @@
     const [rest, item] = takeQueued(queuedMessages, id);
     if (!item) return;
     queuedMessages = rest;
-    userInput = userInput.trim() ? `${userInput}\n${item.text}` : item.text;
+    // Canvas edits riding the message go back to waiting, not into the text.
+    const { text, edits } = visibleUserText(item.text);
+    for (const edit of edits) {
+      if (!pendingArtifactEdits.some(e => e.id === edit.id)) pendingArtifactEdits = [...pendingArtifactEdits, edit];
+    }
+    userInput = userInput.trim() ? `${userInput}\n${text}` : text;
     pendingImages = [...pendingImages, ...item.attachments];
   }
 
@@ -5661,9 +5663,11 @@
         </div>
         <ol class="max-h-40 overflow-y-auto pb-1.5">
           {#each queuedMessages as item, i (item.id)}
+            {@const shown = visibleUserText(item.text)}
+            {@const shownItem = { ...item, text: shown.text }}
             <li class="flex items-center gap-[1ch] px-4 py-0.5 sm:px-[22px]">
               <span class="shrink-0 text-dark-text-faint">{i + 1}.</span>
-              <span class="min-w-0 flex-1 truncate text-dark-text-secondary" title={item.text}>{queuedPreview(item)}</span>
+              <span class="min-w-0 flex-1 truncate text-dark-text-secondary" title={shownItem.text}>{shown.edits.length ? '✎ ' : ''}{queuedPreview(shownItem)}</span>
               <button onclick={() => editQueued(item.id)} class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent" title="Move back to the composer">edit</button>
               <button onclick={() => removeQueued(item.id)} aria-label="Remove queued message" class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent"><X size={12} /></button>
             </li>

@@ -7,6 +7,8 @@
   import { chatShareMediaURL, getChatShare, importChatShare, type ChatShare } from '@/lib/api/playground';
   import { workspaceTransport } from '@/lib/api/transport';
   import Markdown from '@/lib/components/Markdown.svelte';
+  import ArtifactPanel from '@/lib/components/playground/ArtifactPanel.svelte';
+  import { artifactIdForCall, collectArtifacts, latestVersion, visibleUserText } from '@/lib/helper/chat-artifacts';
   import { getTextContent, type ContentPart } from '@/lib/helper/chat';
   import { mediaRefIDs, messageText, resolveMediaRefs } from '@/lib/helper/media-ref';
   import { addToast } from '@/lib/store/toast.svelte';
@@ -29,6 +31,33 @@
   const sharedMedia = $derived(new Set((share?.payload.messages ?? []).flatMap(m => contentParts(m.data.content).map(p => p.media_id || '').filter(Boolean))));
   const shareText = (text: string) => resolveMediaRefs(text, id => share && sharedMedia.has(id) ? chatShareMediaURL(share.id, id, workspaceTransport.selected) : '');
   const placedIn = (value: unknown) => mediaRefIDs(messageText(value));
+
+  // Artifacts live in the transcript, so a snapshot carries them too.
+  type SharedCall = { id: string; function: { name: string; arguments: string } };
+  const transcript = $derived((share?.payload.messages ?? []).map(m => ({
+    role: m.role,
+    content: m.data.content,
+    tool_calls: Array.isArray(m.data.tool_calls) ? m.data.tool_calls as SharedCall[] : undefined,
+    tool_call_id: typeof m.data.tool_call_id === 'string' ? m.data.tool_call_id : undefined,
+  })));
+  const artifacts = $derived(collectArtifacts(transcript));
+  const toolResults = $derived(new Map(transcript.filter(m => m.role === 'tool' && m.tool_call_id).map(m => [m.tool_call_id!, messageText(m.content)])));
+  let openArtifactId = $state('');
+  let openVersion = $state(0);
+  const openArtifact = $derived(openArtifactId ? artifacts.get(openArtifactId) ?? null : null);
+
+  function artifactCards(calls: SharedCall[] | undefined) {
+    const out: Array<{ id: string; version: number }> = [];
+    for (const call of calls ?? []) {
+      const result = toolResults.get(call.id);
+      const id = artifactIdForCall(call.function?.name ?? '', call.function?.arguments ?? '', result);
+      if (!id || !artifacts.has(id)) continue;
+      let version = 0;
+      try { version = Number(JSON.parse(result!).version) || 0; } catch { /* latest */ }
+      out.push({ id, version });
+    }
+    return out;
+  }
 
   onMount(async () => {
     try {
@@ -116,10 +145,20 @@
       {/if}
 
       <main class="mt-4 space-y-3" aria-label="Shared conversation transcript">
-        {#each share.payload.messages as message}
+        {#each share.payload.messages as message, index}
           <article class={['flex', message.role === 'user' ? 'justify-end' : 'justify-start']}>
             <div class={['max-w-[85%] border px-3 py-2.5', message.role === 'user' ? 'border-purple-900/60 bg-purple-900/15' : message.role === 'tool' ? 'border-dark-border-subtle bg-dark-elevated' : 'border-dark-border bg-dark-surface']}>
               <div class="mb-1 text-[11px] font-semibold text-dark-text-muted">{message.role}</div>
+              {#if message.role === 'user'}
+                {@const edits = visibleUserText(messageText(message.data.content)).edits}
+                {#if edits.length}
+                  <p class="mb-1 flex flex-wrap gap-x-[2ch] text-xs text-dark-text-muted">
+                    {#each edits as edit}
+                      <button onclick={() => { openArtifactId = edit.id; openVersion = 0; }} class="hover:text-dark-text focus-visible:outline-2 focus-visible:outline-accent">✎ edited {artifacts.get(edit.id) ? latestVersion(artifacts.get(edit.id)!).title : edit.id}</button>
+                    {/each}
+                  </p>
+                {/if}
+              {/if}
               {#if contentParts(message.data.content).length > 0}
                 {@const placed = placedIn(message.data.content)}
                 {#each contentParts(message.data.content) as part}
@@ -128,7 +167,7 @@
                   {:else if part.type === 'image' && part.media_id}
                     <img src={chatShareMediaURL(share.id, part.media_id, workspaceTransport.selected)} alt={part.name || 'Shared attachment'} class="mb-2 max-h-80 max-w-full border object-contain border-dark-border" />
                   {:else if part.type === 'text'}
-                    <Markdown source={shareText(part.text || '')} />
+                    <Markdown source={shareText(message.role === 'user' ? visibleUserText(part.text || '').text : part.text || '')} />
                   {:else if part.type === 'image'}
                     <div class="mb-2 flex items-center gap-1.5 border border-dashed px-2 py-1 text-[11px] border-dark-border-subtle text-dark-text-muted"><ImageOff size={12} /> Attachment unavailable</div>
                   {:else if part.type === 'file' && part.media_id}
@@ -147,8 +186,21 @@
                   {/if}
                 {/each}
               {:else}
-                <Markdown source={shareText(getTextContent(message.data.content as any))} />
+                {@const text = getTextContent(message.data.content as any)}
+                <Markdown source={shareText(message.role === 'user' ? visibleUserText(text).text : text)} />
               {/if}
+              {#each artifactCards(transcript[index]?.tool_calls) as card}
+                {@const artifact = artifacts.get(card.id)!}
+                <button
+                  onclick={() => { openArtifactId = card.id; openVersion = card.version; }}
+                  class={['mt-2 flex w-full max-w-md items-center gap-2 border px-3 py-2 text-left text-xs hover:bg-dark-elevated focus-visible:outline-2 focus-visible:outline-accent', openArtifactId === card.id ? 'border-accent' : 'border-dark-border']}
+                >
+                  <span class="text-[var(--oc-violet)]">◆</span>
+                  <span class="min-w-0 flex-1 truncate text-dark-text">{artifact.versions[(card.version || artifact.versions.length) - 1]?.title ?? card.id}</span>
+                  <span class="shrink-0 text-dark-text-faint">{latestVersion(artifact).type}{card.version ? ` · v${card.version}` : ''}</span>
+                  <span class="shrink-0 text-accent">open</span>
+                </button>
+              {/each}
               {#if message.role === 'tool'}
                 <div class="mt-1 text-[10px] text-dark-text-muted">Historical result only — it will not run when copied.</div>
               {/if}
@@ -159,3 +211,21 @@
     {/if}
   </div>
 </div>
+
+{#if openArtifact}
+  <!-- Read-only here: the snapshot cannot change. Copy to my chats to edit. -->
+  <div class="fixed inset-y-0 right-0 z-40 flex w-full border-l border-dark-border shadow-[-12px_0_40px_-8px_rgb(0_0_0/0.8)] lg:w-[min(50%,56rem)]">
+    <div class="min-h-0 min-w-0 flex-1">
+      <ArtifactPanel
+        artifact={openArtifact}
+        version={Math.min(openVersion || openArtifact.versions.length, openArtifact.versions.length)}
+        sentVersions={openArtifact.versions.length}
+        readonly
+        readonlyReason="A shared snapshot cannot change; copy it to your chats to edit"
+        onversion={v => (openVersion = v)}
+        onclose={() => (openArtifactId = '')}
+        onedit={() => {}}
+      />
+    </div>
+  </div>
+{/if}
