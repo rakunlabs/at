@@ -351,3 +351,27 @@ func TestS3RejectsHostileKeys(t *testing.T) {
 		t.Fatalf("a hostile key reached the network: %s %s", rec.method, rec.requestURI)
 	}
 }
+
+func TestS3FolderMarkers(t *testing.T) {
+	rec := &s3Recorder{}
+	srv := newS3TestServer(t, rec, http.StatusOK, "", "")
+	store := newS3Store(t, srv.URL, true)
+	ctx := t.Context()
+	empty := sha256.Sum256(nil)
+
+	if err := store.CreateFolder(ctx, "ws/files/new folder"); err != nil {
+		t.Fatal(err)
+	}
+	if rec.method != http.MethodPut || rec.requestURI != "/media/ws/files/new%20folder/" || len(rec.body) != 0 || rec.sha != hex.EncodeToString(empty[:]) {
+		t.Fatalf("create: %s %s body=%q sha=%s", rec.method, rec.requestURI, rec.body, rec.sha)
+	}
+	if err := store.DeleteFolderMarker(ctx, "ws/files/new folder"); err != nil {
+		t.Fatal(err)
+	}
+	if rec.method != http.MethodDelete || rec.requestURI != "/media/ws/files/new%20folder/" {
+		t.Fatalf("delete: %s %s", rec.method, rec.requestURI)
+	}
+	if err := store.CreateFolder(ctx, "../escape"); err == nil {
+		t.Fatal("relative folder key accepted")
+	}
+}

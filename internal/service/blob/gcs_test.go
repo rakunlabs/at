@@ -113,8 +113,21 @@ func TestGCSStoreRoundTrip(t *testing.T) {
 	if err := store.Put(ctx, "files/docs/sub/x.bin", "", []byte("x")); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Put(ctx, "files/empty/.at-folder", "", []byte{}); err != nil {
-		t.Fatalf("empty object: %v", err)
+	folders := store.(FolderStore)
+	if err := folders.CreateFolder(ctx, "files/empty"); err != nil {
+		t.Fatalf("create folder: %v", err)
+	}
+	if _, ok := fake.objects["files/empty/"]; !ok {
+		t.Fatalf("folder marker not written: %v", fake.objects)
+	}
+	if entries, err := store.(DirectoryLister).ListDirectory(ctx, "files/empty/"); err != nil || len(entries) != 0 {
+		t.Fatalf("empty folder lists its marker: %v %v", entries, err)
+	}
+	if err := folders.DeleteFolderMarker(ctx, "files/empty"); err != nil {
+		t.Fatal(err)
+	}
+	if err := folders.DeleteFolderMarker(ctx, "files/empty"); err != nil {
+		t.Fatalf("marker delete is not idempotent: %v", err)
 	}
 	reader, _, err := store.Get(ctx, "files/docs/a b+c.txt")
 	if err != nil {

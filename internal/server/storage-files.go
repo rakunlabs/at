@@ -21,11 +21,6 @@ import (
 	"github.com/rakunlabs/at/internal/service/blob"
 )
 
-// storageFolderMarker is an empty object that keeps a folder created from the
-// Files page visible: S3 has no directories, only key prefixes. It is hidden
-// from listings and removed with its folder.
-const storageFolderMarker = ".at-folder"
-
 func normalizeStorageFilePath(raw string, rootOK bool) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "." {
@@ -122,9 +117,6 @@ func (s *Server) StorageFileBrowseAPI(w http.ResponseWriter, r *http.Request) {
 	for _, object := range stored {
 		logical := strings.TrimPrefix(object.Key, root)
 		name := path.Base(logical)
-		if name == storageFolderMarker {
-			continue
-		}
 		modified := ""
 		if !object.Modified.IsZero() {
 			modified = object.Modified.UTC().Format(time.RFC3339Nano)
@@ -176,7 +168,7 @@ func (s *Server) StorageFileUploadAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logicalPath, err := normalizeStorageFilePath(path.Join(dir, name), false)
-	if err != nil || path.Base(logicalPath) != name || name == storageFolderMarker {
+	if err != nil || path.Base(logicalPath) != name {
 		http.Error(w, "invalid filename", http.StatusBadRequest)
 		return
 	}
@@ -269,13 +261,6 @@ func (s *Server) StorageFileDeleteAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not inspect storage directory", http.StatusBadGateway)
 		return
 	}
-	if len(children) == 1 && path.Base(children[0].Key) == storageFolderMarker {
-		if err := target.Delete(r.Context(), key+"/"+storageFolderMarker); err != nil {
-			http.Error(w, "storage rejected deletion", http.StatusBadGateway)
-			return
-		}
-		children = nil
-	}
 	if len(children) > 0 {
 		http.Error(w, "directory is not empty", http.StatusConflict)
 		return
@@ -283,6 +268,14 @@ func (s *Server) StorageFileDeleteAPI(w http.ResponseWriter, r *http.Request) {
 	if err := target.Delete(r.Context(), key); err != nil {
 		http.Error(w, "storage rejected deletion", http.StatusBadGateway)
 		return
+	}
+	// An empty S3/GCS folder lives on as its "<folder>/" marker, whether AT,
+	// a cloud console or turna created it.
+	if folders, ok := target.(blob.FolderStore); ok {
+		if err := folders.DeleteFolderMarker(r.Context(), key); err != nil {
+			http.Error(w, "storage rejected deletion", http.StatusBadGateway)
+			return
+		}
 	}
 	if _, err := objects.DeleteStorageObject(r.Context(), principal.WorkspaceID, service.StorageNamespaceFiles, logicalPath); err != nil && !errors.Is(err, service.ErrStorageObjectNotFound) {
 		http.Error(w, "file deleted but catalog cleanup failed", http.StatusInternalServerError)
@@ -354,7 +347,12 @@ func (s *Server) StorageFolderCreateAPI(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if err := target.Put(r.Context(), storageFilesRoot(settings, principal.WorkspaceID)+dir+"/"+storageFolderMarker, "application/octet-stream", []byte{}); err != nil {
+	folders, ok := target.(blob.FolderStore)
+	if !ok {
+		http.Error(w, "storage does not support folders", http.StatusServiceUnavailable)
+		return
+	}
+	if err := folders.CreateFolder(r.Context(), storageFilesRoot(settings, principal.WorkspaceID)+dir); err != nil {
 		http.Error(w, "storage rejected the folder", http.StatusBadGateway)
 		return
 	}

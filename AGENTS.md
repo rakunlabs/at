@@ -1357,8 +1357,8 @@ removes it) and an optional emulator `endpoint`. Without a key the server's
 Application Default Credentials are used (`gcp.TokenSource`, cached per key);
 an endpoint without a key sends no credentials. `MediaSettings.ObjectPrefix()`
 is the one place the S3/GCS prefix is applied to keys. Test connection lists
-one object, so `storage.objects.list` suffices. Turna's `<folder>/` marker
-objects are skipped in listings. Regression: `TestGCSStoreRoundTrip`,
+one object, so `storage.objects.list` suffices. Empty folders are `<folder>/`
+objects, compatible with turna and the cloud consoles. Regression: `TestGCSStoreRoundTrip`,
 `TestGCSStorageCredentialsAreWriteOnly`.
 
 S3-compatible media storage defaults a blank SigV4 region to `us-east-1`, which
@@ -4171,9 +4171,9 @@ other rooted file tests).
 
 **Files page: folders, bulk upload, share links** (migration 130). Upload
 takes several files or a drop onto the list (sequential, per-file errors).
-*New folder* writes an empty `.at-folder` marker (`storageFolderMarker`),
-since S3 has no directories; listings hide it and deleting the folder removes
-it. *Share* (`FileShareDialog.svelte`) creates a credential-free link
+*New folder* uses `blob.FolderStore`: a real directory on the filesystem, and
+on S3/GCS the zero-byte `<folder>/` object their consoles and turna also use
+(listings skip it; deleting an empty folder removes it, whoever created it). *Share* (`FileShareDialog.svelte`) creates a credential-free link
 `<base>/gateway/v1/shared-files/<key>` (`files.write`; 5 minutes – 30 days,
 ≤20 live per file, key shown once, only its SHA-256 in `file_shares`).
 The public route needs no account, always serves `attachment` with

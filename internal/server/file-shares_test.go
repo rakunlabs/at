@@ -29,12 +29,12 @@ func TestStorageFoldersAndShareLinks(t *testing.T) {
 		return w
 	}
 
-	// An empty folder is listed, its marker is not, and it can be deleted.
+	// An empty folder is listed, is empty itself, and can be deleted.
 	if w := call(s.StorageFolderCreateAPI, "POST", "/api/v1/storage/files/folder", `{"path":"releases"}`); w.Code != 200 {
 		t.Fatalf("create folder: %d %s", w.Code, w.Body.String())
 	}
 	w := call(s.StorageFileBrowseAPI, "GET", "/api/v1/storage/files/browse?path=releases", "")
-	if w.Code != 200 || strings.Contains(w.Body.String(), storageFolderMarker) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"entries":[]`) {
 		t.Fatalf("browse folder: %d %s", w.Code, w.Body.String())
 	}
 	if w := call(s.StorageFileBrowseAPI, "GET", "/api/v1/storage/files/browse?path=.", ""); !strings.Contains(w.Body.String(), `"releases"`) {

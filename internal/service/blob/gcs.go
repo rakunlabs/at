@@ -118,7 +118,12 @@ func (g *gcsStore) PutReader(ctx context.Context, key, contentType string, reade
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	q := url.Values{"uploadType": {"media"}, "name": {key}}
+	return g.upload(ctx, key, contentType, reader, size)
+}
+
+// upload takes an already validated object name.
+func (g *gcsStore) upload(ctx context.Context, name, contentType string, reader io.Reader, size int64) error {
+	q := url.Values{"uploadType": {"media"}, "name": {name}}
 	resp, err := g.do(ctx, http.MethodPost, g.base+"/upload/storage/v1/b/"+url.PathEscape(g.bucket)+"/o?"+q.Encode(), reader, size, contentType)
 	if err != nil {
 		return err
@@ -141,7 +146,12 @@ func (g *gcsStore) Delete(ctx context.Context, key string) error {
 	if err := ValidateKey(key); err != nil {
 		return err
 	}
-	resp, err := g.do(ctx, http.MethodDelete, g.objectURL(key), nil, 0, "")
+	return g.deleteObject(ctx, key)
+}
+
+// deleteObject takes an already validated object name; missing is fine.
+func (g *gcsStore) deleteObject(ctx context.Context, name string) error {
+	resp, err := g.do(ctx, http.MethodDelete, g.objectURL(name), nil, 0, "")
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
