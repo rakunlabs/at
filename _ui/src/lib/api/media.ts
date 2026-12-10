@@ -11,7 +11,7 @@ const api = axios.create({
 // ─── Types ───
 
 /** `''` disables durable storage entirely. */
-export type StorageBackend = '' | 'filesystem' | 's3';
+export type StorageBackend = '' | 'filesystem' | 's3' | 'gcs';
 
 export interface StorageFilesystemSettings {
   /** Absolute path, writable by the service user. */
@@ -29,11 +29,24 @@ export interface StorageS3Settings {
   use_path_style: boolean;
 }
 
+/** Google Cloud Storage. An empty key uses the server's Application Default Credentials. */
+export interface StorageGCSSettings {
+  bucket: string;
+  prefix: string;
+  /** Always `''` on read. Sending `''` keeps the stored key. */
+  credentials_json: string;
+  /** Optional, e.g. a fake-gcs-server emulator. */
+  endpoint: string;
+}
+
 export interface StorageSettings {
   version: number;
   backend: StorageBackend;
   filesystem: StorageFilesystemSettings;
   s3: StorageS3Settings;
+  gcs: StorageGCSSettings;
+  /** Read-only: a GCS key is stored. */
+  gcs_credentials_set?: boolean;
   /**
    * Read-only signal that a secret is stored. The server never returns the
    * secret itself, and accepts-and-ignores this key on write — so the request
@@ -48,6 +61,9 @@ export interface StorageSettingsBody {
   backend: StorageBackend;
   filesystem: StorageFilesystemSettings;
   s3: StorageS3Settings;
+  gcs: StorageGCSSettings;
+  /** Remove the stored GCS key and fall back to Application Default Credentials. */
+  clear_gcs_credentials?: boolean;
 }
 
 /** One stored image. `storage_key` is backend-internal, never a URL. */
@@ -83,6 +99,8 @@ const EMPTY_S3: StorageS3Settings = {
   access_key_id: '', secret_access_key: '', use_path_style: false,
 };
 
+const EMPTY_GCS: StorageGCSSettings = { bucket: '', prefix: '', credentials_json: '', endpoint: '' };
+
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 
 /**
@@ -92,9 +110,10 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
  * rather than dropped, because `''` is the wire signal for "keep the stored
  * secret" — omitting it would change meaning.
  */
-export function storageSettingsBody(settings: StorageSettings): StorageSettingsBody {
+export function storageSettingsBody(settings: StorageSettings, options: { clearGCSCredentials?: boolean } = {}): StorageSettingsBody {
   const s3 = settings?.s3 ?? EMPTY_S3;
-  return {
+  const gcs = settings?.gcs ?? EMPTY_GCS;
+  const body: StorageSettingsBody = {
     version: typeof settings?.version === 'number' ? settings.version : 0,
     backend: (settings?.backend ?? '') as StorageBackend,
     filesystem: { root: text(settings?.filesystem?.root) },
@@ -107,12 +126,20 @@ export function storageSettingsBody(settings: StorageSettings): StorageSettingsB
       secret_access_key: text(s3.secret_access_key),
       use_path_style: s3.use_path_style === true,
     },
+    gcs: {
+      bucket: text(gcs.bucket),
+      prefix: text(gcs.prefix),
+      credentials_json: text(gcs.credentials_json),
+      endpoint: text(gcs.endpoint),
+    },
   };
+  if (options.clearGCSCredentials) body.clear_gcs_credentials = true;
+  return body;
 }
 
 /** A blank settings document, for a first-time page load that 404s or fails. */
 export function emptyStorageSettings(): StorageSettings {
-  return { version: 0, backend: '', filesystem: { root: '' }, s3: { ...EMPTY_S3 }, secret_access_key_set: false };
+  return { version: 0, backend: '', filesystem: { root: '' }, s3: { ...EMPTY_S3 }, gcs: { ...EMPTY_GCS }, secret_access_key_set: false, gcs_credentials_set: false };
 }
 
 // ─── Settings ───
@@ -122,13 +149,13 @@ export async function getStorageSettings(): Promise<StorageSettings> {
   return res.data;
 }
 
-export async function putStorageSettings(settings: StorageSettings): Promise<StorageSettings> {
-  const res = await api.put<StorageSettings>('/storage/settings', storageSettingsBody(settings));
+export async function putStorageSettings(settings: StorageSettings, options: { clearGCSCredentials?: boolean } = {}): Promise<StorageSettings> {
+  const res = await api.put<StorageSettings>('/storage/settings', storageSettingsBody(settings, options));
   return res.data;
 }
 
-export async function testStorageSettings(settings: StorageSettings): Promise<StorageTestResult> {
-  const res = await api.post<StorageTestResult>('/storage/settings/test', storageSettingsBody(settings));
+export async function testStorageSettings(settings: StorageSettings, options: { clearGCSCredentials?: boolean } = {}): Promise<StorageTestResult> {
+  const res = await api.post<StorageTestResult>('/storage/settings/test', storageSettingsBody(settings, options));
   return res.data;
 }
 

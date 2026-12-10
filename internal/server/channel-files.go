@@ -65,9 +65,7 @@ func (s *Server) channelFileBackend(ctx context.Context) (blob.Store, service.St
 
 func channelFileKey(settings service.StorageSettings, workspace, channel, id string) string {
 	key := "workspaces/" + workspace + "/channels/" + channel + "/" + id
-	if settings.Backend == service.StorageBackendS3 {
-		key = service.NormalizeStoragePrefix(settings.S3.Prefix) + key
-	}
+	key = settings.ObjectPrefix() + key
 	return key
 }
 

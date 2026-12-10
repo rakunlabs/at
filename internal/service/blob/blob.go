@@ -1,9 +1,8 @@
 // Package blob stores and serves opaque byte payloads for AT's configurable
-// media storage. Two backends exist: the local filesystem and any
-// S3-compatible object store. The S3 backend signs its own requests with
-// hand-rolled AWS Signature Version 4 over net/http, mirroring
-// internal/service/llm/bedrock: the repository deliberately carries no cloud
-// SDK dependency.
+// media storage. Three backends exist: the local filesystem, any
+// S3-compatible object store and Google Cloud Storage. The cloud backends
+// speak their HTTP APIs over net/http (hand-rolled SigV4 for S3, OAuth2
+// bearer tokens for GCS): the repository deliberately carries no cloud SDK.
 package blob
 
 import (
@@ -62,6 +61,8 @@ func New(s service.MediaSettings) (Store, error) {
 		return newFilesystem(s.Filesystem)
 	case service.MediaBackendS3:
 		return newS3(s.S3)
+	case service.MediaBackendGCS:
+		return newGCS(s.GCS)
 	default:
 		return nil, fmt.Errorf("unknown media storage backend %q", s.Backend)
 	}

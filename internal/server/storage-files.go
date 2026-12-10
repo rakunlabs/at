@@ -89,10 +89,7 @@ func (s *Server) openFilesStorage(ctx context.Context) (service.StorageObjectSto
 
 func storageFilesRoot(settings service.StorageSettings, workspace string) string {
 	root := "workspaces/" + workspace + "/files/"
-	if settings.Backend == service.StorageBackendS3 {
-		root = service.NormalizeStoragePrefix(settings.S3.Prefix) + root
-	}
-	return root
+	return settings.ObjectPrefix() + root
 }
 
 // StorageFileBrowseAPI lists actual backend entries inside the workspace root.

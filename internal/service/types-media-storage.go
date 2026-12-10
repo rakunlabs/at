@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -17,6 +18,7 @@ const (
 	MediaBackendDisabled   = ""
 	MediaBackendFilesystem = "filesystem"
 	MediaBackendS3         = "s3"
+	MediaBackendGCS        = "gcs"
 	// MediaS3DefaultRegion is the SigV4 region used by MinIO and most local
 	// S3-compatible stores when no region was configured explicitly.
 	MediaS3DefaultRegion = "us-east-1"
@@ -41,6 +43,7 @@ type MediaSettings struct {
 	Backend    string                  `json:"backend"`
 	Filesystem MediaFilesystemSettings `json:"filesystem"`
 	S3         MediaS3Settings         `json:"s3"`
+	GCS        MediaGCSSettings        `json:"gcs"`
 }
 
 // MediaFilesystemSettings stores blobs on the local filesystem.
@@ -64,6 +67,34 @@ type MediaS3Settings struct {
 	// UsePathStyle addresses the bucket as https://host/bucket/key instead of
 	// https://bucket.host/key. MinIO, Ceph RGW and Cloudflare R2 need it.
 	UsePathStyle bool `json:"use_path_style"`
+}
+
+// MediaGCSSettings addresses a Google Cloud Storage bucket through its JSON
+// API (internal/service/blob/gcs.go), again without a cloud SDK.
+type MediaGCSSettings struct {
+	Bucket string `json:"bucket"`
+	Prefix string `json:"prefix"`
+	// CredentialsJSON is a service-account (or authorized_user) key. Empty
+	// uses the server's Application Default Credentials (GOOGLE_APPLICATION_CREDENTIALS,
+	// gcloud login, or the GCE/GKE metadata server / workload identity).
+	CredentialsJSON string `json:"credentials_json"`
+	// Endpoint overrides https://storage.googleapis.com, e.g. for the
+	// fake-gcs-server emulator. With an endpoint and no key, requests are
+	// sent unauthenticated, as emulators expect.
+	Endpoint string `json:"endpoint"`
+}
+
+// ObjectPrefix is the key prefix every object of this installation lives
+// under: the S3/GCS prefix, or "" for the filesystem backend.
+func (s MediaSettings) ObjectPrefix() string {
+	switch s.Backend {
+	case MediaBackendS3:
+		return NormalizeMediaPrefix(s.S3.Prefix)
+	case MediaBackendGCS:
+		return NormalizeMediaPrefix(s.GCS.Prefix)
+	default:
+		return ""
+	}
 }
 
 // MediaObject records one stored blob. ContentType and Checksum are derived
@@ -128,9 +159,42 @@ func (s MediaSettings) Validate() error {
 			return fmt.Errorf("s3 media storage requires an access key id and secret access key")
 		}
 		return nil
+	case MediaBackendGCS:
+		return validateMediaGCS(s.GCS)
 	default:
-		return fmt.Errorf("media storage backend must be one of filesystem, s3 or empty")
+		return fmt.Errorf("media storage backend must be one of filesystem, s3, gcs or empty")
 	}
+}
+
+func validateMediaGCS(g MediaGCSSettings) error {
+	bucket := strings.TrimSpace(g.Bucket)
+	if bucket == "" {
+		return fmt.Errorf("gcs storage requires a bucket")
+	}
+	if len(bucket) < 3 || len(bucket) > 222 || strings.ContainsAny(bucket, "/ \t") {
+		return fmt.Errorf("gcs bucket name is invalid")
+	}
+	if raw := strings.TrimSpace(g.Endpoint); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return fmt.Errorf("gcs endpoint must be an absolute http(s) URL")
+		}
+		if strings.Trim(u.Path, "/") != "" {
+			return fmt.Errorf("gcs endpoint must not contain a path")
+		}
+	}
+	if raw := strings.TrimSpace(g.CredentialsJSON); raw != "" {
+		var kind struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(raw), &kind); err != nil {
+			return fmt.Errorf("gcs credentials must be a JSON key file")
+		}
+		if kind.Type != "service_account" && kind.Type != "authorized_user" {
+			return fmt.Errorf("gcs credentials must be a service_account or authorized_user key, not %q", kind.Type)
+		}
+	}
+	return nil
 }
 
 func validateMediaS3Endpoint(endpoint string) error {
@@ -166,6 +230,10 @@ func (s MediaSettings) Normalized() MediaSettings {
 	out.S3.Bucket = strings.TrimSpace(out.S3.Bucket)
 	out.S3.AccessKeyID = strings.TrimSpace(out.S3.AccessKeyID)
 	out.S3.Prefix = NormalizeMediaPrefix(out.S3.Prefix)
+	out.GCS.Bucket = strings.TrimSpace(out.GCS.Bucket)
+	out.GCS.Prefix = NormalizeMediaPrefix(out.GCS.Prefix)
+	out.GCS.Endpoint = strings.TrimRight(strings.TrimSpace(out.GCS.Endpoint), "/")
+	out.GCS.CredentialsJSON = strings.TrimSpace(out.GCS.CredentialsJSON)
 	return out
 }
 

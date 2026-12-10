@@ -12,6 +12,7 @@ const (
 	StorageBackendDisabled   = MediaBackendDisabled
 	StorageBackendFilesystem = MediaBackendFilesystem
 	StorageBackendS3         = MediaBackendS3
+	StorageBackendGCS        = MediaBackendGCS
 	StorageS3DefaultRegion   = MediaS3DefaultRegion
 )
 
@@ -23,6 +24,7 @@ var (
 type StorageSettings = MediaSettings
 type StorageFilesystemSettings = MediaFilesystemSettings
 type StorageS3Settings = MediaS3Settings
+type StorageGCSSettings = MediaGCSSettings
 
 func DefaultStorageSettings() StorageSettings { return DefaultMediaSettings() }
 

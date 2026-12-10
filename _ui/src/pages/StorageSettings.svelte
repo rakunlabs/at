@@ -32,6 +32,28 @@
   let replacingSecret = $state(false);
   let secretEditable = $derived(!settings?.secret_access_key_set || replacingSecret);
 
+  /** The GCS key is write-only too; removing it falls back to the server's ADC. */
+  let gcsKeyInput = $state('');
+  let replacingGCSKey = $state(false);
+  let clearingGCSKey = $state(false);
+  let gcsKeyEditable = $derived(!settings?.gcs_credentials_set || replacingGCSKey || clearingGCSKey);
+  let gcsKeyFile = $state<HTMLInputElement>();
+
+  async function loadGCSKeyFile(files: FileList | null) {
+    const file = files?.[0];
+    if (!file) return;
+    if (file.size > 64 * 1024) { error = 'That file is too large to be a service-account key.'; return; }
+    gcsKeyInput = await file.text();
+    clearingGCSKey = false;
+    if (gcsKeyFile) gcsKeyFile.value = '';
+  }
+
+  function resetGCSKey() {
+    gcsKeyInput = '';
+    replacingGCSKey = false;
+    clearingGCSKey = false;
+  }
+
   /** Client-side guard for the shapes the server rejects with a 400. */
   function checkForm(s: StorageSettings): string {
     if (s.backend === 'filesystem') {
@@ -46,6 +68,21 @@
       if (!s.s3.bucket.trim()) return 'Enter the bucket name.';
       return '';
     }
+    if (s.backend === 'gcs') {
+      if (!s.gcs.bucket.trim()) return 'Enter the bucket name.';
+      if (s.gcs.bucket.includes('/')) return 'Enter only the bucket name, without gs:// or a folder; use Key prefix for folders.';
+      if (s.gcs.endpoint.trim() && !/^https?:\/\//i.test(s.gcs.endpoint.trim())) return 'The endpoint must start with http:// or https://.';
+      const key = gcsKeyInput.trim();
+      if (key) {
+        try {
+          const parsed = JSON.parse(key);
+          if (parsed?.type !== 'service_account' && parsed?.type !== 'authorized_user') return 'The key must be a service-account JSON key file.';
+        } catch {
+          return 'The key is not valid JSON. Paste the whole downloaded key file.';
+        }
+      }
+      return '';
+    }
     return '';
   }
 
@@ -54,7 +91,11 @@
   /** The document to submit: the typed secret, or `''` to keep the stored one. */
   function formSettings(): StorageSettings {
     const s = settings!;
-    return { ...s, s3: { ...s.s3, secret_access_key: secretEditable ? secretInput : '' } };
+    return {
+      ...s,
+      s3: { ...s.s3, secret_access_key: secretEditable ? secretInput : '' },
+      gcs: { ...s.gcs, credentials_json: gcsKeyEditable && !clearingGCSKey ? gcsKeyInput : '' },
+    };
   }
 
   async function load() {
@@ -64,8 +105,10 @@
     testResult = null;
     try {
       settings = await getStorageSettings();
+      settings.gcs ??= { bucket: '', prefix: '', credentials_json: '', endpoint: '' };
       secretInput = '';
       replacingSecret = false;
+      resetGCSKey();
     } catch (e) {
       // A never-configured installation still deserves a usable form.
       settings ??= emptyStorageSettings();
@@ -77,7 +120,7 @@
 
   onMount(() => {
     if (isNativeAdmin()) void load();
-    return () => { secretInput = ''; };
+    return () => { secretInput = ''; gcsKeyInput = ''; };
   });
 
   function selectBackend(value: string) {
@@ -100,9 +143,10 @@
     error = notice = '';
     conflict = false;
     try {
-      settings = await putStorageSettings(formSettings());
+      settings = await putStorageSettings(formSettings(), { clearGCSCredentials: clearingGCSKey });
       secretInput = '';
       replacingSecret = false;
+      resetGCSKey();
       notice = settings.backend
         ? 'Storage settings saved. New images in Chats use this durable backend.'
         : 'Storage is now disabled. New images in Chats will not be saved to conversation history.';
@@ -122,7 +166,7 @@
     testing = true;
     testResult = null;
     try {
-      const res = await testStorageSettings(formSettings());
+      const res = await testStorageSettings(formSettings(), { clearGCSCredentials: clearingGCSKey });
       testResult = { ok: res?.ok === true, message: res?.message || '' };
     } catch (err) {
       testResult = { ok: false, message: mediaErrorMessage(err, storageSettingsErrorMessage(err)) };
@@ -168,6 +212,7 @@
               <option value="">Disabled — do not store durable objects</option>
               <option value="filesystem">Local folder on the server</option>
               <option value="s3">S3-compatible object storage</option>
+              <option value="gcs">Google Cloud Storage bucket</option>
             </select>
           </label>
 
@@ -194,6 +239,67 @@
               so objects could land somewhere you did not expect, or fail to write at all. Put the folder on a volume
               that persists across restarts and is included in your backups.
             </p>
+          {:else if settings.backend === 'gcs'}
+            <div class="grid sm:grid-cols-2 gap-3">
+              <label>
+                Bucket
+                <input bind:value={settings.gcs.bucket} placeholder="my-at-bucket" spellcheck="false" autocomplete="off" />
+              </label>
+              <label>
+                Key prefix (optional)
+                <input bind:value={settings.gcs.prefix} placeholder="at/" spellcheck="false" autocomplete="off" />
+              </label>
+            </div>
+
+            <div class="space-y-2">
+              <span class="block">Service-account key (optional)</span>
+              {#if gcsKeyEditable && !clearingGCSKey}
+                <textarea
+                  bind:value={gcsKeyInput}
+                  rows="4"
+                  spellcheck="false"
+                  autocomplete="off"
+                  class="w-full font-mono text-xs"
+                  placeholder={settings.gcs_credentials_set ? 'Paste the replacement JSON key' : 'Paste the JSON key, or leave empty to use the server identity'}
+                  aria-label="Service-account JSON key"
+                  aria-describedby="gcs-key-help"
+                ></textarea>
+                <input bind:this={gcsKeyFile} type="file" accept="application/json,.json" class="hidden" onchange={(e) => void loadGCSKeyFile(e.currentTarget.files)} />
+                <button type="button" class="settings-button" onclick={() => gcsKeyFile?.click()}>Load key file…</button>
+              {:else if clearingGCSKey}
+                <input value="The stored key will be removed on save" readonly aria-describedby="gcs-key-help" />
+              {:else}
+                <input value="•••••• (stored)" readonly aria-describedby="gcs-key-help" />
+              {/if}
+              {#if settings.gcs_credentials_set}
+                <div class="flex flex-wrap gap-2">
+                  {#if replacingGCSKey || clearingGCSKey}
+                    <button type="button" class="settings-button" onclick={resetGCSKey}>Keep the stored key</button>
+                  {:else}
+                    <button type="button" class="settings-button" onclick={() => { replacingGCSKey = true; gcsKeyInput = ''; }}>Replace stored key</button>
+                    <button type="button" class="settings-button" onclick={() => { clearingGCSKey = true; gcsKeyInput = ''; }}>Remove key, use server identity</button>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+            <p class="settings-note" id="gcs-key-help">
+              Without a key, AT uses the server's Google identity (Application Default Credentials):
+              <code class="font-mono">GOOGLE_APPLICATION_CREDENTIALS</code>, <code class="font-mono">gcloud auth application-default login</code>,
+              or the attached service account / workload identity on GCE, Cloud Run and GKE. The identity needs
+              <strong>Storage Object Admin</strong> (or object create, get, list and delete) on the bucket. A stored key is
+              encrypted and never sent back to this page.
+            </p>
+
+            <details>
+              <summary class="cursor-pointer text-xs text-dark-text-secondary">Advanced</summary>
+              <label class="mt-2 block">
+                Endpoint URL (optional)
+                <input bind:value={settings.gcs.endpoint} type="url" placeholder="https://storage.googleapis.com" spellcheck="false" autocomplete="off" />
+              </label>
+              <p class="settings-note">
+                Only for an emulator such as fake-gcs-server. With an endpoint and no key, requests are sent without credentials.
+              </p>
+            </details>
           {:else}
             <div class="grid sm:grid-cols-2 gap-3">
               <label>

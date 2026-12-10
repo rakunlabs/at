@@ -37,6 +37,7 @@ const s3 = (overrides = {}) => ({
 const settings = (overrides = {}) => ({
   version: 2, backend: 's3', filesystem: { root: '' }, s3: s3(), secret_access_key_set: true, ...overrides,
 });
+const EMPTY_GCS = { bucket: '', prefix: '', credentials_json: '', endpoint: '' };
 const error = (status, message) => ({ response: { status, ...(message === undefined ? {} : { data: { message } }) } });
 
 test('storage settings reads preserve the redacted document verbatim', async () => {
@@ -53,7 +54,7 @@ test('writes rebuild the document from the allowlist and never invent a field', 
   response = settings({ version: 3 });
   await api.putStorageSettings(stored);
   await api.testStorageSettings(stored);
-  const body = { version: 2, backend: 's3', filesystem: { root: '' }, s3: s3() };
+  const body = { version: 2, backend: 's3', filesystem: { root: '' }, s3: s3(), gcs: EMPTY_GCS };
   assert.deepEqual(calls, [
     ['put', '/storage/settings', body],
     ['post', '/storage/settings/test', body],
@@ -61,7 +62,9 @@ test('writes rebuild the document from the allowlist and never invent a field', 
   // Any unknown key is a 400, and `secret_access_key_set` is read-only.
   for (const [, , sent] of calls) {
     assert.equal('secret_access_key_set' in sent, false);
-    assert.deepEqual(Object.keys(sent).sort(), ['backend', 'filesystem', 's3', 'version']);
+    assert.equal('gcs_credentials_set' in sent, false);
+    assert.deepEqual(Object.keys(sent).sort(), ['backend', 'filesystem', 'gcs', 's3', 'version']);
+    assert.deepEqual(Object.keys(sent.gcs).sort(), ['bucket', 'credentials_json', 'endpoint', 'prefix']);
     assert.deepEqual(Object.keys(sent.s3).sort(), ['access_key_id', 'bucket', 'endpoint', 'prefix', 'region', 'secret_access_key', 'use_path_style']);
     assert.deepEqual(Object.keys(sent.filesystem), ['root']);
   }
@@ -77,11 +80,24 @@ test('an empty secret is sent as "" to keep the stored one, never omitted', () =
   assert.deepEqual(api.storageSettingsBody({}), {
     version: 0, backend: '', filesystem: { root: '' },
     s3: { endpoint: '', region: '', bucket: '', prefix: '', access_key_id: '', secret_access_key: '', use_path_style: false },
+    gcs: EMPTY_GCS,
   });
   assert.deepEqual(api.storageSettingsBody(api.emptyStorageSettings()), api.storageSettingsBody({}));
   // `use_path_style` is strictly boolean: a truthy string is not a yes.
   assert.equal(api.storageSettingsBody(settings({ s3: s3({ use_path_style: 'true' }) })).s3.use_path_style, false);
   assert.equal(api.storageSettingsBody({ version: 1.5, backend: 'filesystem', filesystem: { root: '/srv/media' } }).filesystem.root, '/srv/media');
+});
+
+test('gcs keys are write-only and can be removed explicitly', async () => {
+  const gcs = { bucket: 'bkt', prefix: 'at/', credentials_json: '', endpoint: '' };
+  const stored = settings({ backend: 'gcs', gcs, gcs_credentials_set: true });
+  // An empty key keeps the stored one; the clear flag is only sent on request.
+  assert.equal('clear_gcs_credentials' in api.storageSettingsBody(stored), false);
+  assert.equal(api.storageSettingsBody(stored).gcs.credentials_json, '');
+  response = stored;
+  await api.putStorageSettings(stored, { clearGCSCredentials: true });
+  assert.equal(calls[0][2].clear_gcs_credentials, true);
+  assert.deepEqual(calls[0][2].gcs, gcs);
 });
 
 test('uploads are multipart under the field name file', async () => {

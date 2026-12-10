@@ -1348,6 +1348,19 @@ object namespace are partitioned. Durable backend configuration lives at
 `/storage/settings*` and remains installation administration; media object
 routes keep their separate workspace and owner scoping.
 
+Google Cloud Storage is the third backend (`backend: gcs`,
+`internal/service/blob/gcs.go`), modelled on turna's filemanager GCS backend
+but over the JSON API with no SDK. Settings: bucket, prefix, an optional
+service-account / authorized_user key (`gcs.credentials_json`, write-only like
+the S3 secret: redacted on read, `""` keeps it, `clear_gcs_credentials: true`
+removes it) and an optional emulator `endpoint`. Without a key the server's
+Application Default Credentials are used (`gcp.TokenSource`, cached per key);
+an endpoint without a key sends no credentials. `MediaSettings.ObjectPrefix()`
+is the one place the S3/GCS prefix is applied to keys. Test connection lists
+one object, so `storage.objects.list` suffices. Turna's `<folder>/` marker
+objects are skipped in listings. Regression: `TestGCSStoreRoundTrip`,
+`TestGCSStorageCredentialsAreWriteOnly`.
+
 S3-compatible media storage defaults a blank SigV4 region to `us-east-1`, which
 is MinIO's default region. The UI selects path-style addressing for a fresh S3
 configuration because MinIO and most local gateways require it. A MinIO server

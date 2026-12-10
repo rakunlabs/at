@@ -53,6 +53,7 @@ var mediaAllowedContentTypes = map[string]string{
 type mediaSettingsResponse struct {
 	service.MediaSettings
 	SecretAccessKeySet bool `json:"secret_access_key_set"`
+	GCSCredentialsSet  bool `json:"gcs_credentials_set"`
 }
 
 // mediaSettingsRequest mirrors MediaSettings and additionally tolerates the
@@ -63,7 +64,12 @@ type mediaSettingsRequest struct {
 	Backend            string                          `json:"backend"`
 	Filesystem         service.MediaFilesystemSettings `json:"filesystem"`
 	S3                 service.MediaS3Settings         `json:"s3"`
+	GCS                service.MediaGCSSettings        `json:"gcs"`
 	SecretAccessKeySet *bool                           `json:"secret_access_key_set"`
+	GCSCredentialsSet  *bool                           `json:"gcs_credentials_set"`
+	// ClearGCSCredentials removes the stored key, falling back to
+	// Application Default Credentials; an empty key alone keeps it.
+	ClearGCSCredentials bool `json:"clear_gcs_credentials"`
 }
 
 // storageSettingsAccess resolves only the installation-wide backend policy.
@@ -93,8 +99,9 @@ func (s *Server) storageSettingsAccess(w http.ResponseWriter, r *http.Request) s
 }
 
 func mediaSettingsRedacted(settings service.MediaSettings) mediaSettingsResponse {
-	out := mediaSettingsResponse{MediaSettings: settings, SecretAccessKeySet: settings.S3.SecretAccessKey != ""}
+	out := mediaSettingsResponse{MediaSettings: settings, SecretAccessKeySet: settings.S3.SecretAccessKey != "", GCSCredentialsSet: settings.GCS.CredentialsJSON != ""}
 	out.S3.SecretAccessKey = ""
+	out.GCS.CredentialsJSON = ""
 	return out
 }
 
@@ -175,9 +182,12 @@ func decodeMediaSettingsBody(w http.ResponseWriter, r *http.Request, dst *mediaS
 // receives it, so it cannot echo it back, and requiring a retype on every
 // unrelated edit would train administrators to paste secrets around.
 func mediaSettingsFromRequest(req mediaSettingsRequest, current service.MediaSettings) service.MediaSettings {
-	settings := service.MediaSettings{Version: req.Version, Backend: req.Backend, Filesystem: req.Filesystem, S3: req.S3}
+	settings := service.MediaSettings{Version: req.Version, Backend: req.Backend, Filesystem: req.Filesystem, S3: req.S3, GCS: req.GCS}
 	if settings.S3.SecretAccessKey == "" {
 		settings.S3.SecretAccessKey = current.S3.SecretAccessKey
+	}
+	if strings.TrimSpace(settings.GCS.CredentialsJSON) == "" && !req.ClearGCSCredentials {
+		settings.GCS.CredentialsJSON = current.GCS.CredentialsJSON
 	}
 	return settings.Normalized()
 }
@@ -262,7 +272,7 @@ func (s *Server) mediaBackend(w http.ResponseWriter, r *http.Request, store serv
 		return nil, service.MediaSettings{}, false
 	}
 	if !settings.Enabled() {
-		nativeError(w, http.StatusServiceUnavailable, "storage is disabled; an administrator must configure a filesystem or s3 backend in storage settings")
+		nativeError(w, http.StatusServiceUnavailable, "storage is disabled; an administrator must configure a filesystem, s3 or gcs backend in storage settings")
 		return nil, *settings, false
 	}
 	target, err := blob.New(*settings)
@@ -281,10 +291,7 @@ func (s *Server) mediaBackend(w http.ResponseWriter, r *http.Request, store serv
 // visibly partitioned; database admission remains the security boundary.
 func mediaStorageKey(settings service.MediaSettings, workspace, owner, ext string) string {
 	key := workspace + "/" + owner + "/" + ulid.Make().String() + ext
-	if settings.Backend == service.MediaBackendS3 {
-		return service.NormalizeMediaPrefix(settings.S3.Prefix) + key
-	}
-	return key
+	return settings.ObjectPrefix() + key
 }
 
 // MediaUploadAPI handles POST /v1/media: a multipart upload of one file of
