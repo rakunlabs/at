@@ -48,7 +48,7 @@ type chatRunSetup struct {
 	MCPSets         []string `json:"mcp_sets"`
 	Skills          []string `json:"skills"`
 	BuiltinTools    []string `json:"builtin_tools"`
-	MCPCodeMode     bool     `json:"mcp_code_mode"`
+	MCPCodeMode     *bool    `json:"mcp_code_mode"`
 	FrontendTools   []string `json:"frontend_tools"`
 	ReasoningEffort string   `json:"reasoning_effort"`
 	// DeveloperTools offers the dev_* tools; DeveloperProject is the
@@ -676,7 +676,7 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 		prompts = append(prompts, instructions)
 	}
 	_, codeModeAllowed := s.mcpCodeModeTool(ctx)
-	mcpCodeMode := setup.MCPCodeMode && codeModeAllowed && len(c.mcp.Tools()) > 0
+	mcpCodeMode := service.ChatMCPCodeModeEnabled(setup.MCPCodeMode) && codeModeAllowed && len(c.mcp.Tools()) > 0
 	if mcpCodeMode {
 		// MCP tools stay callable from code_execute but out of the tool list.
 		prompts = append(prompts, mcpCodeModePrompt(c.mcp.Tools()))

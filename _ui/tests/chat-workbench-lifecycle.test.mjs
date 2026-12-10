@@ -37,6 +37,7 @@ export function fixture() {
   const turnLifecycle = { invalidate() {}, generation: () => 0 };
   let abortController = null;
   let backgroundMode = false;
+  const restoreContextTotals = () => {};
   // onDestroy also releases the navbar's panel controls and the scroll indicator.
   const storeNavbar = { chatPanels: {} };
   let scrollIndicatorTimer = null;
@@ -118,7 +119,7 @@ test('conversation serialization preserves legacy MCP records only in that conve
   await chat.loadDefaults(0);
   chat.setConversation({ id: 'legacy', provider_key: 'p', model: 'first', system_prompt: 'Legacy prompt', config: { mcp_urls: ['https://old.example/mcp'], mcp_headers: { Authorization: 'saved' }, builtin_tools: [], frontend_tools: [], reasoning_effort: 'high' } });
   await chat.openConversation('legacy');
-  assert.deepEqual(chat.currentConfig(), { mcp_urls: ['https://old.example/mcp'], mcp_headers: { Authorization: 'saved' }, mcp_sets: [], skills: [], builtin_tools: [], frontend_tools: [], reasoning_effort: 'high' });
+  assert.deepEqual(chat.currentConfig(), { mcp_urls: ['https://old.example/mcp'], mcp_headers: { Authorization: 'saved' }, mcp_sets: [], skills: [], builtin_tools: [], frontend_tools: [], reasoning_effort: 'high', mcp_code_mode: true });
   await chat.openConversation('');
   assert.deepEqual(chat.currentConfig().mcp_urls, []);
   assert.deepEqual(chat.currentConfig().mcp_headers, {});

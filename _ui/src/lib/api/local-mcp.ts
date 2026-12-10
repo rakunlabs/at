@@ -19,6 +19,15 @@ export interface LocalMCPServer {
   headers?: Record<string, string>;
   created_at?: string;
   updated_at?: string;
+  /** Set on servers shared with the workspace; absent on personal ones. */
+  workspace_id?: string;
+  owner_user_id?: string;
+  can_edit?: boolean;
+}
+
+/** Shared with the workspace rather than personal. */
+export function isWorkspaceLocalMCP(server: LocalMCPServer): boolean {
+  return !!server.workspace_id;
 }
 
 export async function listLocalMCPServers(): Promise<LocalMCPServer[]> {
@@ -27,10 +36,34 @@ export async function listLocalMCPServers(): Promise<LocalMCPServer[]> {
   return res.data?.servers ?? [];
 }
 
+/** Saves the personal registry; workspace entries are never sent here. */
 export async function saveLocalMCPServers(servers: LocalMCPServer[]): Promise<LocalMCPServer[]> {
-  const res = await api.put<{ servers: LocalMCPServer[] | null }>('/chats/local-mcp-servers', { servers });
+  const personal = servers.filter(s => !isWorkspaceLocalMCP(s));
+  const res = await api.put<{ servers: LocalMCPServer[] | null }>('/chats/local-mcp-servers', { servers: personal });
 
   return res.data?.servers ?? [];
+}
+
+export async function listWorkspaceLocalMCPServers(): Promise<LocalMCPServer[]> {
+  const res = await api.get<{ servers: LocalMCPServer[] | null }>('/chats/workspace-local-mcp-servers');
+
+  return res.data?.servers ?? [];
+}
+
+export async function createWorkspaceLocalMCPServer(server: Pick<LocalMCPServer, 'name' | 'url' | 'headers'>): Promise<LocalMCPServer> {
+  const res = await api.post<LocalMCPServer>('/chats/workspace-local-mcp-servers', server);
+
+  return res.data;
+}
+
+export async function updateWorkspaceLocalMCPServer(id: string, server: Pick<LocalMCPServer, 'name' | 'url' | 'headers'>): Promise<LocalMCPServer> {
+  const res = await api.put<LocalMCPServer>(`/chats/workspace-local-mcp-servers/${encodeURIComponent(id)}`, server);
+
+  return res.data;
+}
+
+export async function deleteWorkspaceLocalMCPServer(id: string): Promise<void> {
+  await api.delete(`/chats/workspace-local-mcp-servers/${encodeURIComponent(id)}`);
 }
 
 /**
@@ -38,9 +71,10 @@ export async function saveLocalMCPServers(servers: LocalMCPServer[]): Promise<Lo
  * about to dial it — so the page does not hold every credential for the whole
  * session.
  */
-export async function revealLocalMCPHeaders(id: string): Promise<Record<string, string>> {
+export async function revealLocalMCPHeaders(id: string, workspace = false): Promise<Record<string, string>> {
+  const base = workspace ? 'workspace-local-mcp-servers' : 'local-mcp-servers';
   const res = await api.post<{ headers: Record<string, string> | null }>(
-    `/chats/local-mcp-servers/${encodeURIComponent(id)}/reveal`,
+    `/chats/${base}/${encodeURIComponent(id)}/reveal`,
   );
 
   return res.data?.headers ?? {};

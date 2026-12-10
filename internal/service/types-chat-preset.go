@@ -31,8 +31,9 @@ type ChatWorkbenchSetup struct {
 	Skills          []string `json:"skills,omitempty"`
 	BuiltinTools    []string `json:"builtin_tools,omitempty"`
 	// MCPCodeMode offers the selected MCP sets' tools through code_execute
-	// instead of listing each one (AgentConfig.MCPCodeMode).
-	MCPCodeMode bool `json:"mcp_code_mode,omitempty"`
+	// instead of listing each one (AgentConfig.MCPCodeMode). nil means on
+	// (the default); an explicit false turns it off.
+	MCPCodeMode *bool `json:"mcp_code_mode,omitempty"`
 	// DeveloperTools offers the dev_* tools, which work in the caller's own
 	// Developer Space container. Which project they address is per
 	// conversation and not part of a setup.
@@ -49,7 +50,7 @@ type ChatWorkbenchSetup struct {
 
 const (
 	// ChatDefaultMaxIterations is the step budget of a Chats turn that sets none.
-	ChatDefaultMaxIterations = 20
+	ChatDefaultMaxIterations = 40
 	// ChatMaxIterationsCeiling matches the agent loops' platform ceiling
 	// (loopgov.DefaultMaxIterCeiling).
 	ChatMaxIterationsCeiling = 240
@@ -223,4 +224,9 @@ func normalizePresetSelection(preset, label string, values []string) ([]string, 
 	}
 
 	return out, nil
+}
+
+// ChatMCPCodeModeEnabled resolves a stored setting: absent means on.
+func ChatMCPCodeModeEnabled(v *bool) bool {
+	return v == nil || *v
 }

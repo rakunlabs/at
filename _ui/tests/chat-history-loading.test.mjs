@@ -6,7 +6,7 @@ import ts from 'typescript';
 const source = await readFile(new URL('../src/pages/Chat.svelte', import.meta.url), 'utf8');
 const script = source.slice(source.indexOf('>') + 1, source.indexOf('</script>'));
 const ast = ts.createSourceFile('Chat.ts', script, ts.ScriptTarget.Latest, true);
-const functions = ast.statements.filter(n => ts.isFunctionDeclaration(n) && ['openConversation', 'loadOlderHistory', 'storedUsage'].includes(n.name?.text)).map(n => n.getText(ast));
+const functions = ast.statements.filter(n => ts.isFunctionDeclaration(n) && ['openConversation', 'loadOlderHistory', 'storedUsage', 'restoreContextTotals'].includes(n.name?.text)).map(n => n.getText(ast));
 const code = ts.transpileModule(`export function fixture(pages) {
   let settingsTimer = null, toolDiscoveryVersion = 0, generation = 0, disposed = false;
   let conversationId = '', scratchSessionId = '', conversation = null, parentTitle = '', appliedPresetId = '', customSetup = null, selectedModel = '', systemPrompt = '';
@@ -23,12 +23,12 @@ const code = ts.transpileModule(`export function fixture(pages) {
   const playgroundErrorMessage = e => e.message, addToast = e => errors.push(e);
   const chatContainer = { scrollTop: 20, get scrollHeight() { return messages.length * 100; } };
   const tick = async () => {};
-  let todos = [];
+  let todos = [], contextTokens = 0, completionTokens = 0, totalTokens = 0;
   const latestTodos = () => null, loadParentTitle = async () => {}, loadBranches = async () => {};
   const backgroundAvailable = false, attachBackgroundRun = async () => {};
   ${functions.join('\n')}
   return { open: openConversation, older: loadOlderHistory,
-    snapshot: () => ({ calls, errors, messages, meta, historyCursor, historyTruncated, loadingOlderHistory, scrollTop: chatContainer.scrollTop }),
+    snapshot: () => ({ contextTokens, completionTokens, totalTokens, calls, errors, messages, meta, historyCursor, historyTruncated, loadingOlderHistory, scrollTop: chatContainer.scrollTop }),
     raw: () => { rawMessages = { 0: true }; }, navigate: () => { generation++; conversationId = 'other'; messages = []; meta = []; },
   };
 }`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
@@ -62,4 +62,12 @@ test('navigation discards a late older-history response', async () => {
   await chat.open('conversation');
   const request = chat.older(); chat.navigate(); resolve({ data: [message('2')], meta: {} }); await request;
   assert.deepEqual(chat.snapshot().messages, []);
+});
+
+test('opening a saved conversation restores the context totals from stored usage', async () => {
+  const usage = (id, prompt, completion) => ({ id, sequence: Number(id), role: 'assistant', data: { content: id, at_usage: { prompt, completion } } });
+  const chat = fixture([{ data: [message('1'), usage('2', 1000, 50), usage('3', 1800, 70)], meta: {} }]);
+  await chat.open('conversation');
+  const s = chat.snapshot();
+  assert.deepEqual([s.contextTokens, s.completionTokens, s.totalTokens], [1800, 120, 1920]);
 });

@@ -75,6 +75,11 @@ func (s *Server) registerChatWorkbenchRoutes(api *ada.Mux) {
 	api.GET("/v1/chats/local-mcp-servers", s.LocalMCPServersAPI)
 	api.PUT("/v1/chats/local-mcp-servers", s.LocalMCPServersAPI)
 	api.POST("/v1/chats/local-mcp-servers/{id}/reveal", s.LocalMCPServerRevealAPI)
+	api.GET("/v1/chats/workspace-local-mcp-servers", s.WorkspaceLocalMCPServersAPI)
+	api.POST("/v1/chats/workspace-local-mcp-servers", s.WorkspaceLocalMCPServersAPI)
+	api.PUT("/v1/chats/workspace-local-mcp-servers/{id}", s.WorkspaceLocalMCPServersAPI)
+	api.DELETE("/v1/chats/workspace-local-mcp-servers/{id}", s.WorkspaceLocalMCPServersAPI)
+	api.POST("/v1/chats/workspace-local-mcp-servers/{id}/reveal", s.WorkspaceLocalMCPServerRevealAPI)
 	api.POST("/v1/chats/tool-observations", s.ChatToolObservationAPI)
 	// Stored here, but local providers are called only by the browser.
 	api.GET("/v1/chats/local-providers", s.LocalChatProvidersAPI)

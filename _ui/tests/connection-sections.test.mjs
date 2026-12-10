@@ -41,5 +41,6 @@ test('catalog entry point is separate from the saved-account list', async () => 
   assert.match(page, /onclick=\{openProviderCatalog\}[\s\S]*?Add connection/);
   assert.match(page, /<dialog[\s\S]*?Provider catalog[\s\S]*?\{#each catalogProviders/);
   assert.match(page, /providerDialog\.showModal\(\)/);
-  assert.match(page, /function openCreate\(connector: Connector\) \{\s*showProviderCatalog = false;/);
+  assert.match(page, /function openCreate\(connector: Connector\) \{\s*closeProviderCatalog\(\);/);
+  assert.match(page, /function closeProviderCatalog\(\) \{\s*showProviderCatalog = false;/);
 });

@@ -720,6 +720,9 @@ func (p *Postgres) RotateEncryptionKey(ctx context.Context, newKey []byte) error
 	if err := p.rotateChannelPushKeys(ctx, tx, p.encKey, newKey); err != nil {
 		return fmt.Errorf("rotate push subscriptions: %w", err)
 	}
+	if err := p.rotateWorkspaceLocalMCPKey(ctx, tx, p.encKey, newKey); err != nil {
+		return fmt.Errorf("rotate workspace local MCP servers: %w", err)
+	}
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit transaction: %w", err)

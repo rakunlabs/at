@@ -274,7 +274,7 @@ func featureKeyForRoute(path, method, basePath string) string {
 	case "chats":
 		// The local-MCP registry is its own switch: an installation may want
 		// Chats without browsers reaching machines on the user's network.
-		if seg(1) == "local-mcp-servers" {
+		if seg(1) == "local-mcp-servers" || seg(1) == "workspace-local-mcp-servers" {
 			return service.FeatureChatLocalMCP
 		}
 		// Local providers: the registry and the generations reported from

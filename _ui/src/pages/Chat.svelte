@@ -38,6 +38,9 @@
   import { listMCPSets, listMCPSetTools, callMCPSetTool, getMCPSetPrompt, type MCPSet, type MCPSetToolsResult } from '@/lib/api/mcp-sets';
   import {
     listLocalMCPServers,
+    listWorkspaceLocalMCPServers,
+    deleteWorkspaceLocalMCPServer,
+    isWorkspaceLocalMCP,
     saveLocalMCPServers,
     revealLocalMCPHeaders,
     reportLocalToolObservation,
@@ -131,7 +134,7 @@
   } from '@/lib/api/media';
   import ConversationList from '@/lib/components/playground/ConversationList.svelte';
   import ShareDialog from '@/lib/components/playground/ShareDialog.svelte';
-  import { X, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip } from 'lucide-svelte';
+  import { X, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight } from 'lucide-svelte';
   import { onDestroy, untrack, tick } from 'svelte';
   import { push, router } from 'svelte-spa-router';
   import { callDeveloperTool, listDeveloperTools, type DeveloperToolDef } from '@/lib/api/developer-spaces';
@@ -526,7 +529,9 @@
   let legacyMcpHeaders = $state<Record<string, string>>({});
   let availableMCPSets = $state<MCPSet[]>([]);
   let selectedMCPSetNames = $state<string[]>([]);
-  let mcpCodeMode = $state(false);
+  let mcpCodeMode = $state(true);
+  // Code mode is on by default, so its fallback notice is shown once per page.
+  let codeModeFallbackWarned = false;
 
   // ─── Developer Space tools ───
   //
@@ -642,7 +647,7 @@
   }
 
   function refreshLocalApprovals() {
-    localApprovedIds = localServers.filter(s => approvalFor(s.id, localStorageSafe())).map(s => s.id);
+    localApprovedIds = localServers.filter(s => approvalFor(s.id, localStorageSafe(), localApprovalURL(s))).map(s => s.id);
   }
 
   /**
@@ -650,6 +655,11 @@
    * handed out with the list, so the page does not hold every credential for
    * the whole session.
    */
+  /** Shared servers can be edited by their creator, so their approval is bound to the URL. */
+  function localApprovalURL(server: LocalMCPServer): string | undefined {
+    return isWorkspaceLocalMCP(server) ? server.url : undefined;
+  }
+
   async function localClientFor(server: LocalMCPServer, signal?: AbortSignal): Promise<LocalMCPClient> {
     const key = `${server.id}|${server.url}`;
     const cached = localClients.get(key);
@@ -658,7 +668,7 @@
     let headers = localHeaderCache.get(key);
     if (!headers) {
       const names = Object.keys(server.headers ?? {});
-      headers = names.length > 0 ? await revealLocalMCPHeaders(server.id) : {};
+      headers = names.length > 0 ? await revealLocalMCPHeaders(server.id, isWorkspaceLocalMCP(server)) : {};
       localHeaderCache.set(key, headers);
     }
     const client = new LocalMCPClient(server.url, { headers, signal });
@@ -1256,7 +1266,8 @@
       mcp_headers: { ...legacyMcpHeaders },
       ...setup,
       ...(reasoning_effort ? { reasoning_effort } : {}),
-      ...(mcp_code_mode ? { mcp_code_mode } : {}),
+      // Always explicit: absent means on, so off must be stored.
+      mcp_code_mode,
       ...(developer_tools ? { developer_tools } : {}),
       ...(max_iterations ? { max_iterations } : {}),
       // Per conversation: presets and account defaults never carry these.
@@ -1437,6 +1448,19 @@
     };
   }
 
+  /** Rebuilds the Context numbers from the usage saved on each assistant row. */
+  function restoreContextTotals() {
+    let last = 0, completion = 0;
+    for (const m of meta) {
+      if (!m?.usage) continue;
+      last = m.usage.prompt;
+      completion += m.usage.completion;
+    }
+    contextTokens = last;
+    completionTokens = completion;
+    totalTokens = last + completion;
+  }
+
   function toChatMessage(m: PlaygroundMessage): ChatMessage {
     const data = (m.data ?? {}) as Record<string, any>;
     const msg: ChatMessage = { role: m.role, content: (data.content ?? '') as string | ContentPart[] };
@@ -1503,6 +1527,7 @@
       todos = latestTodos(messages) ?? [];
       rawMessages = {};
       meta = loaded.map(m => ({ id: m.id, sequence: m.sequence, provider_key: m.provider_key, model: m.model, created_at: m.created_at, imageNames: [], compaction: m.data?.[COMPACTION_FLAG] === true, usage: storedUsage(m.data) }));
+      restoreContextTotals();
       if (c.forked_from_id) void loadParentTitle(c.forked_from_id);
       void loadBranches(id);
       void discoverTools();
@@ -1698,6 +1723,7 @@
       historyTruncated = !!historyCursor;
       messages = loaded.map(toChatMessage);
       meta = loaded.map(m => ({ id: m.id, sequence: m.sequence, provider_key: m.provider_key, model: m.model, created_at: m.created_at, imageNames: [], compaction: m.data?.[COMPACTION_FLAG] === true, usage: storedUsage(m.data) }));
+      restoreContextTotals();
       rawMessages = {};
       todos = latestTodos(messages) ?? [];
       branches = list;
@@ -2505,7 +2531,10 @@
         } else {
           // Without code_execute the tools would be unreachable; list them.
           newTools.push(...hiddenMCPTools);
-          addToast('MCP code mode needs the code_execute tool, which is not available here; MCP tools are listed directly.', 'alert');
+          if (!codeModeFallbackWarned) {
+            codeModeFallbackWarned = true;
+            addToast('MCP code mode needs the code_execute tool, which is not available here; MCP tools are listed directly.', 'warn');
+          }
         }
       }
 
@@ -2875,7 +2904,10 @@
       return;
     }
     try {
-      localServers = await listLocalMCPServers();
+      const [personal, workspace] = await Promise.allSettled([listLocalMCPServers(), listWorkspaceLocalMCPServers()]);
+      if (personal.status === 'rejected') throw personal.reason;
+      // Personal entries first: they win a name collision in tool naming.
+      localServers = [...personal.value, ...(workspace.status === 'fulfilled' ? workspace.value : [])];
       refreshLocalApprovals();
     } catch (e: any) {
       addToast(e?.response?.data?.message || 'Failed to load local MCP servers', 'alert');
@@ -2907,7 +2939,13 @@
 
   async function removeLocalServer(server: LocalMCPServer) {
     try {
-      localServers = await saveLocalMCPServers(localServers.filter(s => s.id !== server.id));
+      if (isWorkspaceLocalMCP(server)) {
+        await deleteWorkspaceLocalMCPServer(server.id);
+        localServers = localServers.filter(s => s.id !== server.id);
+      } else {
+        const personal = await saveLocalMCPServers(localServers.filter(s => s.id !== server.id));
+        localServers = [...personal, ...localServers.filter(isWorkspaceLocalMCP)];
+      }
       revokeLocalMCP(server.id, localStorageSafe());
       forgetLocalClient(server);
       refreshLocalApprovals();
@@ -2936,7 +2974,7 @@
   function confirmLocalApproval() {
     const server = localApprovalFor;
     if (!server) return;
-    approveLocalMCP(server.id, localApprovalTools.map(t => t.name), localStorageSafe());
+    approveLocalMCP(server.id, localApprovalTools.map(t => t.name), localStorageSafe(), server.url);
     refreshLocalApprovals();
     localApprovalFor = null;
     void discoverTools();
@@ -4188,6 +4226,7 @@
       historyTruncated = !!historyCursor;
       messages = loaded.map(toChatMessage);
       meta = loaded.map(m => ({ id: m.id, sequence: m.sequence, provider_key: m.provider_key, model: m.model, created_at: m.created_at, imageNames: [], compaction: m.data?.[COMPACTION_FLAG] === true, usage: storedUsage(m.data) }));
+      restoreContextTotals();
       rawMessages = {};
       todos = latestTodos(messages) ?? todos;
       const c = conversations.find(x => x.id === id);
@@ -5168,10 +5207,13 @@
                 {#each localServers as server}
                   {@const approved = localApprovedIds.includes(server.id)}
                   {@const status = localStatus[server.id]}
-                  {@const added = toolsAddedSinceApproval(approvalFor(server.id, localStorageSafe()), status?.tools ?? [])}
+                  {@const added = toolsAddedSinceApproval(approvalFor(server.id, localStorageSafe(), localApprovalURL(server)), status?.tools ?? [])}
                   <div class="border border-dark-border-subtle px-2.5 py-1.5">
                     <div class="flex items-center gap-2 flex-wrap">
                       <span class="text-xs font-medium text-dark-text">{server.name}</span>
+                      {#if isWorkspaceLocalMCP(server)}
+                        <span class="px-1.5 py-0.5 border border-dark-border-subtle text-oc-violet" title="Shared with this workspace">Workspace</span>
+                      {/if}
                       <code class="font-mono text-dark-text-muted truncate">{server.url}</code>
                       {#if approved}
                         <span class="px-1.5 py-0.5 border border-emerald-900/60 text-emerald-300">
@@ -5188,8 +5230,10 @@
                         {:else}
                           <button onclick={() => beginLocalApproval(server)} class="px-2 py-0.5 text-[10px] border border-accent bg-accent text-dark-base">Enable…</button>
                         {/if}
-                        <button onclick={() => editLocalServer(server)} class="px-2 py-0.5 border border-dark-border-subtle text-dark-text-muted hover:bg-dark-elevated">Edit</button>
-                        <button onclick={() => removeLocalServer(server)} class="p-0.5 text-dark-text-muted hover:text-red-500" aria-label={`Remove ${server.name}`}><X size={12} /></button>
+                        {#if !isWorkspaceLocalMCP(server) || server.can_edit}
+                          <button onclick={() => editLocalServer(server)} class="px-2 py-0.5 border border-dark-border-subtle text-dark-text-muted hover:bg-dark-elevated">Edit</button>
+                          <button onclick={() => removeLocalServer(server)} class="p-0.5 text-dark-text-muted hover:text-red-500" aria-label={`Remove ${server.name}`}><X size={12} /></button>
+                        {/if}
                       </div>
                     </div>
                     {#if added.length > 0}
@@ -5982,8 +6026,8 @@
 
   {#if showSessionPanel}
     <!-- Session sidebar: what this conversation runs with and has produced. -->
-    <aside aria-label="Session" class="fixed inset-y-0 right-0 z-40 w-72 shrink-0 overflow-y-auto border-l border-dark-border bg-dark-base px-5 py-5 shadow-[-12px_0_40px_-8px_rgb(0_0_0/0.8)] xl:static xl:z-auto xl:shadow-none">
-      <div class="mb-6 flex items-baseline justify-between xl:hidden">
+    <aside aria-label="Session" class="fixed inset-y-0 right-0 z-40 w-72 shrink-0 overflow-y-auto border-l border-dark-border bg-dark-base pt-3 pl-3 pr-5 pb-3 shadow-[-12px_0_40px_-8px_rgb(0_0_0/0.8)] xl:static xl:z-auto xl:shadow-none">
+      <div class="mb-4 flex items-baseline justify-between xl:hidden">
         <span class="font-bold text-dark-text">Session</span>
         <button onclick={() => (showSessionPanel = false)} aria-label="Close session sidebar" class="oc-link focus-visible:outline-1 focus-visible:outline-accent">esc</button>
       </div>
@@ -6009,8 +6053,12 @@
       </section>
 
       {#if cacheStats.calls > 0}
-        <section class="mb-6">
-          <h2 class="mb-1.5 font-bold text-dark-text">Cache</h2>
+        <details class="group mb-6">
+          <summary class="mb-1.5 flex cursor-pointer list-none items-center gap-1 font-bold text-dark-text [&::-webkit-details-marker]:hidden">
+            <ChevronRight size={12} class="shrink-0 text-dark-text-muted group-open:rotate-90" />
+            Cache
+            {#if cacheStats.last}<span class="ml-auto font-normal tabular-nums text-dark-text-muted">{cacheStats.last.hit}% last</span>{/if}
+          </summary>
           {#if cacheStats.last}
             <div class="flex justify-between text-dark-text-muted" title="Prompt tokens of the latest model call served from the provider's cache."><span>read (last)</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.last.read.toLocaleString()}</span></div>
             <div class="flex justify-between text-dark-text-muted" title="Prompt tokens of the latest model call written to the provider's cache."><span>write (last)</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.last.write.toLocaleString()}</span></div>
@@ -6022,7 +6070,7 @@
           {#if cacheStats.calls > 1 && cacheStats.read === 0 && cacheStats.write === 0}
             <p class="mt-1 text-[var(--oc-peach)]">no cache use reported; for Claude behind an OpenAI-compatible endpoint set the provider's cache format to Anthropic</p>
           {/if}
-        </section>
+        </details>
       {/if}
 
       <section class="mb-6">

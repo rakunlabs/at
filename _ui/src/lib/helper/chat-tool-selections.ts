@@ -16,7 +16,7 @@ export function normalizeChatToolSelections(builtin: string[], frontend: string[
 export interface WorkbenchSetup extends Required<PlaygroundDefaults> {}
 
 /** Step budget of a turn without a setting; the server uses the same values. */
-export const CHAT_DEFAULT_MAX_ITERATIONS = 20;
+export const CHAT_DEFAULT_MAX_ITERATIONS = 40;
 export const CHAT_MAX_ITERATIONS_CEILING = 240;
 
 /** 0 means "default"; anything else is clamped to 1..ceiling. */
@@ -46,7 +46,8 @@ export function normalizeWorkbenchSetup(input: PlaygroundDefaults | Record<strin
     mcp_sets: names(input.mcp_sets),
     skills: names(input.skills),
     ...tools,
-    mcp_code_mode: input.mcp_code_mode === true,
+    // On unless explicitly turned off.
+    mcp_code_mode: input.mcp_code_mode !== false,
     developer_tools: input.developer_tools === true,
     max_iterations: normalizeMaxIterations(input.max_iterations),
   };

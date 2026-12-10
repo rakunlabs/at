@@ -1,6 +1,12 @@
 <script lang="ts">
   import { Eye, EyeOff, X } from 'lucide-svelte';
-  import { saveLocalMCPServers, type LocalMCPServer } from '@/lib/api/local-mcp';
+  import {
+    createWorkspaceLocalMCPServer,
+    isWorkspaceLocalMCP,
+    saveLocalMCPServers,
+    updateWorkspaceLocalMCPServer,
+    type LocalMCPServer,
+  } from '@/lib/api/local-mcp';
   import { REDACTED, localMCPUrlProblem } from '@/lib/helper/local-mcp';
 
   interface Props {
@@ -25,6 +31,11 @@
   let headerKey = $state('');
   let headerValue = $state('');
   let showHeaderValue = $state(false);
+  // Scope is chosen for a new server only; an existing one keeps its scope.
+  // svelte-ignore state_referenced_locally
+  let shared = $state(server ? isWorkspaceLocalMCP(server) : false);
+  // svelte-ignore state_referenced_locally
+  const scopeFixed = !!server;
   let error = $state('');
   let saving = $state(false);
 
@@ -62,11 +73,19 @@
       url: url.trim(),
       headers: Object.keys(headers).length > 0 ? headers : undefined,
     };
-    const next = id ? servers.map(s => (s.id === id ? entry : s)) : [...servers, entry];
 
     saving = true;
     try {
-      const stored = await saveLocalMCPServers(next);
+      if (shared) {
+        const body = { name: entry.name, url: entry.url, headers: entry.headers };
+        const stored = id ? await updateWorkspaceLocalMCPServer(id, body) : await createWorkspaceLocalMCPServer(body);
+        const next = id ? servers.map(s => (s.id === id ? stored : s)) : [...servers, stored];
+        onsaved(next, id ? stored : undefined);
+        return;
+      }
+      const next = id ? servers.map(s => (s.id === id ? entry : s)) : [...servers, entry];
+      const personal = await saveLocalMCPServers(next);
+      const stored = [...personal, ...servers.filter(isWorkspaceLocalMCP)];
       onsaved(stored, id ? stored.find(s => s.id === id) : undefined);
     } catch (e: any) {
       error = e?.response?.data?.message || 'Failed to save';
@@ -97,7 +116,7 @@
       {#each Object.entries(headers) as [hk, hv]}
         <div class="flex items-center gap-1">
           <span class="text-[10px] font-mono text-dark-text-secondary">{hk}:</span>
-          <span class="text-[10px] font-mono text-dark-text-muted truncate">{hv === REDACTED ? 'stored' : hv}</span>
+          <span class="text-[10px] font-mono text-dark-text-muted truncate">{hv === REDACTED ? 'stored' : '••••••'}</span>
           <button
             onclick={() => removeHeader(hk)}
             class="ml-auto p-0.5 text-dark-text-muted hover:text-red-500"
@@ -135,6 +154,16 @@
       <p class="text-[10px] text-dark-text-muted">Stored encrypted and never shown again.</p>
     </div>
   </div>
+
+  {#if !scopeFixed}
+    <label class="flex items-start gap-2 text-xs text-dark-text-secondary">
+      <input type="checkbox" bind:checked={shared} class="mt-0.5" />
+      <span>
+        Share with workspace
+        <span class="block text-[10px] text-dark-text-muted">Everyone in this workspace sees it and can enable it on their own device. Header values are given to every member who enables it.</span>
+      </span>
+    </label>
+  {/if}
 
   {#if error}
     <p class="text-[11px] text-red-400">{error}</p>

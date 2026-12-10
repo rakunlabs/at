@@ -1581,7 +1581,7 @@ Tool discovery waits for catalogs and discards stale results. Regression:
 **Step budget** (`ChatWorkbenchSetup.MaxIterations`, `max_iterations`;
 workbench → Chat tools → *Max tool steps per answer*). It is part of the
 setup, so it is saved in the conversation config, presets and account
-defaults. `0` means `service.ChatDefaultMaxIterations` (20). Values above
+defaults. `0` means `service.ChatDefaultMaxIterations` (40). Values above
 `ChatMaxIterationsCeiling` (240, the loopgov ceiling) are refused on save and
 clamped at use. The browser loop snapshots the value per turn, background runs
 read it from the stored config, and the workflow builder's chat panel uses the
@@ -3265,6 +3265,17 @@ Sessions, org delegation, workflow nodes and the gateway have no browser.
 Regressions: `internal/service/types-local-mcp_test.go`,
 `internal/server/chat-local-mcp_test.go`, `_ui/tests/local-mcp.test.mjs`.
 
+**Workspace local MCP servers** (migration 129,
+`workspace_local_mcp_servers`, `chat-workspace-local-mcp.go`): the editor's
+*Share with workspace* stores a server for the whole workspace instead of the
+personal preference. Every Chats member lists it (headers redacted), reveals
+its headers (`POST …/{id}/reveal`, since their browser dials it) and enables
+it per device with the same approval dialog; only the creator edits or
+deletes it (`can_edit`). Routes `/api/v1/chats/workspace-local-mcp-servers`
+(`models.use`, feature `chat_local_mcp`); header map encrypted with the
+installation key and rotated with it. Shared headers are deliberately visible
+to every member. Regression: `TestWorkspaceLocalMCPServerSharing`.
+
 ### Local providers in Chats
 
 A **local provider** (`service.LocalChatProvider`) is a per-account
@@ -4243,7 +4254,7 @@ Regression: `internal/server/builtin-tools-code-mode_test.go`.
 
 **MCP code mode** (`mcp_code_mode`, OpenCode's default for MCP): an agent
 (`AgentConfig.MCPCodeMode`, Agents → MCP Servers checkbox) or a Chats setup
-(`ChatWorkbenchSetup.MCPCodeMode`, workbench → MCP checkbox; stored with the
+(`ChatWorkbenchSetup.MCPCodeMode`, workbench → MCP checkbox, on unless explicitly `false`; stored with the
 conversation, presets and defaults; also honoured by background runs) can keep
 its MCP tools out of the model's tool list. The loop then adds `code_execute`
 and appends `mcpCodeModePrompt` to the system prompt: tool names plus the first

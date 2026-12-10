@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -29,6 +31,29 @@ type LocalMCPServer struct {
 	CreatedAt string `json:"created_at,omitempty"`
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
+
+// WorkspaceLocalMCPServer is a local MCP server shared with a workspace. Every
+// Chats member sees it and enables it per device; only the creator edits it.
+type WorkspaceLocalMCPServer struct {
+	LocalMCPServer
+
+	WorkspaceID string `json:"workspace_id"`
+	OwnerUserID string `json:"owner_user_id"`
+	CanEdit     bool   `json:"can_edit"`
+}
+
+// WorkspaceLocalMCPServerStorer persists workspace-shared local MCP servers.
+// The actor and workspace come from the access principal on ctx. Get returns
+// the record with header values; callers redact before ordinary responses.
+type WorkspaceLocalMCPServerStorer interface {
+	ListWorkspaceLocalMCPServers(ctx context.Context, workspaceID string) ([]WorkspaceLocalMCPServer, error)
+	GetWorkspaceLocalMCPServer(ctx context.Context, id string) (*WorkspaceLocalMCPServer, error)
+	CreateWorkspaceLocalMCPServer(ctx context.Context, server WorkspaceLocalMCPServer) (*WorkspaceLocalMCPServer, error)
+	UpdateWorkspaceLocalMCPServer(ctx context.Context, id string, server WorkspaceLocalMCPServer) (*WorkspaceLocalMCPServer, error)
+	DeleteWorkspaceLocalMCPServer(ctx context.Context, id string) error
+}
+
+var ErrLocalMCPNameConflict = errors.New("a workspace local MCP server already uses that name")
 
 // Bounds. A personal registry is a handful of entries; these exist so a
 // client cannot store an unbounded blob in a preference row.

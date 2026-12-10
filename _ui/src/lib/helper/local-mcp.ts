@@ -120,6 +120,8 @@ export interface LocalMCPApproval {
   /** Tool names present when the server was approved, to label later additions. */
   tools: string[];
   at: string;
+  /** URL the approval was given for; a shared server moved elsewhere asks again. */
+  url?: string;
 }
 
 type ApprovalMap = Record<string, LocalMCPApproval>;
@@ -147,13 +149,20 @@ function writeApprovals(storage: Storage | undefined, map: ApprovalMap): void {
   }
 }
 
-export function approvalFor(id: string, storage: Storage | undefined): LocalMCPApproval | null {
-  return readApprovals(storage)[id] ?? null;
+/**
+ * Pass `url` for servers someone else can edit (workspace-shared): an approval
+ * given for another address does not carry over to the new one.
+ */
+export function approvalFor(id: string, storage: Storage | undefined, url?: string): LocalMCPApproval | null {
+  const approval = readApprovals(storage)[id] ?? null;
+  if (approval && url !== undefined && approval.url !== url) return null;
+
+  return approval;
 }
 
-export function approveLocalMCP(id: string, tools: string[], storage: Storage | undefined): void {
+export function approveLocalMCP(id: string, tools: string[], storage: Storage | undefined, url?: string): void {
   const map = readApprovals(storage);
-  map[id] = { tools: [...tools], at: new Date().toISOString() };
+  map[id] = { tools: [...tools], at: new Date().toISOString(), ...(url ? { url } : {}) };
   writeApprovals(storage, map);
 }
 
