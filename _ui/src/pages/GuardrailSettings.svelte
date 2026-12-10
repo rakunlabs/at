@@ -17,7 +17,7 @@
   const sources = ['gateway', 'chats', 'chat', 'task', 'tool', 'developer_space', 'workflow'];
   const entityLabels: Record<string, string> = {
     email: 'Email addresses', phone: 'Phone numbers', credit_card: 'Card numbers (Luhn)', iban: 'IBAN',
-    tr_id: 'TC kimlik no', ipv4: 'IPv4 addresses', api_key: 'API keys', jwt: 'JWTs',
+    tr_id: 'National ID numbers (TR, checksum)', ipv4: 'IPv4 addresses', api_key: 'API keys', jwt: 'JWTs',
   };
 
   let policies = $state<GuardrailPolicy[]>([]);

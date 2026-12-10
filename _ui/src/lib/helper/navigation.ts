@@ -69,11 +69,9 @@ export function routeAllowed(route: string) {
 // Settings indexes listed pages whose router guard bounces straight back to
 // Home when their feature is off, so they filter on both.
 export function settingsLinkVisible(route: string) {
-  // Single-workspace mode pins every request to Default, so the Workspace page
-  // keeps only a sign-in preference that cannot vary and sections whose APIs
-  // answer 404. It is not offered; the route stays reachable for a direct link,
-  // because it is also the join-a-workspace escape hatch once re-enabled.
-  if (route === '/settings/workspace' && !isFeatureEnabled(FEATURE_WORKSPACE_MANAGEMENT)) return false;
+  // Single-workspace mode pins every request to Default. The Workspace page
+  // then manages Default's members only, so it is offered to those who can.
+  if (route === '/settings/workspace' && !isFeatureEnabled(FEATURE_WORKSPACE_MANAGEMENT)) return routeAllowed(route) && (isNativeAdmin() || can('members.manage'));
   return routeAllowed(route) && routeFeatureEnabled(route);
 }
 export const configurationLinks = [

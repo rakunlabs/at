@@ -1090,7 +1090,11 @@ Behaviour worth knowing:
   `X-AT-Workspace-ID` naming any other workspace, and `ListWorkspacesAPI`
   returns only the default one so the switcher cannot offer an entry that would
   then 403. Selection is **refused, not rewritten** — silently substituting the
-  default would serve one workspace's data under another's identity. Nothing is
+  default would serve one workspace's data under another's identity. The
+  Default workspace's members stay manageable (`/workspaces/legacy-default/members*`
+  is ungated, and Settings → Workspace shows only that section), because
+  single-workspace mode still needs someone to give people roles there.
+  Nothing is
   deleted: the other workspaces' records are untouched and reappear the moment
   it is re-enabled. `GET /api/v1/workspaces`, `GET /api/v1/workspaces/{id}`,
   `/auth/workspaces/*` and the `provider-grants` / `execution-policy`
@@ -1283,10 +1287,10 @@ confusion. `settingsLayout` is now just `settingsArea && routeAllowed(...)`,
 which is what makes Settings open instead of being intercepted.
 
 Two related trims: the Documentation link is filtered on `routeAllowed` as well
-as its feature, and `settingsLinkVisible` hides `/settings/workspace` while
-`workspace_management` is off, because single-workspace mode pins every request
-to Default and leaves that page with one preference that cannot vary. The route
-itself stays unguarded — it is still the join-a-workspace escape hatch when the
+as its feature, and `settingsLinkVisible` shows `/settings/workspace` while `workspace_management`
+is off only to accounts that can manage Default's members (`members.manage` or
+installation administrator); for everyone else it would hold one preference
+that cannot vary. The route itself stays unguarded — it is still the join-a-workspace escape hatch when the
 feature comes back. `/` renders the dashboard for everyone now; it previously
 rendered Workspace settings for non-administrators, which meant Home and a
 settings page were the same screen while that page was being hidden elsewhere.

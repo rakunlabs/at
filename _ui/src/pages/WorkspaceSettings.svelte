@@ -16,19 +16,23 @@
   let members = $state<Member[]>([]); let invitations = $state<Invitation[]>([]); let error = $state(''); let notice = $state(''); let busy = $state(false);
   let name = $state(''); let owner = $state(storeAuth.identity?.subject || ''); let memberID = $state(''); let role = $state('member');
   let target = $state(''); let targetKind = $state('user_id'); let inviteRole = $state('member'); let days = $state(7); let invitationToken = $state(''); let acceptToken = $state('');
-  // Single-workspace mode: every route behind these sections answers 404, so
-  // the page keeps only the sign-in preference, which is account state rather
-  // than workspace administration.
+  // Single-workspace mode: only the default workspace's members stay
+  // manageable; details, invitations, creation and deletion answer 404.
   let multiWorkspace = $derived(isFeatureEnabled(FEATURE_WORKSPACE_MANAGEMENT));
-  let mayManage = $derived(multiWorkspace && (isNativeAdmin() || can('members.manage')));
+  let mayManage = $derived((multiWorkspace || id === 'legacy-default') && (isNativeAdmin() || can('members.manage')));
   let mayEdit = $derived(multiWorkspace && (isNativeAdmin() || can('workspace.write')));
   let mayDelete = $derived(multiWorkspace && id !== 'legacy-default' && (isNativeAdmin() || (workspaceState.access?.role === 'owner' && can('workspace.archive'))));
   let showDelete = $state(false); let deleteConfirmation = $state(''); let deletionComplete = $state(false);
   let startupMode = $state<WorkspacePreferences['mode']>(workspaceState.preferences.mode);
   let startupWorkspace = $state(workspaceState.preferences.workspace_id);
   let roleOptions = $derived(['viewer','member','admin','owner'].slice(0, isNativeAdmin() ? 4 : ['viewer','member','admin','owner'].indexOf(workspaceState.access?.role || '') + 1));
-  async function load() { if (!id || !mayManage) return; busy = true; error = ''; try { const [m, i] = await Promise.all([workspaceAPI.get(`${path}/members`), workspaceAPI.get(`${path}/invitations`)]); members = m.data.items || []; invitations = i.data.items || []; } catch (e) { error = authErrorMessage(e, 'Could not load workspace members.'); } finally { busy = false; } }
-  onMount(() => { void load(); return () => { invitationToken = acceptToken = ''; }; });
+  // Invitations are loaded separately: they are gated in single-workspace mode,
+  // and their failure must not hide the member list.
+  async function load() { if (!id || !mayManage) return; busy = true; error = ''; try { const [m, i] = await Promise.all([workspaceAPI.get(`${path}/members`), multiWorkspace ? workspaceAPI.get(`${path}/invitations`).catch(() => null) : null]); members = m.data.items || []; invitations = i?.data.items || []; } catch (e) { error = authErrorMessage(e, 'Could not load workspace members.'); } finally { busy = false; } }
+  // Access and the feature catalog may arrive after mount; load once they admit it.
+  let loadedFor = '';
+  $effect(() => { const key = mayManage ? `${id}:${multiWorkspace}` : ''; if (key && key !== loadedFor) { loadedFor = key; void load(); } });
+  onMount(() => () => { invitationToken = acceptToken = ''; });
   async function run(fn: () => Promise<void>) { if (busy) return; busy = true; error = notice = ''; try { await fn(); notice = 'Changes saved.'; } catch (e) { error = authErrorMessage(e, 'The workspace change could not be saved. Check your permission and retry.'); } finally { busy = false; } }
   async function setMember(user: string, role: string, status: string) { await workspaceAPI.put(`${path}/members/${encodeURIComponent(user)}`, { role, status }); await load(); }
 </script>
@@ -44,7 +48,7 @@
       <button class="settings-primary" disabled={busy}>Save sign-in preference</button>
     </form>
   </section>
-  {#if !multiWorkspace}<p class="settings-note settings-section">Additional workspaces are disabled for this installation. Everything runs in the default workspace; creating, joining and administering workspaces is unavailable until an installation administrator re-enables Workspaces under Settings → Features.</p>{/if}
+  {#if !multiWorkspace}<p class="settings-note settings-section">Additional workspaces are disabled for this installation. Everything runs in the default workspace; creating, joining and switching workspaces is unavailable until an installation administrator re-enables Workspaces under Settings → Features. Members and roles of the default workspace can still be managed here.</p>{/if}
   {#if multiWorkspace}<section class="settings-section"><h2 class="settings-section-title">Join a workspace</h2><p class="settings-note">Paste an invitation token from a workspace owner. Invitations are bound to your account or a verified linked email address.</p><form class="space-y-4 max-w-lg" onsubmit={e => { e.preventDefault(); void run(async () => { const membership = await acceptInvitation(acceptToken); acceptToken = ''; await switchWorkspace(membership.workspace_id); }); }}><label>Invitation token<input type="password" bind:value={acceptToken} required autocomplete="off" /></label><button class="settings-button" disabled={busy}>Accept invitation</button></form></section>{/if}
   {#if workspace && multiWorkspace}
     <section class="settings-section"><h2 class="settings-section-title">Workspace details</h2>
@@ -53,13 +57,14 @@
         <p class="settings-note">Disabling execution stops model and execution admission. Membership administration remains available.</p>{#if mayEdit}<button class="settings-primary" disabled={busy}>Save workspace</button>{/if}
       </form>
     </section>
-    {#if mayManage}
+  {/if}
+  {#if workspace && mayManage}
     <section class="settings-section"><div class="flex justify-between gap-3"><h2 class="settings-section-title">Members</h2><button class="settings-button" disabled={busy} onclick={load}>Reload members</button></div>
       <p class="settings-note">Roles supply baseline permissions. Explicit denies also apply to workspace owners and administrators. The last active owner cannot be removed.</p>
       <ul class="settings-list">{#each members as m}<li class="flex flex-wrap items-end gap-3"><div class="flex-1 min-w-48"><code class="break-all text-xs">{m.user_id}</code><p class="settings-note">{m.status} · membership version {m.version}</p></div><label>Role<select bind:value={m.role}><option>viewer</option><option>member</option><option>admin</option><option>owner</option></select></label><button class="settings-button" disabled={busy} onclick={() => run(() => setMember(m.user_id, m.role, 'active'))}>Save / activate</button><button class="settings-button" disabled={busy || m.status === 'revoked'} onclick={() => run(() => setMember(m.user_id, m.role, 'revoked'))}>Revoke</button></li>{/each}</ul>
       <form class="space-y-4" onsubmit={e => { e.preventDefault(); void run(async () => { await setMember(memberID, role, 'active'); memberID = ''; }); }}><h3 class="settings-subsection-title">Admit an existing account</h3><div class="grid sm:grid-cols-2 gap-3"><label>User ID<input bind:value={memberID} required /></label><label>Role<select bind:value={role}>{#each roleOptions as option}<option>{option}</option>{/each}</select></label></div><p class="settings-note">You can grant only roles within your current permission ceiling. Resource restrictions and denies may further limit delegation.</p><button class="settings-button" disabled={busy}>Add member</button></form>
     </section>
-    <section class="settings-section"><h2 class="settings-section-title">Invitations</h2>
+    {#if multiWorkspace}<section class="settings-section"><h2 class="settings-section-title">Invitations</h2>
       <form class="space-y-4" onsubmit={e => { e.preventDefault(); void run(async () => { const issued = await createInvitation(id, { role: inviteRole, [targetKind]: target, expires_at: new Date(Date.now() + days * 86400000).toISOString() }); invitationToken = issued.token; target = ''; await load(); }); }}><div class="grid sm:grid-cols-2 gap-3"><label>Target type<select bind:value={targetKind}><option value="user_id">Existing user ID</option><option value="email">Verified email address</option></select></label><label>{targetKind === 'email' ? 'Email address' : 'User ID'}<input type={targetKind === 'email' ? 'email' : 'text'} bind:value={target} required /></label><label>Role<select bind:value={inviteRole}>{#each roleOptions as option}<option>{option}</option>{/each}</select></label><label>Expires in days<input type="number" min="1" max="7" bind:value={days} required /></label></div><button class="settings-primary" disabled={busy}>Create invitation</button></form>
       {#if invitationToken}<div class="space-y-3"><p class="settings-note">This token is shown once. Share privately with the invited person.</p><label>Invitation token<input readonly value={invitationToken} onclick={e => e.currentTarget.select()} /></label><button class="settings-button" onclick={() => downloadSecret('at-workspace-invitation.txt', invitationToken)}>Download invitation</button><button class="settings-button" onclick={() => invitationToken = ''}>Dismiss token</button></div>{/if}
       <ul class="settings-list">{#each invitations as i}<li><strong>{i.email || i.user_id}</strong><p class="settings-note">{i.role} · {i.consumed ? 'Accepted' : Date.parse(i.expires_at) < Date.now() ? 'Expired' : 'Pending'} · expires {new Date(i.expires_at).toLocaleString()}</p></li>{/each}</ul>

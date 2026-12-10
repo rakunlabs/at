@@ -403,6 +403,11 @@ func featureKeyForRoute(path, method, basePath string) string {
 		if method == http.MethodGet && len(segs) <= 2 {
 			return ""
 		}
+		// Single-workspace mode still needs someone to manage who is in the
+		// one workspace that remains; only additional workspaces are off.
+		if seg(1) == service.DefaultWorkspaceID && seg(2) == "members" {
+			return ""
+		}
 
 		return service.FeatureWorkspaceManagement
 	case "llm-calls", "traces":

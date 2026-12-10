@@ -5411,9 +5411,9 @@
     onscroll={handleChatScroll}
     class="chat-transcript-scroller h-full overflow-y-auto"
   >
-    <div bind:this={chatContent} class="mx-auto w-full max-w-[1200px] px-3 pt-4 pb-2 sm:px-8 sm:pt-6">
+    <div bind:this={chatContent} class="mx-auto w-full max-w-[1200px] px-2 pt-1.5 pb-2 sm:px-4 sm:pt-2">
       <!-- Title block: the conversation and what it has cost so far. -->
-      <header class="mb-5 flex items-center gap-4 bg-dark-surface px-4 py-3 sm:px-[22px] sm:py-4">
+      <header class="mb-4 flex items-center gap-4 bg-dark-surface px-4 py-3 sm:px-[22px] sm:py-4">
         <h1 class="min-w-0 flex-1 truncate font-bold text-dark-text"><span class="text-dark-text-faint">#</span> {conversationTitle}</h1>
         <div class="flex shrink-0 items-center gap-[2ch] text-dark-text-muted">
           {#if saving}
@@ -5665,7 +5665,7 @@
   </div>
 
   <!-- Input area -->
-  <div class="mx-auto w-full max-w-[1200px] shrink-0 px-3 pb-3 sm:px-8 sm:pb-3.5">
+  <div class="mx-auto w-full max-w-[1200px] shrink-0 px-2 pb-2 sm:px-4 sm:pb-3">
     <!-- Local MCP servers and browser extensions are each approved once, so the
          fact that a model can run something on this computer has to stay
          visible and revocable while it is true — not only at the moment it was
@@ -5889,7 +5889,7 @@
     </div>
 
     <!-- Key hints, as in a terminal agent's footer. -->
-    <div class="hidden justify-between gap-6 px-0.5 pt-2.5 whitespace-nowrap text-dark-text-muted sm:flex">
+    <div class="hidden justify-between gap-6 px-0.5 pt-1 text-[10px] leading-tight whitespace-nowrap text-dark-text-muted sm:flex">
       <div class="flex gap-[2ch]">
         {#if streaming}
           <span class="text-[var(--oc-peach)]">working…</span>

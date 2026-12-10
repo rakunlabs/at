@@ -488,7 +488,10 @@ func TestWorkspaceManagementDisabledPinsDefault(t *testing.T) {
 		want                                int
 	}{
 		{"create is gated", "POST", "/at/api/v1/workspaces", `{"name":"New","owner_id":"` + admin.ID + `"}`, "", 404},
-		{"members are gated", "GET", "/at/api/v1/workspaces/" + service.DefaultWorkspaceID + "/members", "", service.DefaultWorkspaceID, 404},
+		{"default members stay manageable", "GET", "/at/api/v1/workspaces/" + service.DefaultWorkspaceID + "/members", "", service.DefaultWorkspaceID, 200},
+		{"default member role can be changed", "PUT", "/at/api/v1/workspaces/" + service.DefaultWorkspaceID + "/members/" + admin.ID, `{"role":"owner","status":"active"}`, service.DefaultWorkspaceID, 204},
+		{"other workspace members are gated", "GET", "/at/api/v1/workspaces/" + other.ID + "/members", "", service.DefaultWorkspaceID, 404},
+		{"default invitations are gated", "GET", "/at/api/v1/workspaces/" + service.DefaultWorkspaceID + "/invitations", "", service.DefaultWorkspaceID, 404},
 		{"invitations are gated", "POST", "/at/auth/invitations/accept", `{"token":"bad"}`, "", 404},
 		{"non-default selection is refused", "GET", "/at/api/v1/permissions", "", other.ID, 403},
 		// Selection stays usable where it must: the default workspace keeps

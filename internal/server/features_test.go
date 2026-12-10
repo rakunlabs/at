@@ -261,6 +261,16 @@ func TestFeatureKeyForAPIRequest(t *testing.T) {
 			want:   service.FeatureWorkspaceManagement,
 		},
 		{
+			name:   "default workspace members stay manageable",
+			path:   "/api/v1/workspaces/legacy-default/members/user-id",
+			method: http.MethodPut,
+		},
+		{
+			name:   "default workspace member list stays readable",
+			path:   "/api/v1/workspaces/legacy-default/members",
+			method: http.MethodGet,
+		},
+		{
 			name:   "listing workspace invitations belongs to workspace management",
 			path:   "/api/v1/workspaces/ws-id/invitations",
 			method: http.MethodGet,
