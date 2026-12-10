@@ -7,13 +7,14 @@
   import { addToast } from '@/lib/store/toast.svelte';
   import {
     Folder, File, ArrowLeft, RefreshCw, Trash2, Play, Image, FileText, Upload,
-    FileCode, FileAudio, Download, X, ChevronRight, Home, Search, Loader2,
+    FileCode, FileAudio, Download, X, ChevronRight, Home, Search, Loader2, FolderPlus, Share2,
   } from 'lucide-svelte';
-  import { browseFiles, browseStorageFiles, deleteStorageFile, fileServeUrl, storageFileServeUrl, uploadStorageFile, type FileEntry } from '@/lib/api/files';
+  import { browseFiles, browseStorageFiles, createStorageFolder, deleteStorageFile, fileServeUrl, storageFileServeUrl, uploadStorageFile, type FileEntry } from '@/lib/api/files';
   import { FEATURE_MEMORY, FEATURE_PLAYGROUND } from '@/lib/api/features';
   import { isFeatureEnabled } from '@/lib/store/features.svelte';
   import MediaLibrary from '@/lib/components/MediaLibrary.svelte';
   import MemoryLibrary from '@/lib/components/MemoryLibrary.svelte';
+  import FileShareDialog from '@/lib/components/FileShareDialog.svelte';
 
   storeNavbar.title = 'Files';
 
@@ -47,6 +48,12 @@
   let browseVersion = 0;
   let uploading = $state(false);
   let uploadInput = $state<HTMLInputElement>();
+  let uploadProgress = $state('');
+  let dragActive = $state(false);
+  let dragDepth = 0;
+  let newFolderName = $state<string | null>(null);
+  let creatingFolder = $state(false);
+  let shareTarget = $state<string | null>(null);
   let previewController: AbortController | null = null;
   const controlClass = 'inline-flex h-7 shrink-0 items-center justify-center gap-1.5 border border-dark-border px-2 text-xs text-dark-text-secondary hover:bg-dark-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-40 disabled:cursor-not-allowed';
   const iconClass = 'inline-flex size-7 shrink-0 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40';
@@ -184,19 +191,85 @@
     } finally { deleting = false; }
   }
 
-  async function handleUpload(files: FileList | null) {
-    const file = files?.[0];
-    if (localAssets || !file || uploading) return;
+  async function handleUpload(files: FileList | globalThis.File[] | null) {
+    const list = files ? Array.from(files) : [];
+    if (localAssets || list.length === 0 || uploading) return;
     uploading = true;
+    const dir = currentPath === '.' ? undefined : currentPath;
+    const failed: string[] = [];
     try {
-      await uploadStorageFile(file, currentPath === '.' ? undefined : currentPath);
-      addToast(`Uploaded ${file.name}`, 'info');
+      for (const [i, file] of list.entries()) {
+        uploadProgress = list.length > 1 ? `${i + 1}/${list.length}` : '';
+        try {
+          await uploadStorageFile(file, dir);
+        } catch (e: any) {
+          failed.push(`${file.name}: ${e?.response?.data?.message || (typeof e?.response?.data === 'string' ? e.response.data.trim() : 'upload failed')}`);
+        }
+      }
+      const uploaded = list.length - failed.length;
+      if (uploaded > 0) addToast(uploaded === 1 && list.length === 1 ? `Uploaded ${list[0].name}` : `Uploaded ${uploaded} of ${list.length} files`, 'info');
+      if (failed.length > 0) addToast(failed.join('\n'), 'alert');
       if (view === 'files') await browse(currentPath);
-    } catch (e: any) {
-      addToast(e?.response?.data?.message || (typeof e?.response?.data === 'string' ? e.response.data : 'Upload failed'), 'alert');
     } finally {
       uploading = false;
+      uploadProgress = '';
       if (uploadInput) uploadInput.value = '';
+    }
+  }
+
+  function hasFiles(e: DragEvent): boolean {
+    return !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+  }
+
+  function onDragEnter(e: DragEvent) {
+    if (localAssets || !hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth++;
+    dragActive = true;
+  }
+
+  function onDragOver(e: DragEvent) {
+    if (localAssets || !hasFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  }
+
+  function onDragLeave() {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dragActive = false;
+  }
+
+  function onDrop(e: DragEvent) {
+    if (localAssets || !hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    dragActive = false;
+    // Dropped folders arrive as zero-byte entries the browser cannot read.
+    const files = Array.from(e.dataTransfer?.files ?? []).filter((file) => file.size > 0 || file.type !== '');
+    if (files.length === 0) {
+      addToast('Folders cannot be dropped; drop the files inside them', 'alert');
+      return;
+    }
+    void handleUpload(files);
+  }
+
+  async function submitNewFolder() {
+    const name = (newFolderName ?? '').trim();
+    if (!name || creatingFolder) return;
+    if (name.includes('/') || name === '.' || name === '..') {
+      addToast('Folder names cannot contain / or be . or ..', 'alert');
+      return;
+    }
+    creatingFolder = true;
+    try {
+      const target = currentPath === '.' || !currentPath ? name : `${currentPath}/${name}`;
+      await createStorageFolder(target);
+      newFolderName = null;
+      await browse(target);
+    } catch (e: any) {
+      addToast(e?.response?.data?.message || (typeof e?.response?.data === 'string' ? e.response.data : 'Could not create the folder'), 'alert');
+    } finally {
+      creatingFolder = false;
     }
   }
 
@@ -297,7 +370,20 @@
 {:else}
 <div class="flex flex-1 min-h-0 min-w-0 bg-dark-base text-dark-text">
   <!-- Main content -->
-  <div class={[previewFile ? 'hidden xl:flex' : 'flex', 'flex-1 flex-col min-h-0 min-w-0']}>
+  <div
+    class={[previewFile ? 'hidden xl:flex' : 'flex', 'relative flex-1 flex-col min-h-0 min-w-0']}
+    role="region"
+    aria-label="Files"
+    ondragenter={onDragEnter}
+    ondragover={onDragOver}
+    ondragleave={onDragLeave}
+    ondrop={onDrop}
+  >
+    {#if dragActive}
+      <div class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border-2 border-dashed border-accent bg-dark-base/80 text-sm text-dark-text">
+        Drop files to upload to {currentPath === '.' ? 'the workspace root' : currentPath}
+      </div>
+    {/if}
     <!-- Header -->
     <header class="flex flex-col gap-1.5 px-3 py-2 border-b border-dark-border bg-dark-surface shrink-0">
       <div class="flex items-center gap-2 min-w-0">
@@ -366,10 +452,13 @@
           class={controlClass}
         >{localAssets ? 'Assets root' : 'Workspace root'}</button>
         {#if !localAssets}
-          <input bind:this={uploadInput} type="file" class="hidden" onchange={(e) => void handleUpload(e.currentTarget.files)} />
-          <button type="button" onclick={() => uploadInput?.click()} disabled={uploading} class={controlClass}>
+          <input bind:this={uploadInput} type="file" multiple class="hidden" onchange={(e) => void handleUpload(e.currentTarget.files)} />
+          <button type="button" onclick={() => uploadInput?.click()} disabled={uploading} class={controlClass} title="Upload files (or drop them on the list)">
             {#if uploading}<Loader2 size={13} class="animate-spin motion-reduce:animate-none" />{:else}<Upload size={13} />{/if}
-            {uploading ? 'Uploading…' : 'Upload'}
+            {uploading ? `Uploading${uploadProgress ? ' ' + uploadProgress : ''}…` : 'Upload'}
+          </button>
+          <button type="button" onclick={() => { newFolderName = ''; }} disabled={newFolderName !== null} class={controlClass}>
+            <FolderPlus size={13} />New folder
           </button>
         {/if}
         <!-- Hidden files toggle -->
@@ -380,6 +469,21 @@
           aria-pressed={showHidden}
         >.hidden</button>
       </div>
+      {#if newFolderName !== null}
+        <form class="flex items-center gap-1.5" onsubmit={(e) => { e.preventDefault(); void submitNewFolder(); }}>
+          <!-- svelte-ignore a11y_autofocus -->
+          <input
+            bind:value={newFolderName}
+            autofocus
+            placeholder="Folder name"
+            aria-label="New folder name"
+            class={`${inputClass} max-w-64`}
+            onkeydown={(e) => { if (e.key === 'Escape') newFolderName = null; }}
+          />
+          <button type="submit" class={controlClass} disabled={creatingFolder || !newFolderName?.trim()}>{creatingFolder ? 'Creating…' : 'Create'}</button>
+          <button type="button" class={controlClass} onclick={() => { newFolderName = null; }}>Cancel</button>
+        </form>
+      {/if}
     </header>
     {#if browseError}<div role="alert" class="m-3 border border-red-900 p-3 text-sm text-red-300">{browseError}</div>{/if}
 
@@ -390,6 +494,7 @@
       {:else if !browseError && filteredEntries.length === 0}
         <div class="text-center py-12 text-sm text-dark-text-secondary">
           {entries.length > 0 ? 'No matches' : 'Empty directory'}
+          {#if !localAssets && entries.length === 0}<p class="mt-2 text-xs">Drop files here or use Upload.</p>{/if}
           {#if !localAssets && entries.length === 0 && currentPath === '.'}
             <p class="mt-2 text-xs">Looking for generated videos or images? <button class="text-accent hover:underline" onclick={() => updateRouteQuery({ view: 'assets', path: null })}>Open Studio assets</button></p>
           {/if}
@@ -453,6 +558,16 @@
                         <Download size={14} />
                       </a>
                     {/if}
+                    {#if !localAssets && !entry.is_dir}
+                      <button
+                        onclick={() => (shareTarget = entry.path)}
+                        class={iconClass}
+                        title={`Share ${entry.name}`}
+                        aria-label={`Create share link for ${entry.name}`}
+                      >
+                        <Share2 size={14} />
+                      </button>
+                    {/if}
                     {#if !localAssets}
                       <button
                         onclick={() => (deleteConfirm = entry.path)}
@@ -493,6 +608,14 @@
             <Download size={14} />
           </a>
           {#if !localAssets}
+          <button
+            onclick={() => { shareTarget = previewFile?.path ?? null; }}
+            class={iconClass}
+            title="Share"
+            aria-label="Create share link for previewed file"
+          >
+            <Share2 size={14} />
+          </button>
           <button
             onclick={() => { deleteConfirm = previewFile?.path ?? null; }}
             class={`${iconClass} hover:!text-red-600`}
@@ -565,4 +688,8 @@
     <p id="file-delete-description" class="mb-3 break-all text-sm text-dark-text">Delete {deleteConfirm}? Only files and empty folders can be deleted.</p>
     <div class="flex flex-wrap justify-end gap-2"><button class={controlClass} disabled={deleting} onclick={() => { deleteConfirm = null; }}>Cancel</button><button class="inline-flex h-10 items-center bg-red-600 px-4 text-sm font-medium text-white hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 disabled:opacity-50" disabled={deleting} onclick={() => { if (deleteConfirm) void handleDelete(deleteConfirm); }}>{deleting ? 'Deleting…' : 'Delete'}</button></div>
   </section>
+{/if}
+
+{#if shareTarget}
+  <FileShareDialog path={shareTarget} onclose={() => { shareTarget = null; }} />
 {/if}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,11 @@ import (
 	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/at/internal/service/blob"
 )
+
+// storageFolderMarker is an empty object that keeps a folder created from the
+// Files page visible: S3 has no directories, only key prefixes. It is hidden
+// from listings and removed with its folder.
+const storageFolderMarker = ".at-folder"
 
 func normalizeStorageFilePath(raw string, rootOK bool) (string, error) {
 	raw = strings.TrimSpace(raw)
@@ -119,6 +125,9 @@ func (s *Server) StorageFileBrowseAPI(w http.ResponseWriter, r *http.Request) {
 	for _, object := range stored {
 		logical := strings.TrimPrefix(object.Key, root)
 		name := path.Base(logical)
+		if name == storageFolderMarker {
+			continue
+		}
 		modified := ""
 		if !object.Modified.IsZero() {
 			modified = object.Modified.UTC().Format(time.RFC3339Nano)
@@ -170,7 +179,7 @@ func (s *Server) StorageFileUploadAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logicalPath, err := normalizeStorageFilePath(path.Join(dir, name), false)
-	if err != nil || path.Base(logicalPath) != name {
+	if err != nil || path.Base(logicalPath) != name || name == storageFolderMarker {
 		http.Error(w, "invalid filename", http.StatusBadRequest)
 		return
 	}
@@ -242,6 +251,55 @@ func (s *Server) StorageFileServeAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer reader.Close() //nolint:errcheck
+	serveStorageReader(w, r, reader, path.Base(logicalPath), "inline")
+}
+
+func (s *Server) StorageFileDeleteAPI(w http.ResponseWriter, r *http.Request) {
+	logicalPath, err := normalizeStorageFilePath(r.URL.Query().Get("path"), false)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	objects, target, settings, principal, ok := s.durableStorage(w, r, "files.write", logicalPath)
+	if !ok {
+		return
+	}
+	key := storageFilesRoot(settings, principal.WorkspaceID) + logicalPath
+	// Directories are never recursively deleted, including S3 virtual folders.
+	lister := target.(blob.DirectoryLister)
+	children, err := lister.ListDirectory(r.Context(), key+"/")
+	if err != nil && !errors.Is(err, syscall.ENOTDIR) {
+		http.Error(w, "could not inspect storage directory", http.StatusBadGateway)
+		return
+	}
+	if len(children) == 1 && path.Base(children[0].Key) == storageFolderMarker {
+		if err := target.Delete(r.Context(), key+"/"+storageFolderMarker); err != nil {
+			http.Error(w, "storage rejected deletion", http.StatusBadGateway)
+			return
+		}
+		children = nil
+	}
+	if len(children) > 0 {
+		http.Error(w, "directory is not empty", http.StatusConflict)
+		return
+	}
+	if err := target.Delete(r.Context(), key); err != nil {
+		http.Error(w, "storage rejected deletion", http.StatusBadGateway)
+		return
+	}
+	if _, err := objects.DeleteStorageObject(r.Context(), principal.WorkspaceID, service.StorageNamespaceFiles, logicalPath); err != nil && !errors.Is(err, service.ErrStorageObjectNotFound) {
+		http.Error(w, "file deleted but catalog cleanup failed", http.StatusInternalServerError)
+		return
+	}
+	if shares, ok := s.store.(service.FileShareStorer); ok {
+		_ = shares.DeleteFileSharesForPath(r.Context(), principal.WorkspaceID, logicalPath)
+	}
+	httpResponseJSON(w, map[string]any{"deleted": logicalPath}, http.StatusOK)
+}
+
+// serveStorageReader serves a stored file with range support. Remote readers
+// lack seeking, so they are staged on disk rather than buffered in memory.
+func serveStorageReader(w http.ResponseWriter, r *http.Request, reader io.Reader, name, disposition string) {
 	content, ok := reader.(io.ReadSeeker)
 	if !ok {
 		// ServeContent handles ranges and conditionals. Remote readers lack
@@ -276,40 +334,32 @@ func (s *Server) StorageFileServeAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", http.DetectContentType(header[:n]))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", path.Base(logicalPath)))
+	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename=%q", disposition, name))
 	w.Header().Set("Cache-Control", "private, no-store")
-	http.ServeContent(w, r, path.Base(logicalPath), time.Time{}, content)
+	http.ServeContent(w, r, name, time.Time{}, content)
 }
 
-func (s *Server) StorageFileDeleteAPI(w http.ResponseWriter, r *http.Request) {
-	logicalPath, err := normalizeStorageFilePath(r.URL.Query().Get("path"), false)
+// StorageFolderCreateAPI handles POST /api/v1/storage/files/folder {path}.
+func (s *Server) StorageFolderCreateAPI(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	dir, err := normalizeStorageFilePath(req.Path, false)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	objects, target, settings, principal, ok := s.durableStorage(w, r, "files.write", logicalPath)
+	_, target, settings, principal, ok := s.durableStorage(w, r, "files.write", dir)
 	if !ok {
 		return
 	}
-	key := storageFilesRoot(settings, principal.WorkspaceID) + logicalPath
-	// Directories are never recursively deleted, including S3 virtual folders.
-	lister := target.(blob.DirectoryLister)
-	children, err := lister.ListDirectory(r.Context(), key+"/")
-	if err != nil && !errors.Is(err, syscall.ENOTDIR) {
-		http.Error(w, "could not inspect storage directory", http.StatusBadGateway)
+	if err := target.Put(r.Context(), storageFilesRoot(settings, principal.WorkspaceID)+dir+"/"+storageFolderMarker, "application/octet-stream", []byte{}); err != nil {
+		http.Error(w, "storage rejected the folder", http.StatusBadGateway)
 		return
 	}
-	if len(children) > 0 {
-		http.Error(w, "directory is not empty", http.StatusConflict)
-		return
-	}
-	if err := target.Delete(r.Context(), key); err != nil {
-		http.Error(w, "storage rejected deletion", http.StatusBadGateway)
-		return
-	}
-	if _, err := objects.DeleteStorageObject(r.Context(), principal.WorkspaceID, service.StorageNamespaceFiles, logicalPath); err != nil && !errors.Is(err, service.ErrStorageObjectNotFound) {
-		http.Error(w, "file deleted but catalog cleanup failed", http.StatusInternalServerError)
-		return
-	}
-	httpResponseJSON(w, map[string]any{"deleted": logicalPath}, http.StatusOK)
+	httpResponseJSON(w, map[string]any{"path": dir}, http.StatusOK)
 }

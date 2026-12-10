@@ -20,6 +20,7 @@ var workspaceDeletionTables = []string{
 	"developer_spaces",
 	"channel_notes", "channel_reactions", "channel_files", "channel_push_subscriptions", "channel_approvals", "channel_developer_state", "channel_messages", "channel_members", "channels", "channel_settings",
 	"chat_shares",
+	"file_shares",
 	"storage_objects",
 	"execution_service_bindings", "execution_provenance", "execution_policies",
 	"virtual_provider_grants", "personal_provider_grants", "workspace_provider_grants", "workspace_permission_mappings", "workspace_temporary_grants", "workspace_user_permissions", "workspace_user_denied",

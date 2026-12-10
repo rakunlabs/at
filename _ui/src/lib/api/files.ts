@@ -73,3 +73,31 @@ export async function uploadStorageFile(file: File, dir?: string, name?: string)
 export async function deleteStorageFile(path: string): Promise<void> {
   await api.delete('/storage/files', { params: { path } });
 }
+
+export async function createStorageFolder(path: string): Promise<void> {
+  await api.post('/storage/files/folder', { path });
+}
+
+export interface FileShareLink {
+  id: string;
+  path: string;
+  created_by: string;
+  created_at: string;
+  expires_at: string;
+  downloads: number;
+}
+
+export async function listFileShares(path: string): Promise<FileShareLink[]> {
+  const res = await api.get<{ data: FileShareLink[] }>('/storage/files/shares', { params: { path } });
+  return res.data.data ?? [];
+}
+
+/** The returned url_path holds the key and is shown only once. */
+export async function createFileShare(path: string, expiresInSeconds: number): Promise<{ share: FileShareLink; url_path: string }> {
+  const res = await api.post<{ share: FileShareLink; url_path: string }>('/storage/files/shares', { path, expires_in_seconds: expiresInSeconds });
+  return res.data;
+}
+
+export async function deleteFileShare(id: string): Promise<void> {
+  await api.delete(`/storage/files/shares/${encodeURIComponent(id)}`);
+}

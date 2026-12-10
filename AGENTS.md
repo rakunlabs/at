@@ -4156,6 +4156,18 @@ They are backend-neutral: changing storage from filesystem to S3 needs no
 agent change. Regression: `TestFilesGetPutRoundTrip` (Linux only, like the
 other rooted file tests).
 
+**Files page: folders, bulk upload, share links** (migration 130). Upload
+takes several files or a drop onto the list (sequential, per-file errors).
+*New folder* writes an empty `.at-folder` marker (`storageFolderMarker`),
+since S3 has no directories; listings hide it and deleting the folder removes
+it. *Share* (`FileShareDialog.svelte`) creates a credential-free link
+`<base>/gateway/v1/shared-files/<key>` (`files.write`; 5 minutes – 30 days,
+≤20 live per file, key shown once, only its SHA-256 in `file_shares`).
+The public route needs no account, always serves `attachment` with
+`CSP: sandbox`, counts downloads, and answers 404 for unknown, expired or
+revoked keys and while `files` is disabled. Deleting the file removes its
+links. Regression: `TestStorageFoldersAndShareLinks`.
+
 ## `url_fetch` returns readable text
 
 `url_fetch` (host tool, `builtin_http`) converts HTML to Markdown by default
