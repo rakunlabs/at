@@ -61,12 +61,19 @@ export function storageFileServeUrl(path: string, cacheKey?: string): string {
   return `api/v1/storage/files/serve?path=${encodeURIComponent(path)}${workspace}${bust}`;
 }
 
-export async function uploadStorageFile(file: File, dir?: string, name?: string): Promise<{ path: string; size: number }> {
+export async function uploadStorageFile(
+  file: File,
+  dir?: string,
+  name?: string,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<{ path: string; size: number }> {
   const form = new FormData();
   form.append('file', file);
   if (dir && dir !== '.') form.append('path', dir);
   if (name) form.append('name', name);
-  const res = await api.post<{ path: string; size: number }>('/storage/files/upload', form);
+  const res = await api.post<{ path: string; size: number }>('/storage/files/upload', form, {
+    onUploadProgress: onProgress ? (e) => onProgress(e.loaded, e.total || file.size) : undefined,
+  });
   return res.data;
 }
 

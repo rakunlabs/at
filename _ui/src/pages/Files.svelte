@@ -48,7 +48,44 @@
   let browseVersion = 0;
   let uploading = $state(false);
   let uploadInput = $state<HTMLInputElement>();
-  let uploadProgress = $state('');
+  interface UploadStatus {
+    index: number;
+    count: number;
+    name: string;
+    loaded: number;
+    total: number;
+    doneBytes: number;
+    allBytes: number;
+    startedAt: number;
+    failed: number;
+  }
+  let upload = $state<UploadStatus | null>(null);
+
+  function formatBytes(n: number): string {
+    if (!Number.isFinite(n) || n <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return `${n < 10 && i > 0 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+  }
+
+  function formatDuration(s: number): string {
+    if (!Number.isFinite(s) || s < 0) return '';
+    if (s < 60) return `${Math.max(1, Math.round(s))}s`;
+    const m = Math.floor(s / 60);
+    return m < 60 ? `${m}m ${Math.round(s % 60)}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  }
+
+  let uploadView = $derived.by(() => {
+    if (!upload) return null;
+    const sent = upload.doneBytes + upload.loaded;
+    const percent = upload.allBytes > 0 ? Math.min(100, Math.round((sent / upload.allBytes) * 100)) : 0;
+    const elapsed = (Date.now() - upload.startedAt) / 1000;
+    const speed = elapsed > 0.5 ? sent / elapsed : 0;
+    const remaining = speed > 0 ? (upload.allBytes - sent) / speed : NaN;
+    const processing = upload.total > 0 && upload.loaded >= upload.total;
+    return { sent, percent, speed, remaining, processing };
+  });
   let dragActive = $state(false);
   let dragDepth = 0;
   let newFolderName = $state<string | null>(null);
@@ -57,7 +94,7 @@
   let previewController: AbortController | null = null;
   const controlClass = 'inline-flex h-7 shrink-0 items-center justify-center gap-1.5 border border-dark-border px-2 text-xs text-dark-text-secondary hover:bg-dark-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-40 disabled:cursor-not-allowed';
   const iconClass = 'inline-flex size-7 shrink-0 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40';
-  const inputClass = 'h-7 w-full min-w-0 border border-dark-border bg-dark-surface px-2 text-base sm:text-xs text-dark-text placeholder:text-dark-text-secondary focus:outline-none focus:ring-1 focus:ring-accent';
+  const inputClass = 'h-7 w-full min-w-0 border border-dark-border bg-dark-surface px-2 text-base sm:text-xs text-dark-text placeholder:text-dark-text-faint focus:outline-none focus:ring-1 focus:ring-accent';
 
   // Search & Sort & Hidden
   let searchQuery = $state('');
@@ -197,14 +234,22 @@
     uploading = true;
     const dir = currentPath === '.' ? undefined : currentPath;
     const failed: string[] = [];
+    upload = {
+      index: 0, count: list.length, name: list[0].name, loaded: 0, total: list[0].size,
+      doneBytes: 0, allBytes: list.reduce((sum, f) => sum + f.size, 0), startedAt: Date.now(), failed: 0,
+    };
     try {
       for (const [i, file] of list.entries()) {
-        uploadProgress = list.length > 1 ? `${i + 1}/${list.length}` : '';
+        upload = { ...upload!, index: i, name: file.name, loaded: 0, total: file.size };
         try {
-          await uploadStorageFile(file, dir);
+          await uploadStorageFile(file, dir, undefined, (loaded, total) => {
+            if (upload) upload = { ...upload, loaded, total };
+          });
         } catch (e: any) {
+          if (upload) upload = { ...upload, failed: upload.failed + 1 };
           failed.push(`${file.name}: ${e?.response?.data?.message || (typeof e?.response?.data === 'string' ? e.response.data.trim() : 'upload failed')}`);
         }
+        if (upload) upload = { ...upload, doneBytes: upload.doneBytes + file.size, loaded: 0 };
       }
       const uploaded = list.length - failed.length;
       if (uploaded > 0) addToast(uploaded === 1 && list.length === 1 ? `Uploaded ${list[0].name}` : `Uploaded ${uploaded} of ${list.length} files`, 'info');
@@ -212,7 +257,7 @@
       if (view === 'files') await browse(currentPath);
     } finally {
       uploading = false;
-      uploadProgress = '';
+      upload = null;
       if (uploadInput) uploadInput.value = '';
     }
   }
@@ -455,7 +500,7 @@
           <input bind:this={uploadInput} type="file" multiple class="hidden" onchange={(e) => void handleUpload(e.currentTarget.files)} />
           <button type="button" onclick={() => uploadInput?.click()} disabled={uploading} class={controlClass} title="Upload files (or drop them on the list)">
             {#if uploading}<Loader2 size={13} class="animate-spin motion-reduce:animate-none" />{:else}<Upload size={13} />{/if}
-            {uploading ? `Uploading${uploadProgress ? ' ' + uploadProgress : ''}…` : 'Upload'}
+            {uploading ? `Uploading${uploadView ? ` ${uploadView.percent}%` : ''}…` : 'Upload'}
           </button>
           <button type="button" onclick={() => { newFolderName = ''; }} disabled={newFolderName !== null} class={controlClass}>
             <FolderPlus size={13} />New folder
@@ -469,6 +514,32 @@
           aria-pressed={showHidden}
         >.hidden</button>
       </div>
+      {#if upload && uploadView}
+        <div class="border border-dark-border px-3 py-2 text-xs" role="status" aria-live="polite">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span class="min-w-0 flex-1 truncate text-dark-text" title={upload.name}>
+              {upload.count > 1 ? `File ${upload.index + 1} of ${upload.count}: ` : ''}<span class="font-mono">{upload.name}</span>
+            </span>
+            <span class="text-dark-text-secondary tabular-nums">
+              {formatBytes(uploadView.sent)} / {formatBytes(upload.allBytes)} · {uploadView.percent}%
+            </span>
+          </div>
+          <div class="mt-1.5 h-1.5 w-full bg-dark-elevated" aria-hidden="true">
+            <div class="h-full bg-accent" style={`width: ${uploadView.percent}%`}></div>
+          </div>
+          <div class="mt-1 flex flex-wrap gap-x-3 text-dark-text-muted tabular-nums">
+            {#if uploadView.processing}
+              <span>Sent, waiting for the server to save the file…</span>
+            {:else if uploadView.speed > 0}
+              <span>{formatBytes(uploadView.speed)}/s</span>
+              {#if Number.isFinite(uploadView.remaining)}<span>about {formatDuration(uploadView.remaining)} left</span>{/if}
+            {:else}
+              <span>Starting…</span>
+            {/if}
+            {#if upload.failed > 0}<span class="text-oc-red">{upload.failed} failed</span>{/if}
+          </div>
+        </div>
+      {/if}
       {#if newFolderName !== null}
         <form class="flex items-center gap-1.5" onsubmit={(e) => { e.preventDefault(); void submitNewFolder(); }}>
           <!-- svelte-ignore a11y_autofocus -->
