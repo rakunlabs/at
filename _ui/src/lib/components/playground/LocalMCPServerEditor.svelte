@@ -3,6 +3,7 @@
   import {
     createWorkspaceLocalMCPServer,
     isWorkspaceLocalMCP,
+    revealLocalMCPHeaders,
     saveLocalMCPServers,
     updateWorkspaceLocalMCPServer,
     type LocalMCPServer,
@@ -31,11 +32,12 @@
   let headerKey = $state('');
   let headerValue = $state('');
   let showHeaderValue = $state(false);
-  // Scope is chosen for a new server only; an existing one keeps its scope.
   // svelte-ignore state_referenced_locally
-  let shared = $state(server ? isWorkspaceLocalMCP(server) : false);
-  // svelte-ignore state_referenced_locally
-  const scopeFixed = !!server;
+  const wasShared = server ? isWorkspaceLocalMCP(server) : false;
+  let shared = $state(wasShared);
+  // A workspace server stays shared; a personal one may be moved to the workspace.
+  const scopeFixed = wasShared;
+  const moving = $derived(!!server && !wasShared && shared);
   let error = $state('');
   let saving = $state(false);
 
@@ -76,6 +78,22 @@
 
     saving = true;
     try {
+      if (moving) {
+        // Stored header values are redacted here; reveal them so the
+        // workspace copy carries the real ones, then drop the personal row.
+        let realHeaders = entry.headers;
+        if (realHeaders && Object.values(realHeaders).includes(REDACTED)) {
+          const revealed = await revealLocalMCPHeaders(id);
+          realHeaders = Object.fromEntries(
+            Object.entries(realHeaders).map(([k, v]) => [k, v === REDACTED ? (revealed[k] ?? '') : v]),
+          );
+        }
+        const stored = await createWorkspaceLocalMCPServer({ name: entry.name, url: entry.url, headers: realHeaders });
+        const personal = await saveLocalMCPServers(servers.filter(s => s.id !== id && !isWorkspaceLocalMCP(s)));
+        const next = [...personal, ...servers.filter(isWorkspaceLocalMCP), stored];
+        onsaved(next, stored);
+        return;
+      }
       if (shared) {
         const body = { name: entry.name, url: entry.url, headers: entry.headers };
         const stored = id ? await updateWorkspaceLocalMCPServer(id, body) : await createWorkspaceLocalMCPServer(body);
@@ -159,8 +177,8 @@
     <label class="flex items-start gap-2 text-xs text-dark-text-secondary">
       <input type="checkbox" bind:checked={shared} class="mt-0.5" />
       <span>
-        Share with workspace
-        <span class="block text-[10px] text-dark-text-muted">Everyone in this workspace sees it and can enable it on their own device. Header values are given to every member who enables it.</span>
+        {server ? 'Move to workspace' : 'Share with workspace'}
+        <span class="block text-[10px] text-dark-text-muted">{#if server}Your personal entry is replaced by a workspace entry, which you will need to enable again on this device. {/if}Everyone in this workspace sees it and can enable it on their own device. Header values are given to every member who enables it.</span>
       </span>
     </label>
   {/if}
