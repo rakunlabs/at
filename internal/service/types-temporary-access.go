@@ -21,16 +21,19 @@ const (
 )
 
 type TemporaryAccessGrant struct {
-	ID           string    `json:"id"`
-	WorkspaceID  string    `json:"workspace_id"`
-	UserID       string    `json:"user_id"`
-	Kind         string    `json:"kind"`
-	Role         string    `json:"role,omitempty"`
-	PermissionID string    `json:"permission_id,omitempty"`
-	Reason       string    `json:"reason"`
-	GrantedBy    string    `json:"granted_by"`
-	CreatedAt    time.Time `json:"created_at"`
-	ExpiresAt    time.Time `json:"expires_at"`
+	ID           string `json:"id"`
+	WorkspaceID  string `json:"workspace_id"`
+	UserID       string `json:"user_id"`
+	Kind         string `json:"kind"`
+	Role         string `json:"role,omitempty"`
+	PermissionID string `json:"permission_id,omitempty"`
+	// PermissionName is the bundle name at read time, so a holder who cannot
+	// read bundles still sees what they hold.
+	PermissionName string    `json:"permission_name,omitempty"`
+	Reason         string    `json:"reason"`
+	GrantedBy      string    `json:"granted_by"`
+	CreatedAt      time.Time `json:"created_at"`
+	ExpiresAt      time.Time `json:"expires_at"`
 }
 
 // ValidTemporaryAccessExpiry reports whether expiresAt lies within the allowed

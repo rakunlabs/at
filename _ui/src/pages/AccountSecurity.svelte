@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import QRCode from 'qrcode';
   import RecentAuth from '../lib/components/RecentAuth.svelte';
+  import MyTemporaryAccess from '../lib/components/MyTemporaryAccess.svelte';
   import { identityAPI, type IdentityLink } from '../lib/api/identity';
   import { listAuthPasskeys, passwordPolicyError, type AuthPasskey } from '../lib/api/auth';
   import { externalPopup } from '../lib/helper/auth-popup';
@@ -85,6 +86,7 @@
       </label>
     </section>
   {/if}
+  <MyTemporaryAccess />
     {#if error}<p role="alert" class="settings-error">{error}</p>{/if}{#if notice}<p role="status" class="settings-note">{notice}</p>{/if}
     {#if !loaded}<button class="settings-button" onclick={load} disabled={busy}>{busy ? 'Loading security…' : 'Reload security'}</button>{:else}
     {#if purpose}<RecentAuth {purpose} onproof={authorized} oncancel={() => { purpose = ''; action = undefined; }} />{/if}

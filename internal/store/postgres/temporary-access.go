@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -45,8 +46,42 @@ func (p *Postgres) activeTemporaryAccess(ctx context.Context, q workspaceReader,
 		return nil, fmt.Errorf("read temporary access: %w", err)
 	}
 	out := make([]service.TemporaryAccessGrant, 0, len(rows))
+	names := map[string]string{}
 	for _, r := range rows {
-		out = append(out, r.record())
+		if r.PermissionID.Valid {
+			names[r.WorkspaceID+"/"+r.PermissionID.String] = ""
+		}
+	}
+	if len(names) > 0 {
+		var bundles []struct {
+			WorkspaceID string `db:"workspace_id"`
+			ID          string `db:"id"`
+			Bundle      []byte `db:"bundle"`
+		}
+		ids := make([]string, 0, len(names))
+		for _, r := range rows {
+			if r.PermissionID.Valid {
+				ids = append(ids, r.PermissionID.String)
+			}
+		}
+		if err := q.From(p.workspaceTable("workspace_permissions")).Select("workspace_id", "id", "bundle").Where(goqu.C("id").In(ids)).ScanStructsContext(ctx, &bundles); err != nil {
+			return nil, fmt.Errorf("read temporary access bundles: %w", err)
+		}
+		for _, b := range bundles {
+			var meta struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(b.Bundle, &meta) == nil {
+				names[b.WorkspaceID+"/"+b.ID] = meta.Name
+			}
+		}
+	}
+	for _, r := range rows {
+		rec := r.record()
+		if r.PermissionID.Valid {
+			rec.PermissionName = names[r.WorkspaceID+"/"+r.PermissionID.String]
+		}
+		out = append(out, rec)
 	}
 	return out, nil
 }

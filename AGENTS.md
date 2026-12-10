@@ -2187,8 +2187,10 @@ others may still use the full current authority, since they expire too.
 Listing needs `permissions.read` or `members.read`. Grants, changes,
 revocations and expiries are logged. Routes: `GET /api/v1/temporary-access[?user_id=]`,
 `GET …/mine`, `POST`, `PUT …/{id}` (`expires_at` or `duration_seconds`),
-`DELETE …/{id}`. UI: Permissions → *Temporary access*
-(`TemporaryAccess.svelte`). Regressions: `TestTemporaryAccessPostgres`,
+`DELETE …/{id}`. Listed grants carry `permission_name`, so a holder who
+cannot read bundles still sees what they hold. UI: Permissions → *Temporary
+access* (`TemporaryAccess.svelte`); the holder sees their own grants and can
+give them up under Account security (`MyTemporaryAccess.svelte`). Regressions: `TestTemporaryAccessPostgres`,
 `TestTemporaryAccessExpiry`, `_ui/tests/temporary-access.test.mjs`.
 
 ### External sign-in returns through a popup bridge

@@ -151,6 +151,9 @@ func TestTemporaryAccessPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		carolCtx := as(carol.ID)
+		if mine, err := p.ListMyTemporaryAccess(carolCtx); err != nil || len(mine) != 1 || mine[0].PermissionName != "Power" {
+			t.Fatalf("holder should see the bundle name: %+v %v", mine, err)
+		}
 		if a, _ := resolve(carol.ID); !a.Allows("permissions.manage", workspace) || !a.Allows("credentials.manage", workspace) {
 			t.Fatal("precondition: carol should manage permissions")
 		}

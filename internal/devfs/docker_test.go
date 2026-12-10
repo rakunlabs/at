@@ -55,7 +55,8 @@ func TestHelperInStockImage(t *testing.T) {
 
 	dest := "/usr/local/bin/at-devfs"
 	ok, err := m.EnsureFile(ctx, scope, cfg, dest, 0o755, func(platform string) []byte {
-		if platform != "linux/"+runtime.GOARCH {
+		// Docker may append a variant ("linux/arm64/v8"); devfsbin.For drops it.
+		if base, _, _ := strings.Cut(strings.TrimPrefix(platform, "linux/"), "/"); !strings.HasPrefix(platform, "linux/") || base != runtime.GOARCH {
 			t.Errorf("unexpected platform %q", platform)
 		}
 		return data

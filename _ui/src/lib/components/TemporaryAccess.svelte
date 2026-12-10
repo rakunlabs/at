@@ -38,7 +38,7 @@
 
   function rank(r: string) { return ['viewer', 'member', 'admin', 'owner'].indexOf(r) + 1; }
   function bundleName(id = '') { return bundles.find(b => b.id === id)?.name || id; }
-  function what(g: TemporaryGrant) { return g.kind === 'role' ? `${g.role} role` : `bundle ${bundleName(g.permission_id)}`; }
+  function what(g: TemporaryGrant) { return g.kind === 'role' ? `${g.role} role` : `bundle ${g.permission_name || bundleName(g.permission_id)}`; }
   function when(iso: string) { return new Date(iso).toLocaleString(); }
 
   async function load() {

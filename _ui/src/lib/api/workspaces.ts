@@ -19,7 +19,7 @@ export const deleteWorkspace = async (id: string, confirmation: string) => (awai
 export const getCapabilities = async (id: string) => (await identityAPI.get<EffectiveAccess>(`workspaces/${encodeURIComponent(id)}/capabilities`)).data;
 export const acceptInvitation = async (token: string) => (await identityAPI.post<Member>('invitations/accept', { token })).data;
 export const createInvitation = async (workspace: string, body: CreateInvitation) => (await workspaceAPI.post<IssuedInvitation>(`workspaces/${encodeURIComponent(workspace)}/invitations`, body)).data;
-export interface TemporaryGrant { id: string; workspace_id: string; user_id: string; kind: 'role' | 'permission'; role?: 'viewer' | 'member' | 'admin'; permission_id?: string; reason: string; granted_by: string; created_at: string; expires_at: string }
+export interface TemporaryGrant { id: string; workspace_id: string; user_id: string; kind: 'role' | 'permission'; role?: 'viewer' | 'member' | 'admin'; permission_id?: string; permission_name?: string; reason: string; granted_by: string; created_at: string; expires_at: string }
 export interface GrantTemporary { user_id: string; kind: 'role' | 'permission'; role?: string; permission_id?: string; reason?: string; duration_seconds: number }
 export const listTemporaryAccess = async (user_id = '') => (await workspaceAPI.get<{ items: TemporaryGrant[] }>('temporary-access', { params: user_id ? { user_id } : {} })).data.items || [];
 export const listMyTemporaryAccess = async () => (await workspaceAPI.get<{ items: TemporaryGrant[] }>('temporary-access/mine')).data.items || [];
