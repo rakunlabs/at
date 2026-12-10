@@ -69,17 +69,20 @@ type AccessGrantSource struct {
 	PermissionID string `json:"permission_id,omitempty"`
 	ProviderID   string `json:"provider_id,omitempty"`
 	MappingID    string `json:"mapping_id,omitempty"`
+	ExpiresAt    string `json:"expires_at,omitempty"`
 }
 type EffectiveAccess struct {
-	WorkspaceID       string              `json:"workspace_id"`
-	UserID            string              `json:"user_id"`
-	Role              string              `json:"role"`
-	MembershipVersion int64               `json:"membership_version"`
-	Capabilities      []string            `json:"capabilities"`
-	Patterns          map[string][]string `json:"patterns"`
-	Sources           []AccessGrantSource `json:"sources"`
-	Denied            []string            `json:"denied"`
-	ExecutionEnabled  bool                `json:"execution_enabled"`
+	WorkspaceID       string                 `json:"workspace_id"`
+	UserID            string                 `json:"user_id"`
+	Role              string                 `json:"role"`
+	BaseRole          string                 `json:"base_role,omitempty"`
+	MembershipVersion int64                  `json:"membership_version"`
+	Capabilities      []string               `json:"capabilities"`
+	Patterns          map[string][]string    `json:"patterns"`
+	Sources           []AccessGrantSource    `json:"sources"`
+	Denied            []string               `json:"denied"`
+	ExecutionEnabled  bool                   `json:"execution_enabled"`
+	Temporary         []TemporaryAccessGrant `json:"temporary,omitempty"`
 }
 type WorkspaceStorer interface {
 	ListWorkspaces(context.Context) ([]Workspace, error)

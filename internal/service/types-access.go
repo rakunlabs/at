@@ -15,15 +15,23 @@ var ErrWorkspaceConflict = errors.New("workspace conflict")
 var ErrAccessResourceNotFound = fmt.Errorf("workspace resource not found: %w", ErrAccessDenied)
 
 type AccessPrincipal struct {
-	UserID            string        `json:"user_id"`
-	WorkspaceID       string        `json:"workspace_id"`
-	Role              string        `json:"role"`
+	UserID      string `json:"user_id"`
+	WorkspaceID string `json:"workspace_id"`
+	Role        string `json:"role"`
+	// BaseRole is the stored membership role; Role may be higher while a
+	// temporary elevation is active.
+	BaseRole string `json:"base_role,omitempty"`
+	// TemporaryAccess is set while any temporary grant contributes to Grants.
+	TemporaryAccess   bool          `json:"temporary_access,omitempty"`
 	SessionID         string        `json:"session_id,omitempty"`
 	PlatformAdmin     bool          `json:"platform_admin"`
 	MembershipVersion int64         `json:"membership_version"`
 	ExecutionDisabled bool          `json:"execution_disabled"`
 	Grants            []AccessGrant `json:"grants"`
-	Denied            []string      `json:"denied"`
+	// PermanentGrants excludes temporary sources. Writes that create lasting
+	// authority delegate only from these.
+	PermanentGrants []AccessGrant `json:"-"`
+	Denied          []string      `json:"denied"`
 }
 
 type AccessGrant struct {

@@ -22,7 +22,7 @@ var workspaceDeletionTables = []string{
 	"chat_shares",
 	"storage_objects",
 	"execution_service_bindings", "execution_provenance", "execution_policies",
-	"virtual_provider_grants", "personal_provider_grants", "workspace_provider_grants", "workspace_permission_mappings", "workspace_user_permissions", "workspace_user_denied",
+	"virtual_provider_grants", "personal_provider_grants", "workspace_provider_grants", "workspace_permission_mappings", "workspace_temporary_grants", "workspace_user_permissions", "workspace_user_denied",
 	"workspace_permissions", "workspace_invitations", "workspace_memberships", "task_board_settings",
 	"chat_messages", "chat_sessions", "token_usage", "tokens",
 	"workflow_versions", "triggers", "workflows", "task_labels", "issue_comments", "organization_agents",

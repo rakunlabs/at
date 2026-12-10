@@ -2161,6 +2161,36 @@ the bundle dropdown, and the page no longer lists them: their IDs are synthetic
 one. The endpoint is kept — it is the only machine-readable projection of
 `WorkspaceRoleGrants`.
 
+### Temporary access
+
+Migration 128 (`workspace_temporary_grants`, `store/postgres/temporary-access.go`).
+A member can be given a higher role (`viewer`/`member`/`admin`, never `owner`)
+or a permission bundle until `expires_at` (5 minutes – 90 days, ≤20 active per
+member). The stored membership role is never rewritten: `resolveWorkspaceAccess`
+adds unexpired grants (database clock), sets `AccessPrincipal.Role` to the
+highest, `BaseRole` to the stored role and `TemporaryAccess`, and reports the
+sources as `temporary_role:<role>` / `temporary` with `expires_at`. Expiry is
+therefore immediate for new requests; `startTemporaryAccessJanitor` deletes
+expired rows every minute and bumps the membership version, so runs started
+under a grant stop at their next check. Every change bumps it too.
+
+Rules (store-enforced): role grants need `members.manage` and
+`workspaceMayGrantRole`, bundles `permissions.manage` and a delegable bundle;
+the elevation must exceed the member's role; nobody grants or extends their own;
+the holder may end their own. Temporary authority cannot become permanent:
+writes whose result outlives the grant (memberships, invitations, bundle
+definitions and assignments, denies, mappings) go through `permanentActor` /
+`permanentAuthority`, which delegate only from `PermanentGrants` and the
+`BaseRole`; an actor holding any temporary grant also cannot change their own
+membership, bundles or denies (`temporarilyElevatedSelf`). Temporary grants to
+others may still use the full current authority, since they expire too.
+Listing needs `permissions.read` or `members.read`. Grants, changes,
+revocations and expiries are logged. Routes: `GET /api/v1/temporary-access[?user_id=]`,
+`GET …/mine`, `POST`, `PUT …/{id}` (`expires_at` or `duration_seconds`),
+`DELETE …/{id}`. UI: Permissions → *Temporary access*
+(`TemporaryAccess.svelte`). Regressions: `TestTemporaryAccessPostgres`,
+`TestTemporaryAccessExpiry`, `_ui/tests/temporary-access.test.mjs`.
+
 ### External sign-in returns through a popup bridge
 
 `GET /auth/external/{provider}/callback` is a **top-level navigation** inside the

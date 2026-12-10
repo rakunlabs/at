@@ -718,6 +718,7 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	s.startWorkspaceJanitor(ctx)
 	s.startAuthJanitor(ctx)
 	s.startMCPAuthJanitor(ctx)
+	s.startTemporaryAccessJanitor(ctx)
 	if listener, ok := store.(service.ChannelListener); ok {
 		s.channelHub.start(ctx, listener)
 	}

@@ -52,6 +52,13 @@ var workspaceRoutePolicies = []workspaceRoutePolicy{
 	{"PUT", "/api/v1/user-permissions/{user}", "workspace", "permissions.manage", func(s *Server) http.HandlerFunc { return s.SetUserPermissionsAPI }},
 	{"PUT", "/api/v1/users-denied/{user}", "workspace", "permissions.manage", func(s *Server) http.HandlerFunc { return s.SetUserDeniedAPI }},
 	{"GET", "/api/v1/users-effective/{user}", "workspace", "permissions.read", func(s *Server) http.HandlerFunc { return s.UserEffectiveAPI }},
+	{"GET", "/api/v1/temporary-access", "workspace", "workspace.read", func(s *Server) http.HandlerFunc { return s.ListTemporaryAccessAPI }},
+	{"GET", "/api/v1/temporary-access/mine", "workspace", "workspace.read", func(s *Server) http.HandlerFunc { return s.ListMyTemporaryAccessAPI }},
+	// Grant, change and revoke need members.manage or permissions.manage
+	// depending on the kind; the store decides, as it does for SetWorkspaceMember.
+	{"POST", "/api/v1/temporary-access", "workspace", "workspace.read", func(s *Server) http.HandlerFunc { return s.GrantTemporaryAccessAPI }},
+	{"PUT", "/api/v1/temporary-access/{id}", "workspace", "workspace.read", func(s *Server) http.HandlerFunc { return s.ExtendTemporaryAccessAPI }},
+	{"DELETE", "/api/v1/temporary-access/{id}", "workspace", "workspace.read", func(s *Server) http.HandlerFunc { return s.RevokeTemporaryAccessAPI }},
 	{"GET", "/api/v1/permission-mappings", "workspace", "permissions.read", func(s *Server) http.HandlerFunc { return s.ListPermissionMappingsAPI }},
 	{"POST", "/api/v1/permission-mappings", "workspace", "permissions.manage", func(s *Server) http.HandlerFunc { return s.SavePermissionMappingAPI }},
 	{"DELETE", "/api/v1/permission-mappings/{id}", "workspace", "permissions.manage", func(s *Server) http.HandlerFunc { return s.DeletePermissionMappingAPI }},

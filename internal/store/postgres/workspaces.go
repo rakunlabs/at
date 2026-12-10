@@ -175,6 +175,12 @@ func workspaceMayGrantRole(a service.AccessPrincipal, role string) bool {
 	if rank > service.WorkspaceRoleRank(a.Role) || role == "owner" && a.Role != "owner" {
 		return false
 	}
+	// Temporary authority cannot mint lasting authority above the actor's own
+	// stored role, or a one-week admin could make anyone (themselves through a
+	// friend) a permanent one.
+	if a.BaseRole != "" && rank > service.WorkspaceRoleRank(a.BaseRole) {
+		return false
+	}
 	for _, g := range service.WorkspaceRoleGrants(role) {
 		if !service.CanDelegateAccess(a, g) {
 			return false
@@ -192,11 +198,11 @@ func (p *Postgres) SetWorkspaceMember(ctx context.Context, m service.WorkspaceMe
 		return fmt.Errorf("begin membership change: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	a, err := p.workspaceActor(ctx, tx, "members.manage")
+	a, err := p.permanentActor(ctx, tx, "members.manage")
 	if err != nil {
 		return err
 	}
-	if m.WorkspaceID != a.WorkspaceID || !workspaceMayGrantRole(a, m.Role) {
+	if m.WorkspaceID != a.WorkspaceID || !workspaceMayGrantRole(a, m.Role) || temporarilyElevatedSelf(a, m.UserID) {
 		return service.ErrAccessDenied
 	}
 	if _, err = p.workspaceIdentity(ctx, tx, m.UserID, ""); err != nil {
@@ -242,7 +248,7 @@ func (p *Postgres) CreateWorkspaceInvitation(ctx context.Context, v service.Work
 		return nil, fmt.Errorf("begin invitation: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	a, err := p.workspaceActor(ctx, tx, "members.manage")
+	a, err := p.permanentActor(ctx, tx, "members.manage")
 	if err != nil {
 		return nil, err
 	}
@@ -321,6 +327,7 @@ func (p *Postgres) AcceptWorkspaceInvitation(ctx context.Context, hash string) (
 		return nil, err
 	}
 	issuer, _, err := p.resolveWorkspaceAccess(ctx, tx, v.WorkspaceID, v.IssuerID, "")
+	issuer = permanentAuthority(issuer)
 	if err != nil || !issuer.Allows("members.manage", service.AccessResource{WorkspaceID: v.WorkspaceID}) || !workspaceMayGrantRole(issuer, v.Role) {
 		return nil, service.ErrAccessDenied
 	}

@@ -109,7 +109,7 @@ func (p *Postgres) SavePermission(ctx context.Context, b service.PermissionBundl
 		return nil, fmt.Errorf("begin permission save: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	a, err := p.workspaceActor(ctx, tx, "permissions.manage")
+	a, err := p.permanentActor(ctx, tx, "permissions.manage")
 	if err != nil {
 		return nil, err
 	}
@@ -212,12 +212,15 @@ func (p *Postgres) SetUserPermissions(ctx context.Context, userID string, ids []
 		return fmt.Errorf("begin assign permissions: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	a, err := p.workspaceActor(ctx, tx, "permissions.manage")
+	a, err := p.permanentActor(ctx, tx, "permissions.manage")
 	if err != nil {
 		return err
 	}
 	if err = p.workspacePermissionTarget(ctx, tx, a, userID, true); err != nil {
 		return err
+	}
+	if temporarilyElevatedSelf(a, userID) {
+		return service.ErrAccessDenied
 	}
 	var old []string
 	if err = tx.From(p.workspaceTable("workspace_user_permissions")).Select("permission_id").Where(goqu.Ex{"workspace_id": a.WorkspaceID, "user_id": userID}).ScanValsContext(ctx, &old); err != nil {
@@ -261,12 +264,15 @@ func (p *Postgres) SetUserDenied(ctx context.Context, userID string, keys []stri
 		return fmt.Errorf("begin denied permissions: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	a, err := p.workspaceActor(ctx, tx, "permissions.manage")
+	a, err := p.permanentActor(ctx, tx, "permissions.manage")
 	if err != nil {
 		return err
 	}
 	if err = p.workspacePermissionTarget(ctx, tx, a, userID, true); err != nil {
 		return err
+	}
+	if temporarilyElevatedSelf(a, userID) {
+		return service.ErrAccessDenied
 	}
 	var old []string
 	if err = tx.From(p.workspaceTable("workspace_user_denied")).Select("capability").Where(goqu.Ex{"workspace_id": a.WorkspaceID, "user_id": userID}).ScanValsContext(ctx, &old); err != nil {
@@ -333,7 +339,7 @@ func (p *Postgres) SavePermissionMapping(ctx context.Context, m service.Permissi
 		return nil, fmt.Errorf("begin mapping save: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	a, err := p.workspaceActor(ctx, tx, "permissions.manage")
+	a, err := p.permanentActor(ctx, tx, "permissions.manage")
 	if err != nil {
 		return nil, err
 	}
@@ -432,4 +438,10 @@ func (p *Postgres) DeletePermissionMapping(ctx context.Context, id string) error
 		return err
 	}
 	return tx.Commit()
+}
+
+// temporarilyElevatedSelf reports an actor holding a temporary elevation who
+// is changing their own permanent access: that would outlive the elevation.
+func temporarilyElevatedSelf(a service.AccessPrincipal, userID string) bool {
+	return !a.PlatformAdmin && a.UserID == userID && a.TemporaryAccess
 }

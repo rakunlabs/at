@@ -256,11 +256,34 @@ func (p *Postgres) resolveWorkspaceAccess(ctx context.Context, q workspaceReader
 	if !found && !u.Admin {
 		return principal, report, service.ErrAccessDenied
 	}
-	principal = service.AccessPrincipal{UserID: userID, WorkspaceID: workspaceID, SessionID: sessionID, Role: m.Role, MembershipVersion: m.Version, PlatformAdmin: u.Admin}
+	// Temporary grants only extend an active membership; a revoked member or
+	// a platform administrator without a membership row gets none.
+	var temporary []service.TemporaryAccessGrant
+	if found {
+		if temporary, err = p.activeTemporaryAccess(ctx, q, goqu.Ex{"workspace_id": workspaceID, "user_id": userID}); err != nil {
+			return principal, report, err
+		}
+	}
+	role := m.Role
+	for _, t := range temporary {
+		if t.Kind == service.TemporaryAccessRole && service.WorkspaceRoleRank(t.Role) > service.WorkspaceRoleRank(role) {
+			role = t.Role
+		}
+	}
+	principal = service.AccessPrincipal{UserID: userID, WorkspaceID: workspaceID, SessionID: sessionID, Role: role, BaseRole: m.Role, MembershipVersion: m.Version, PlatformAdmin: u.Admin}
+	principal.TemporaryAccess = len(temporary) > 0
 	principal.ExecutionDisabled = !w.ExecutionEnabled
-	report = service.EffectiveAccess{UserID: userID, WorkspaceID: workspaceID, Role: m.Role, MembershipVersion: m.Version, Capabilities: []string{}, Sources: []service.AccessGrantSource{}, Denied: []string{}, ExecutionEnabled: w.ExecutionEnabled}
+	report = service.EffectiveAccess{UserID: userID, WorkspaceID: workspaceID, Role: role, BaseRole: m.Role, MembershipVersion: m.Version, Capabilities: []string{}, Sources: []service.AccessGrantSource{}, Denied: []string{}, ExecutionEnabled: w.ExecutionEnabled, Temporary: temporary}
 	for _, g := range service.WorkspaceRoleGrants(m.Role) {
 		report.Sources = append(report.Sources, service.AccessGrantSource{AccessGrant: g, Source: "role:" + m.Role})
+	}
+	for _, t := range temporary {
+		if t.Kind != service.TemporaryAccessRole || service.WorkspaceRoleRank(t.Role) <= service.WorkspaceRoleRank(m.Role) {
+			continue
+		}
+		for _, g := range service.WorkspaceRoleGrants(t.Role) {
+			report.Sources = append(report.Sources, service.AccessGrantSource{AccessGrant: g, Source: "temporary_role:" + t.Role, ExpiresAt: t.ExpiresAt.UTC().Format(time.RFC3339)})
+		}
 	}
 	var ids []string
 	if err := q.From(p.workspaceTable("workspace_user_permissions")).Select("permission_id").Where(goqu.Ex{"workspace_id": workspaceID, "user_id": userID}).ScanValsContext(ctx, &ids); err != nil {
@@ -278,6 +301,18 @@ func (p *Postgres) resolveWorkspaceAccess(ctx context.Context, q workspaceReader
 			}
 			for _, g := range gs {
 				report.Sources = append(report.Sources, service.AccessGrantSource{AccessGrant: g, Source: "direct", PermissionID: b.ID})
+			}
+		}
+		for _, t := range temporary {
+			if t.Kind != service.TemporaryAccessPermission || t.PermissionID != b.ID {
+				continue
+			}
+			gs, e := b.Grants()
+			if e != nil {
+				return principal, report, e
+			}
+			for _, g := range gs {
+				report.Sources = append(report.Sources, service.AccessGrantSource{AccessGrant: g, Source: "temporary", PermissionID: b.ID, ExpiresAt: t.ExpiresAt.UTC().Format(time.RFC3339)})
 			}
 		}
 	}
@@ -334,6 +369,9 @@ func (p *Postgres) resolveWorkspaceAccess(ctx context.Context, q workspaceReader
 	report.Patterns = make(map[string][]string)
 	for _, source := range report.Sources {
 		principal.Grants = append(principal.Grants, source.AccessGrant)
+		if source.Source != "temporary" && !strings.HasPrefix(source.Source, "temporary_role:") {
+			principal.PermanentGrants = append(principal.PermanentGrants, source.AccessGrant)
+		}
 		patterns, exists := report.Patterns[source.Capability]
 		if !exists || source.PathPatterns == nil {
 			report.Patterns[source.Capability] = slices.Clone(source.PathPatterns)
@@ -390,6 +428,31 @@ func workspaceClaimMatches(link service.AuthIdentityLink, kind, value string) bo
 		}
 	}
 	return false
+}
+
+// permanentAuthority narrows an actor to what they hold permanently. Writes
+// whose result outlives a temporary grant (memberships, invitations, bundle
+// definitions and assignments, denies, mappings) delegate from it, so temporary
+// authority can never be turned into lasting authority, directly or through
+// somebody else.
+func permanentAuthority(a service.AccessPrincipal) service.AccessPrincipal {
+	if !a.TemporaryAccess || a.PlatformAdmin {
+		return a
+	}
+	a.Grants = a.PermanentGrants
+	if a.BaseRole != "" {
+		a.Role = a.BaseRole
+	}
+	return a
+}
+
+// permanentActor admits like workspaceActor and then narrows to permanent authority.
+func (p *Postgres) permanentActor(ctx context.Context, tx *goqu.TxDatabase, capability string) (service.AccessPrincipal, error) {
+	a, err := p.workspaceActor(ctx, tx, capability)
+	if err != nil {
+		return a, err
+	}
+	return permanentAuthority(a), nil
 }
 
 func (p *Postgres) workspaceActor(ctx context.Context, tx *goqu.TxDatabase, capability string) (service.AccessPrincipal, error) {
