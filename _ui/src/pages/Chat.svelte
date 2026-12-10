@@ -30,6 +30,7 @@
   import { createChatTurnLifecycle, runChatIterations, type ChatTurn } from '@/lib/helper/chat-turn';
   import { INTERRUPTED_TOOL_RESULT, isEmptyAssistant, queuedMessage, queuedPreview, takeQueued, unansweredToolCalls, userMessageContent, type QueuedChatMessage } from '@/lib/helper/chat-queue';
   import { CODE_EXECUTE_TOOL, codeModeSelection, dispatchChatTool, mcpCodeModePrompt } from '@/lib/helper/chat-tools';
+  import { estimateTokens, estimateToolTokens, formatTokens } from '@/lib/helper/tool-tokens';
   import { PastedText } from '@/lib/helper/paste-collapse';
   import { createTranscriptWriter } from '@/lib/helper/chat-persistence';
   import { isFeatureEnabled } from '@/lib/store/features.svelte';
@@ -1138,6 +1139,34 @@
   let skillSystemPrompts = $state<string[]>([]);
   let loadingTools = $state(false);
   let toolCount = $derived(discoveredTools.length);
+  /** Composer-button tooltip: where the conversation's tools come from. */
+  let toolSourcesSummary = $derived([
+    selectedMCPSetNames.length ? `${selectedMCPSetNames.length} MCP set${selectedMCPSetNames.length === 1 ? '' : 's'}` : '',
+    enabledBuiltinTools.length ? `${enabledBuiltinTools.length} built-in` : '',
+    enabledFrontendTools.length ? `${enabledFrontendTools.length} chat tool${enabledFrontendTools.length === 1 ? '' : 's'}` : '',
+    selectedSkillNames.length ? `${selectedSkillNames.length} skill${selectedSkillNames.length === 1 ? '' : 's'}` : '',
+    developerTools ? 'Developer Space' : '',
+  ].filter(Boolean).join(' · '));
+  /** Selected MCP sets that failed or connected only partly. */
+  let failedToolSources = $derived(selectedMCPSetNames.filter(name => {
+    const status = mcpSetStatus[name];
+    return status && !status.busy && (status.error || status.warnings.length > 0);
+  }));
+  /**
+   * Rough size the tool setup adds to every model call: tool schemas plus
+   * skill / MCP instructions, at ~4 characters per token. Providers tokenize
+   * differently, so this is only a guide.
+   */
+  let toolContextTokens = $derived(estimateTokens(JSON.stringify(discoveredTools) + skillSystemPrompts.join('\n')));
+  /** Estimated tokens each selected MCP set adds to the model's tool list. */
+  let mcpSetTokens = $derived.by(() => {
+    const totals: Record<string, number> = {};
+    for (const tool of discoveredTools) {
+      const source = toolSourceMap[tool.function.name];
+      if (source?.type === 'mcpset' && source.mcpSetName) totals[source.mcpSetName] = (totals[source.mcpSetName] || 0) + estimateToolTokens(tool.function);
+    }
+    return totals;
+  });
   let todoActiveCount = $derived(todos.filter(t => t.status === 'pending' || t.status === 'in_progress').length);
 
   // ─── Durable history state ───
@@ -4997,7 +5026,7 @@
                     {:else if status?.error || status?.warnings.length}
                       <span class="ml-1 border px-1 border-red-800 bg-red-900/30 text-red-300" title={status.error || status.warnings.join('\n')}>{status.tools.length > 0 ? `Partial · ${status.tools.length}` : 'Failed'}</span>
                     {:else if status}
-                      <span class="ml-1 opacity-70">({status.tools.length})</span>
+                      <span class="ml-1 opacity-70">({status.tools.length}{#if mcpSetTokens[mcpSet.name]} – ~{formatTokens(mcpSetTokens[mcpSet.name])}{/if})</span>
                     {/if}
                   </button>
                   {#if selectedMCPSetNames.includes(mcpSet.name) && !status?.busy && (status?.error || status?.warnings.length)}
@@ -5038,7 +5067,7 @@
           {#if builtinTools.length > 0 || enabledBuiltinTools.length > 0}
             <div role="group" aria-label="Server Tools" class="block">
               <span class="text-xs font-medium text-dark-text-muted mb-1 block">Server Tools</span>
-              <BuiltinToolPicker tools={builtinTools.filter(tool => !isChatTodoTool(tool.name))} bind:selected={enabledBuiltinTools} collapsed onchange={refreshTools} />
+              <BuiltinToolPicker tools={builtinTools.filter(tool => !isChatTodoTool(tool.name))} bind:selected={enabledBuiltinTools} collapsed showTokens onchange={refreshTools} />
             </div>
           {/if}
           {/if}
@@ -5125,6 +5154,7 @@
                   title={tool.function.description}
                 >
                   {tool.function.name}
+                  <span class="tabular-nums opacity-60"> ~{formatTokens(estimateToolTokens(tool.function))}</span>
                 </button>
               {/each}
             </div>
@@ -5376,6 +5406,7 @@
             {:else if toolCount > 0}
               <Wrench size={12} class="shrink-0" />
               <span class="shrink-0">{toolCount} tool{toolCount !== 1 ? 's' : ''} available</span>
+              <span class={['shrink-0 tabular-nums', toolContextTokens >= 20000 ? 'text-[var(--oc-peach)]' : '']} title="Estimated tokens of tool schemas and skill/MCP instructions sent with every model call">– ~{formatTokens(toolContextTokens)} tokens</span>
               <span class="text-dark-border">|</span>
               <span class="truncate" title={discoveredTools.map(t => t.function.name).join(', ')}>{discoveredTools.map(t => t.function.name).join(', ')}</span>
             {:else if selectedMCPSetNames.length > 0 || selectedSkillNames.length > 0 || enabledBuiltinTools.length > 0 || enabledFrontendTools.length > 0 || developerTools}
@@ -5851,9 +5882,9 @@
           aria-label={`Workbench${toolCount > 0 ? ` (${toolCount} tools)` : ''}`}
           aria-expanded={showWorkbench}
           aria-haspopup="dialog"
-          title="Workbench — system prompt, skills, presets and tools"
-          class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent"
-        >{toolCount > 0 ? `tools ${toolCount}` : 'tools'}{#if systemPrompt.trim()}<span class="text-accent" title="A system prompt is set"> ▪</span>{/if}</button>
+          title={`Workbench — system prompt, skills and tools${toolSourcesSummary ? `\n${toolSourcesSummary}` : '\nNo tools selected'}${toolContextTokens > 0 ? `\n≈${formatTokens(toolContextTokens)} tokens of tool schemas and instructions on every call` : ''}${failedToolSources.length ? `\nNot connected: ${failedToolSources.join(', ')}` : ''}${systemPrompt.trim() ? '\nSystem prompt set' : ''}`}
+          class={['oc-link shrink-0 inline-flex items-center gap-1 focus-visible:outline-1 focus-visible:outline-accent', failedToolSources.length ? '!text-[var(--oc-red)]' : toolCount === 0 && !loadingTools ? 'text-dark-text-muted' : '']}
+        >{#if loadingTools}<Loader2 size={13} class="animate-spin motion-reduce:animate-none" aria-hidden="true" />{:else}<Wrench size={13} aria-hidden="true" />{/if}{#if toolCount > 0}<span class="tabular-nums">{toolCount}</span>{/if}{#if failedToolSources.length}<span aria-label={`${failedToolSources.length} tool source${failedToolSources.length === 1 ? '' : 's'} not connected`}>!</span>{/if}{#if systemPrompt.trim()}<span class="text-accent" title="A system prompt is set">▪</span>{/if}</button>
         <button
           onclick={() => fileInput?.click()}
           disabled={models.length === 0}

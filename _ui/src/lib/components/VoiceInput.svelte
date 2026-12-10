@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import axios from 'axios';
-  import { Mic, MicOff, Loader2, Settings2, X } from 'lucide-svelte';
+  import { Mic, MicOff, Loader2, ChevronUp, X } from 'lucide-svelte';
   import { addToast } from '@/lib/store/toast.svelte';
   import { browserSpeechSupported, startBrowserSpeech, type BrowserSpeechSession } from '@/lib/helper/browser-speech';
+  import { isFeatureEnabled } from '@/lib/store/features.svelte';
+  import { FEATURE_AUDIO_TRANSCRIPTION } from '@/lib/api/features';
 
   interface Props {
     disabled?: boolean;
@@ -53,6 +55,9 @@
     ? 'inline-flex h-9 min-w-9 sm:h-7 sm:min-w-7 shrink-0 items-center justify-center gap-1 text-dark-text-muted hover:bg-dark-elevated hover:text-dark-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-40 disabled:cursor-not-allowed'
     : 'inline-flex h-11 min-w-11 sm:h-10 sm:min-w-10 shrink-0 items-center justify-center gap-1 border border-dark-border text-dark-text-secondary hover:bg-dark-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-40 disabled:cursor-not-allowed');
   const iconSize = $derived(compact ? 15 : 18);
+  // The Audio Transcription feature switch turns voice input off entirely, browser dictation included.
+  const enabled = $derived(isFeatureEnabled(FEATURE_AUDIO_TRANSCRIPTION));
+  $effect(() => { if (!enabled) untrack(cancel); });
   const label = $derived(method === 'browser' ? 'Browser' : method === 'openai' ? 'API' : model);
 
   function clearTimer() { clearInterval(timer); timer = undefined; duration = 0; }
@@ -150,7 +155,8 @@
   }
 </script>
 
-<div class={compact ? 'flex shrink-0 items-center' : 'flex shrink-0 items-center gap-1'}>
+{#if enabled}
+<div class={compact ? 'flex shrink-0 items-center' : 'flex shrink-0 items-stretch border border-dark-border [&>button]:border-0'}>
   {#if recording}
     <button onclick={stop} class={`${control} px-2 !text-red-300`} aria-label={starting ? 'Cancel microphone request' : 'Stop voice input'} title="Stop voice input">
       <MicOff size={iconSize} /><span class="text-xs tabular-nums">{starting ? '…' : `${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, '0')}`}</span>
@@ -162,7 +168,7 @@
   {:else}
     <button onclick={start} disabled={disabled || (method === 'browser' && !browserSupported)} class={control} aria-label={`Start voice input (${label})`} title={method === 'browser' && !browserSupported ? 'Browser dictation unavailable — choose another voice method' : `Voice input (${label})`}><Mic size={iconSize} /></button>
   {/if}
-  <button onclick={toggleSettings} class={control} disabled={recording || transcribing || disabled} aria-label="Voice settings" aria-expanded={settingsOpen} aria-controls={settingsId} title={`Voice settings (${label})`}><Settings2 size={compact ? 13 : 16} /></button>
+  <button onclick={toggleSettings} class={`${control} !min-w-0 w-7 sm:w-5 border-l! border-dark-border/60`} disabled={recording || transcribing || disabled} aria-label="Voice settings" aria-haspopup="dialog" aria-expanded={settingsOpen} aria-controls={settingsId} title={`Voice settings (${label})`}><ChevronUp size={compact ? 12 : 14} class={settingsOpen ? 'rotate-180' : ''} /></button>
 </div>
 
 <div bind:this={settings} id={settingsId} popover="auto" role="dialog" aria-label="Voice input settings" ontoggle={event => { settingsOpen = event.newState === 'open'; }}
@@ -187,3 +193,4 @@
   {#if !browserSupported}<p class="mt-3 text-xs leading-5 text-dark-text-secondary">Browser dictation is unavailable here. Use an API method or your keyboard’s microphone.</p>{/if}
   <p class="mt-3 text-xs leading-5 text-dark-text-secondary">You can also tap the microphone on your phone’s keyboard or use your system’s dictation shortcut while the message field is focused.</p>
 </div>
+{/if}

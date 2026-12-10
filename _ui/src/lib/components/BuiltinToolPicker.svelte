@@ -2,12 +2,15 @@
   import type { BuiltinToolDef } from '@/lib/api/mcp';
   import { builtinFamilies, builtinFamily, builtinDisabledBy, builtinGroupLabel } from '@/lib/helper/builtin-tools';
   import { isFeatureEnabled } from '@/lib/store/features.svelte';
+  import { estimateToolTokens, formatTokens } from '@/lib/helper/tool-tokens';
 
-  let { tools, selected = $bindable([]), inherited = [], collapsed = false, onchange }: {
+  let { tools, selected = $bindable([]), inherited = [], collapsed = false, showTokens = false, onchange }: {
     tools: BuiltinToolDef[];
     selected?: string[];
     inherited?: string[];
     collapsed?: boolean;
+    /** Show each tool's estimated context cost. */
+    showTokens?: boolean;
     onchange?: () => void;
   } = $props();
 
@@ -56,6 +59,7 @@
                     <input type="checkbox" checked={selected.includes(tool.name)} disabled={!!blocked} onchange={() => toggle(tool)} class="mt-0.5 shrink-0 accent-accent" />
                     <span class="min-w-0 break-words">
                       {tool.name}
+                      {#if showTokens}<span class="tabular-nums text-dark-text-faint" title="Estimated tokens this tool's description and schema add to every model call"> ~{formatTokens(estimateToolTokens(tool))}</span>{/if}
                       {#if inherited.includes(tool.name)}<span class="text-purple-400"> · Agent</span>{/if}
                       {#if blocked}<span class="block text-dark-text-muted">Disabled by administrator · {builtinGroupLabel(blocked)}</span>{/if}
                     </span>

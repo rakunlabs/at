@@ -188,7 +188,7 @@ var featureDefinitions = []featureDefinition{
 	{
 		Key:         service.FeatureAudioTranscription,
 		Name:        "Audio Transcription",
-		Description: "Voice-note transcription used by the chat composer and bot adapters.",
+		Description: "Voice input in the Chats and Sessions composers (including browser dictation) and voice-note transcription for bots. Off hides the microphone.",
 		Group:       "workspace",
 		Parent:      service.FeatureChatWorkbench,
 	},
