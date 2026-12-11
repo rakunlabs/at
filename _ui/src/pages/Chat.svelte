@@ -29,7 +29,7 @@
   import { createDebouncedSave } from '@/lib/helper/debounced-save';
   import { createChatTurnLifecycle, runChatIterations, type ChatTurn } from '@/lib/helper/chat-turn';
   import { INTERRUPTED_TOOL_RESULT, isEmptyAssistant, queuedMessage, queuedPreview, takeQueued, unansweredToolCalls, userMessageContent, type QueuedChatMessage } from '@/lib/helper/chat-queue';
-  import { CODE_EXECUTE_TOOL, codeModeSelection, dispatchChatTool, mcpCodeModePrompt } from '@/lib/helper/chat-tools';
+  import { CODE_EXECUTE_TOOL, MCP_FEATURE_TOOLS, codeModeSelection, dispatchChatTool, mcpCodeModePrompt } from '@/lib/helper/chat-tools';
   import { estimateTokens, estimateToolTokens, formatTokens } from '@/lib/helper/tool-tokens';
   import { PastedText } from '@/lib/helper/paste-collapse';
   import { createTranscriptWriter } from '@/lib/helper/chat-persistence';
@@ -2453,7 +2453,7 @@
           for (const p of res.prompts ?? []) newPromptCommands.push({ set: setName, server: p.server, name: p.name, description: p.title || p.description, arguments: p.arguments });
           for (const t of res.tools ?? []) {
             if (newSourceMap[t.name]) continue;
-            if (selections.mcp_code_mode) {
+            if (selections.mcp_code_mode && !MCP_FEATURE_TOOLS.has(t.name)) {
               hiddenMCPTools.push({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema || { type: 'object', properties: {} } } });
               newSourceMap[t.name] = { type: 'mcpset', mcpSetName: setName };
               continue;

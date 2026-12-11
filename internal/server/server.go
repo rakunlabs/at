@@ -270,6 +270,9 @@ type Server struct {
 	elicitations *elicitationBroker
 	// MCP client sessions of the gateway endpoint, for elicitation relay.
 	gatewayMCP *gatewayMCPSessions
+	// mrtr holds modern (2026-07-28) tools/call runs waiting for input.
+	mrtrOnce  sync.Once
+	mrtrState *mrtrCalls
 
 	// Ephemeral background subagents are process-local by design. They create
 	// no durable organization task and disappear after a short terminal TTL.

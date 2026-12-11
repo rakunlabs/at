@@ -4389,6 +4389,133 @@ Regressions: `internal/service/mcp-elicitation_test.go` (HTTP form + URL +
 `internal/server/gateway-mcp-elicitation_test.go`,
 `_ui/tests/mcp-elicitation.test.mjs`.
 
+## MCP Skills extension (SEP-2640)
+
+`io.modelcontextprotocol/skills`: servers publish Agent Skills as resources
+(`skill://<path>/SKILL.md` plus sibling files), enumerate them with
+`skills/list`, describe one with `skills/get` (also for skills a partial
+listing omits) and optionally list directories with
+`resources/directory/read` (`directoryRead`). Each entry carries the verbatim
+frontmatter and a complete `{uri, digest, size}` manifest, or
+`"resources": "dynamic"`. Types and checks are in
+`internal/service/mcp-skills.go` (`MCPSkillEntry.Validate`: URI ends in
+`/SKILL.md`, last segment = `name`, manifest complete and inside the skill,
+`sha256:` digests, ≤512 files and ≤16 MiB; `VerifyMCPSkillFile`;
+`ParseSkillFrontmatter` / `SameSkillFrontmatter`). AT's clients declare the
+extension and parse it into `MCPServerCapabilities.Skills` / `.DirectoryRead`
+(only together with `resources`).
+
+**Host side** (`internal/server/mcp-skills.go`, inside `mcpFeatureSet`, so
+Sessions, org delegation, Chats, background runs and gateway servers all get
+it): the system prompt names the servers that publish skills;
+`list_mcp_skills` lists them (colliding names get `qualified_name`, nothing is
+fetched); `read_mcp_skill(server, uri)` is the only loading path: entry from
+the listing or `skills/get`, SKILL.md read and verified (size, digest,
+frontmatter field by field; one refresh through `skills/get` on mismatch),
+then the entry is **held** for the run. `read_mcp_resource` inside a held
+skill is answered only from its manifest: listed files are verified (cached
+by digest), directories are listed from the manifest, unlisted files are
+refused, and verified files that are not UTF-8 are described as blobs.
+A file that fails verification is retried once with the entry from
+`skills/get` (`readRefreshed`), since the usual cause is a skill updated
+after it was listed: a changed supporting file is served under the new
+manifest, which replaces the held one, while a changed SKILL.md drops the
+held entry and tells the model to load the skill again (the reload uses the
+refreshed entry). Without the refresh, a listing taken before the update
+kept failing every read and every reload.
+Identity is always (server, URI). Attaching the MCP set is the approval;
+there is no per-skill prompt. Dynamic skills load unverified. Frontmatter
+strings that parse as the same instant compare equal, because YAML
+timestamps (`date: 2024-01-01`) are rendered differently by each server's
+YAML library and a strict comparison refused valid skills.
+
+Reads of a `skill://` file that no loaded skill holds are verified too
+(`resolveSkillForFile`): the innermost parent directory whose SKILL.md the
+server answers `skills/get` for (≤8 levels, hits and misses cached per
+feature set) is the owner, and a file its manifest lists is checked by size
+and digest. Files the manifest does not list stay ordinary resource reads.
+This is what makes verification the same on surfaces that keep no state
+between tool calls (Chats builds a runtime per call, gateway requests); it
+is not a load and holds nothing.
+
+MCP code mode keeps the four resource and skill tools in the tool list
+(`isMCPFeatureTool` / `splitMCPCodeModeTools`; `MCP_FEATURE_TOOLS` in
+`_ui/src/lib/helper/chat-tools.ts` for the Chats page) and out of the
+`code_execute` catalog: they read instructions rather than act, and the
+system prompt tells the model to call them directly. Applied in Sessions,
+org delegation, Chats background runs and the Chats page.
+
+**Server side** (`internal/server/gateway-mcp-skills.go`): a gateway MCP
+server publishes AT skills listed in `config.published_skills` (IDs or names,
+≤100, `validatePublishedSkills`) as `skill://<slug>/…` (slug =
+`slugifyClaudeName`, which becomes the frontmatter `name`; resource paths
+that escape the folder are dropped) and, with
+`config.proxy_upstream_skills`, its MCP sets' upstream `skill://` skills
+under `skill://upstream.<server>/…` byte for byte (digests stay valid; reads
+and dynamic directory listings go to the upstream). Skills resolve per
+request under the server's execution identity (`skills.use`); a missing one
+is skipped. It answers `resources/list|read|templates/list`,
+`resources/directory/read`, `skills/list|get` and advertises `resources` +
+the extension in `initialize` and `server/discover`. UI: MCP Servers editor
+→ *Skills*. Regressions: `internal/service/mcp-skills_test.go`,
+`internal/server/mcp-skills_test.go`,
+`TestGatewayPublishesSkillsEndToEnd` (AT's client through AT's gateway),
+`TestMCPSkillsStatelessVerification`, `TestChatSessionCodeModeKeepsSkillTools`,
+`TestMCPSkillsSupportingFileUpdatedAfterListing`,
+`TestMCPSkillsChangedInstructionsNeedReload`,
+`_ui/tests/mcp-feature-tools.test.mjs`.
+
+## MCP protocol 2026-07-28 (dual era)
+
+Shared code: `internal/service/mcp-modern.go`. The 2026-07-28 revision drops
+`initialize`/sessions: every request carries
+`_meta.io.modelcontextprotocol/{protocolVersion,clientInfo,clientCapabilities}`,
+servers implement `server/discover`, results carry `resultType`, cacheable
+ones `ttlMs`/`cacheScope`, and server questions use Multi Round-Trip
+Requests (`resultType: "input_required"` with `inputRequests` +
+`requestState`; the client retries with `inputResponses`).
+
+**Clients** (`HTTPMCPClient`, `StdioMCPClient`) open with legacy
+`initialize`, so the existing servers cost no extra round trip. If it fails
+with a JSON-RPC error or HTTP 400/404/405 (`shouldTryModern`), they call
+`server/discover` in the modern shape and switch to modern mode only when
+`supportedVersions` contains 2026-07-28; otherwise the original error
+stands. Modern mode (`rpc` → `callModern`): `_meta` on every request, no
+session headers, `Mcp-Method` / `Mcp-Name` / `Mcp-Param-*` headers (Base64
+sentinel encoding, `x-mcp-header` paths from `tools/list`; tools with
+invalid annotations are dropped, as the spec requires), JSON-RPC errors read
+from 4xx bodies, and an MRTR loop (≤8 rounds) that answers
+`elicitation/create` input requests through the installed elicitor (cancel
+when none) and echoes `requestState`. Close sends nothing.
+
+**Gateway** (`gateway-mcp-protocol.go`, `gateway-mcp-mrtr.go`): a request
+with modern `_meta` is served statelessly (`admitModernMCP`); headers are
+validated against the body (`-32020` HeaderMismatch, HTTP 400), unknown
+modern versions get `-32022` with `supported`, unknown or legacy-only methods
+(`initialize`, `ping`, `logging/setLevel`) HTTP 404 `-32601`. Results get
+`resultType` and `_meta.serverInfo`; lists `ttlMs` (60s) and `cacheScope:
+private`. `server/discover` and `subscriptions/listen` (acknowledges an
+empty filter, since nothing is pushed; keep-alive comments; graceful
+completion on shutdown) are served. JSON-RPC string ids are echoed
+(`MCPRequest.RPCID`). `x-mcp-header` annotations are stripped from
+re-advertised tool schemas (AT's own client sends them upstream). Requests
+without `_meta` keep the legacy behaviour unchanged, including
+`Mcp-Session-Id` and the SSE elicitation relay. Modern `tools/call`
+elicitation uses MRTR: the call runs detached (≤30 min), an upstream
+question becomes an `input_required` result whose `requestState` is a random
+256-bit handle bound to server, credential and tool (15 min TTL counted
+only while no request waits on the call, ≤2000 waiting), the retry delivers
+`inputResponses`, a missing answer is asked again, and closing the response cancels the call. State is per replica
+(sticky routing, like the legacy relay). Regressions:
+`internal/service/mcp-modern_test.go` (modern-only HTTP and stdio servers,
+headers, MRTR), `TestGatewayModernProtocol`,
+`TestGatewayModernElicitationMRTR`, `TestGatewayModernSubscriptionsListen`,
+`TestModernClientAgainstGateway` (AT's client forced into modern mode
+against AT's gateway: discover, headers, skills, MRTR).
+
+Not implemented: the Tasks extension, sampling and roots (deprecated), and
+`resources/subscribe` change notifications.
+
 ## Large images are shrunk before attaching
 
 Chats and Sessions composers pass PNG/JPEG/WebP attachments

@@ -96,6 +96,11 @@ func (s *Server) CreateMCPServerAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := validatePublishedSkills(&req.Config); err != nil {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	userEmail := s.getUserEmail(r)
 	req.CreatedBy = userEmail
 	req.UpdatedBy = userEmail
@@ -134,6 +139,11 @@ func (s *Server) UpdateMCPServerAPI(w http.ResponseWriter, r *http.Request) {
 
 	if req.Name == "" {
 		httpResponse(w, "name is required", http.StatusBadRequest)
+		return
+	}
+
+	if err := validatePublishedSkills(&req.Config); err != nil {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -232,6 +242,11 @@ func (s *Server) ImportMCPServerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name == "" {
 		httpResponse(w, "name is required", http.StatusBadRequest)
+		return
+	}
+
+	if err := validatePublishedSkills(&req.Config); err != nil {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 

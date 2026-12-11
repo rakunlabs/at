@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"mime"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -40,6 +42,9 @@ type MCPRequest struct {
 	ID      int    `json:"id"`
 	Method  string `json:"method"`
 	Params  any    `json:"params,omitempty"`
+	// RPCID is the raw id of a received request whose id is not an
+	// integer (JSON-RPC allows strings); servers echo it instead of ID.
+	RPCID json.RawMessage `json:"-"`
 }
 
 type MCPResponse struct {
@@ -114,6 +119,12 @@ type HTTPMCPClient struct {
 	responseMode         string
 	nextID               int32
 	headers              map[string]string
+
+	// modern is set when the server speaks protocol 2026-07-28 (no
+	// initialize, no session, per-request _meta, MRTR).
+	modern      bool
+	headerMu    sync.Mutex
+	toolHeaders map[string][]mcpHeaderParam
 }
 
 // MCPConnectionInfo describes the transport negotiated by an MCP client.
@@ -199,6 +210,10 @@ func mcpEndpointURL(raw string) string {
 }
 
 func (c *HTTPMCPClient) sendRequest(ctx context.Context, req MCPRequest) (*MCPResponse, error) {
+	return c.sendRequestHeaders(ctx, req, nil)
+}
+
+func (c *HTTPMCPClient) sendRequestHeaders(ctx context.Context, req MCPRequest, extra map[string]string) (*MCPResponse, error) {
 	jsonData, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -223,6 +238,9 @@ func (c *HTTPMCPClient) sendRequest(ctx context.Context, req MCPRequest) (*MCPRe
 	if c.protocolVersion != "" {
 		httpReq.Header.Set("MCP-Protocol-Version", c.protocolVersion)
 	}
+	for k, v := range extra {
+		httpReq.Header.Set(k, v)
+	}
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -230,11 +248,14 @@ func (c *HTTPMCPClient) sendRequest(ctx context.Context, req MCPRequest) (*MCPRe
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
-	// Save session ID if provided (spec header first, then legacy).
-	if sessionID := resp.Header.Get("Mcp-Session-Id"); sessionID != "" {
-		c.sessionID = sessionID
-	} else if sessionID := resp.Header.Get("X-Session-ID"); sessionID != "" {
-		c.sessionID = sessionID
+	// Save session ID if provided (spec header first, then legacy). Modern
+	// servers have no sessions.
+	if !c.modern {
+		if sessionID := resp.Header.Get("Mcp-Session-Id"); sessionID != "" {
+			c.sessionID = sessionID
+		} else if sessionID := resp.Header.Get("X-Session-ID"); sessionID != "" {
+			c.sessionID = sessionID
+		}
 	}
 
 	// 202 Accepted (and bodyless 204) are valid for notifications.
@@ -390,6 +411,19 @@ func (c *HTTPMCPClient) initialize(ctx context.Context) error {
 
 	resp, err := c.sendRequest(ctx, req)
 	if err != nil {
+		// A server that speaks only the 2026-07-28 revision rejects
+		// initialize; it is reached through server/discover instead.
+		if shouldTryModern(err) {
+			c.sessionID = ""
+			c.modern = true
+			c.protocolVersion = MCPModernProtocolVersion
+			if result, ok := discoverModern(ctx, c.sendModern); ok {
+				c.applyInit(result)
+				slog.Info("MCP connected (stateless)", "server_name", c.serverName, "server_version", c.serverVersion, "protocol_version", c.protocolVersion)
+				return nil
+			}
+			c.modern, c.protocolVersion = false, ""
+		}
 		return fmt.Errorf("initialization failed: %w", err)
 	}
 	if resp == nil {
@@ -404,13 +438,7 @@ func (c *HTTPMCPClient) initialize(ctx context.Context) error {
 
 	// Remember the negotiated protocol version; it is echoed on every
 	// subsequent request via the MCP-Protocol-Version header.
-	if initResult.ProtocolVersion != "" {
-		c.protocolVersion = initResult.ProtocolVersion
-	}
-	c.serverName = initResult.ServerInfo.Name
-	c.serverVersion = initResult.ServerInfo.Version
-	c.instructions = initResult.Instructions
-	c.capabilities = initResult.capabilities()
+	c.applyInit(initResult)
 
 	slog.Info("MCP initialized", "server_name", initResult.ServerInfo.Name, "server_version", initResult.ServerInfo.Version, "protocol_version", c.protocolVersion)
 
@@ -424,27 +452,114 @@ func (c *HTTPMCPClient) initialize(ctx context.Context) error {
 	return nil
 }
 
-func (c *HTTPMCPClient) ListTools(ctx context.Context) ([]Tool, error) {
-	req := MCPRequest{
-		Jsonrpc: "2.0",
-		ID:      c.getNextID(),
-		Method:  "tools/list",
+func (c *HTTPMCPClient) applyInit(r mcpInitResult) {
+	if r.ProtocolVersion != "" {
+		c.protocolVersion = r.ProtocolVersion
 	}
+	c.serverName = r.ServerInfo.Name
+	c.serverVersion = r.ServerInfo.Version
+	c.instructions = r.Instructions
+	c.capabilities = r.capabilities()
+}
 
-	resp, err := c.sendRequest(ctx, req)
+// sendModern sends one modern request: params already carry _meta, and
+// the standard headers (Mcp-Method, Mcp-Name, Mcp-Param-*) mirror the body.
+func (c *HTTPMCPClient) sendModern(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	headers := map[string]string{"MCP-Protocol-Version": MCPModernProtocolVersion, "Mcp-Method": method}
+	if m, ok := params.(map[string]any); ok {
+		switch method {
+		case "tools/call", "prompts/get":
+			if name, _ := m["name"].(string); name != "" {
+				headers["Mcp-Name"] = mcpHeaderValue(name)
+			}
+		case "resources/read":
+			if uri, _ := m["uri"].(string); uri != "" {
+				headers["Mcp-Name"] = mcpHeaderValue(uri)
+			}
+		}
+		if method == "tools/call" {
+			name, _ := m["name"].(string)
+			args, _ := m["arguments"].(map[string]any)
+			c.headerMu.Lock()
+			params := c.toolHeaders[name]
+			c.headerMu.Unlock()
+			for _, p := range params {
+				if v, ok := MCPHeaderParamValue(args, p.Path); ok {
+					headers["Mcp-Param-"+p.Name] = mcpHeaderValue(v)
+				}
+			}
+		}
+	}
+	resp, err := c.sendRequestHeaders(ctx, MCPRequest{Jsonrpc: "2.0", ID: c.getNextID(), Method: method, Params: params}, headers)
+	if err != nil {
+		var httpErr *MCPHTTPError
+		// Modern servers put JSON-RPC errors in 4xx bodies.
+		if errors.As(err, &httpErr) {
+			var body MCPResponse
+			if json.Unmarshal([]byte(httpErr.Body), &body) == nil && body.Error != nil {
+				return nil, body.Error
+			}
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return nil, fmt.Errorf("%s returned no response", method)
+	}
+	return resp.Result, nil
+}
+
+// rpc sends one request in whichever era the server speaks.
+func (c *HTTPMCPClient) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if c.modern {
+		return callModern(ctx, c.serverName, method, params, c.sendModern)
+	}
+	resp, err := c.sendRequest(ctx, MCPRequest{Jsonrpc: "2.0", ID: c.getNextID(), Method: method, Params: params})
 	if err != nil {
 		return nil, err
 	}
 	if resp == nil {
-		return nil, fmt.Errorf("tools/list returned no response")
+		return nil, fmt.Errorf("%s returned no response", method)
+	}
+	return resp.Result, nil
+}
+
+func (c *HTTPMCPClient) ListTools(ctx context.Context) ([]Tool, error) {
+	raw, err := c.rpc(ctx, "tools/list", nil)
+	if err != nil {
+		return nil, err
 	}
 
 	var result ListToolsResult
-	if err := json.Unmarshal(resp.Result, &result); err != nil {
+	if err := json.Unmarshal(raw, &result); err != nil {
 		return nil, fmt.Errorf("failed to parse tools: %w", err)
 	}
-
+	if c.modern {
+		result.Tools = c.recordToolHeaders(result.Tools)
+	}
 	return result.Tools, nil
+}
+
+// recordToolHeaders keeps the x-mcp-header annotations of each tool for
+// tools/call, and drops tools whose annotations are invalid (the spec
+// requires excluding them rather than failing the listing).
+func (c *HTTPMCPClient) recordToolHeaders(tools []Tool) []Tool {
+	out := tools[:0]
+	headers := map[string][]mcpHeaderParam{}
+	for _, tool := range tools {
+		params, err := MCPToolHeaderParams(tool.InputSchema)
+		if err != nil {
+			slog.Warn("mcp: tool rejected for an invalid x-mcp-header", "server", c.serverName, "tool", tool.Name, "error", err)
+			continue
+		}
+		if len(params) > 0 {
+			headers[tool.Name] = params
+		}
+		out = append(out, tool)
+	}
+	c.headerMu.Lock()
+	c.toolHeaders = headers
+	c.headerMu.Unlock()
+	return out
 }
 
 func (c *HTTPMCPClient) CallTool(ctx context.Context, name string, arguments map[string]any) (string, error) {
@@ -455,26 +570,13 @@ func (c *HTTPMCPClient) callTool(ctx context.Context, name string, arguments map
 	if arguments == nil {
 		arguments = map[string]any{}
 	}
-	req := MCPRequest{
-		Jsonrpc: "2.0",
-		ID:      c.getNextID(),
-		Method:  "tools/call",
-		Params: CallToolParams{
-			Name:      name,
-			Arguments: arguments,
-		},
-	}
-
-	resp, err := c.sendRequest(ctx, req)
+	raw, err := c.rpc(ctx, "tools/call", CallToolParams{Name: name, Arguments: arguments})
 	if err != nil {
 		return "", err
 	}
-	if resp == nil {
-		return "", fmt.Errorf("tools/call returned no response")
-	}
 
 	var result CallToolResult
-	if err := json.Unmarshal(resp.Result, &result); err != nil {
+	if err := json.Unmarshal(raw, &result); err != nil {
 		return "", fmt.Errorf("failed to parse tool result: %w", err)
 	}
 
@@ -521,6 +623,10 @@ func (c *HTTPMCPClient) Close() error {
 func (c *HTTPMCPClient) CloseContext(ctx context.Context) error {
 	if c.closeIdleConnections != nil {
 		defer c.closeIdleConnections()
+	}
+	if c.modern {
+		// No sessions and no client notifications over modern HTTP.
+		return nil
 	}
 	// Optional: send shutdown notification
 	req := MCPRequest{

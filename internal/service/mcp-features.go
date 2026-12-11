@@ -60,6 +60,11 @@ type MCPPromptMessage struct {
 type MCPServerCapabilities struct {
 	Resources bool
 	Prompts   bool
+	// Skills is set when the server declares the io.modelcontextprotocol/skills
+	// extension (skills/list, skills/get); DirectoryRead when it also serves
+	// resources/directory/read.
+	Skills        bool
+	DirectoryRead bool
 }
 
 // MCPServerFeatures is implemented by MCP clients that expose the server's
@@ -80,8 +85,9 @@ type mcpInitResult struct {
 	ProtocolVersion string `json:"protocolVersion"`
 	Instructions    string `json:"instructions"`
 	Capabilities    struct {
-		Resources json.RawMessage `json:"resources"`
-		Prompts   json.RawMessage `json:"prompts"`
+		Resources  json.RawMessage            `json:"resources"`
+		Prompts    json.RawMessage            `json:"prompts"`
+		Extensions map[string]json.RawMessage `json:"extensions"`
 	} `json:"capabilities"`
 	ServerInfo struct {
 		Name    string `json:"name"`
@@ -94,7 +100,13 @@ func (r mcpInitResult) capabilities() MCPServerCapabilities {
 		s := strings.TrimSpace(string(raw))
 		return s != "" && s != "null" && s != "false"
 	}
-	return MCPServerCapabilities{Resources: present(r.Capabilities.Resources), Prompts: present(r.Capabilities.Prompts)}
+	caps := MCPServerCapabilities{Resources: present(r.Capabilities.Resources), Prompts: present(r.Capabilities.Prompts)}
+	// The extension requires the resources capability; without it the
+	// skills cannot be read.
+	if declared, dir := skillsExtensionSettings(r.Capabilities.Extensions); declared && caps.Resources {
+		caps.Skills, caps.DirectoryRead = true, dir
+	}
+	return caps
 }
 
 // mcpMaxPages bounds cursor pagination of list calls.
@@ -243,14 +255,7 @@ func MCPPromptText(messages []MCPPromptMessage) string {
 // HTTP client implementation.
 
 func (c *HTTPMCPClient) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	resp, err := c.sendRequest(ctx, MCPRequest{Jsonrpc: "2.0", ID: c.getNextID(), Method: method, Params: params})
-	if err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, fmt.Errorf("%s returned no response", method)
-	}
-	return resp.Result, nil
+	return c.rpc(ctx, method, params)
 }
 
 func (c *HTTPMCPClient) ServerName() string                  { return c.serverName }
@@ -272,11 +277,7 @@ func (c *HTTPMCPClient) GetPrompt(ctx context.Context, name string, args map[str
 // Stdio client implementation.
 
 func (c *StdioMCPClient) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	resp, err := c.sendRequest(ctx, MCPRequest{Jsonrpc: "2.0", ID: c.getNextID(), Method: method, Params: params})
-	if err != nil {
-		return nil, err
-	}
-	return resp.Result, nil
+	return c.rpc(ctx, method, params)
 }
 
 func (c *StdioMCPClient) ServerName() string                  { return c.serverName }

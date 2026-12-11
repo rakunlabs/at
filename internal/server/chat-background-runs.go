@@ -679,9 +679,14 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 	mcpCodeMode := service.ChatMCPCodeModeEnabled(setup.MCPCodeMode) && codeModeAllowed && len(c.mcp.Tools()) > 0
 	if mcpCodeMode {
 		// MCP tools stay callable from code_execute but out of the tool list.
-		prompts = append(prompts, mcpCodeModePrompt(c.mcp.Tools()))
+		direct, hidden := splitMCPCodeModeTools(c.mcp.Tools())
+		prompts = append(prompts, mcpCodeModePrompt(hidden))
 		tool, _ := s.mcpCodeModeTool(ctx)
 		add(tool, chatRunTool{kind: "builtin"})
+		for _, tool := range direct {
+			setName, _ := c.mcp.SetName(tool.Name)
+			add(tool, chatRunTool{kind: "mcp", setName: setName})
+		}
 	} else {
 		for _, tool := range c.mcp.Tools() {
 			setName, _ := c.mcp.SetName(tool.Name)

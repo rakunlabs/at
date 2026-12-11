@@ -39,6 +39,14 @@ export function codeModeSelection(sources: Record<string, { type: string; mcpSet
 export const CODE_EXECUTE_TOOL = 'code_execute';
 
 /**
+ * Resource and skill tools served by MCP sets. They read instructions and
+ * data, there are at most four of them and the system prompt tells the model
+ * to call them directly, so MCP code mode keeps them in the tool list
+ * (mirrors isMCPFeatureTool on the server).
+ */
+export const MCP_FEATURE_TOOLS: ReadonlySet<string> = new Set(['list_mcp_resources', 'read_mcp_resource', 'list_mcp_skills', 'read_mcp_skill']);
+
+/**
  * System-prompt section naming the MCP tools reachable only through
  * code_execute: names and the first sentence of each description, so a large
  * catalog costs a few lines instead of every schema.

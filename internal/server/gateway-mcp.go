@@ -96,10 +96,29 @@ func (s *Server) GatewayMCPHandler(w http.ResponseWriter, r *http.Request) {
 	if s.gatewayMCPClientResponse(w, r, mcpSrv, raw) {
 		return
 	}
-	var req service.MCPRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
+	req, err := decodeGatewayMCPRequest(raw)
+	if err != nil {
 		httpResponse(w, fmt.Sprintf("invalid request: %v", err), http.StatusBadRequest)
 		return
+	}
+
+	// A request carrying modern _meta is served statelessly (2026-07-28).
+	modern, eraErr := admitModernMCP(r, req, gatewayMCPServerName(mcpSrv))
+	if eraErr != nil {
+		writeMCPEraError(w, rpcID(req), eraErr)
+		return
+	}
+	if modern != nil {
+		*r = *r.WithContext(context.WithValue(r.Context(), mcpModernKey{}, modern))
+		switch req.Method {
+		case "initialize", "ping", "logging/setLevel", "notifications/initialized":
+			// Legacy-only methods do not exist in the modern revision.
+			writeMCPEraError(w, rpcID(req), &mcpEraError{http.StatusNotFound, &service.MCPError{Code: -32601, Message: fmt.Sprintf("method not found: %s", req.Method)}})
+			return
+		case "subscriptions/listen":
+			s.gwGenMCPListen(w, r, req)
+			return
+		}
 	}
 
 	// Route by method.
@@ -109,17 +128,26 @@ func (s *Server) GatewayMCPHandler(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Mcp-Session-Id", s.gatewayMCP.open(mcpSrv.ID, gatewayMCPCredential(r), req.Params))
 		}
 		s.gwGenMCPInitialize(w, req, mcpSrv)
+	case "server/discover":
+		s.gwGenMCPDiscover(w, r, req, mcpSrv)
 	case "notifications/initialized", "notifications/cancelled":
 		// Per MCP Streamable HTTP, notifications are acknowledged with 202.
 		w.WriteHeader(http.StatusAccepted)
 	case "ping":
-		mcpResult(w, req.ID, map[string]any{})
+		mcpResult(w, rpcID(req), map[string]any{})
 	case "tools/list":
 		s.gwGenMCPListTools(r.Context(), w, req, mcpSrv)
 	case "tools/call":
 		s.gwGenMCPCallTool(w, r, req, mcpSrv)
 	default:
-		mcpError(w, req.ID, -32601, fmt.Sprintf("method not found: %s", req.Method))
+		if s.gwGenMCPSkillMethod(w, r, req, mcpSrv) {
+			return
+		}
+		if modern != nil {
+			writeMCPEraError(w, rpcID(req), &mcpEraError{http.StatusNotFound, &service.MCPError{Code: -32601, Message: fmt.Sprintf("method not found: %s", req.Method)}})
+			return
+		}
+		mcpError(w, rpcID(req), -32601, fmt.Sprintf("method not found: %s", req.Method))
 	}
 }
 
@@ -252,15 +280,10 @@ func (s *Server) bindGatewayMCPServer(w http.ResponseWriter, r *http.Request, sr
 // version when it is a revision AT's tools-only servers can satisfy;
 // otherwise it falls back to the 2024-11-05 baseline (per MCP version
 // negotiation rules the server responds with a version it supports).
+// initialize is legacy-only: the modern revision is never negotiated here.
 func negotiateMCPProtocolVersion(params any) string {
-	supported := map[string]bool{
-		"2024-11-05": true,
-		"2025-03-26": true,
-		"2025-06-18": true,
-		"2025-11-25": true,
-	}
 	if m, ok := params.(map[string]any); ok {
-		if v, ok := m["protocolVersion"].(string); ok && supported[v] {
+		if v, ok := m["protocolVersion"].(string); ok && !service.IsModernMCPVersion(v) && slices.Contains(gatewayMCPVersions, v) {
 			return v
 		}
 	}
@@ -268,18 +291,21 @@ func negotiateMCPProtocolVersion(params any) string {
 }
 
 func (s *Server) gwGenMCPInitialize(w http.ResponseWriter, req service.MCPRequest, srv *service.MCPServer) {
+	caps := map[string]any{"tools": map[string]any{}}
+	gatewaySkillCapabilities(caps, srv)
 	result := map[string]any{
 		"protocolVersion": negotiateMCPProtocolVersion(req.Params),
-		"capabilities": map[string]any{
-			"tools": map[string]any{},
-		},
+		"capabilities":    caps,
 		"serverInfo": map[string]string{
-			"name":    fmt.Sprintf("at-mcp-%s", srv.Name),
+			"name":    gatewayMCPServerName(srv),
 			"version": "1.0.0",
 		},
 	}
+	if gatewayPublishesSkills(srv) {
+		result["instructions"] = gatewaySkillInstructions
+	}
 
-	mcpResult(w, req.ID, result)
+	mcpResult(w, rpcID(req), result)
 }
 
 // ─── List Tools ───
@@ -287,11 +313,17 @@ func (s *Server) gwGenMCPInitialize(w http.ResponseWriter, req service.MCPReques
 func (s *Server) gwGenMCPListTools(ctx context.Context, w http.ResponseWriter, req service.MCPRequest, srv *service.MCPServer) {
 	runtime, err := s.gatewayMCPRuntime(ctx, srv)
 	if err != nil {
-		mcpError(w, req.ID, -32000, err.Error())
+		mcpError(w, rpcID(req), -32000, err.Error())
 		return
 	}
 	defer closeMCPRuntime(ctx, runtime)
-	mcpResult(w, req.ID, map[string]any{"tools": runtime.ListTools(ctx)})
+	tools := stripHeaderAnnotations(runtime.ListTools(ctx))
+	result := map[string]any{"tools": tools}
+	if modernMCPFromContext(ctx) != nil {
+		result["ttlMs"] = gatewayMCPCacheTTL.Milliseconds()
+		result["cacheScope"] = "private"
+	}
+	mcpResult(w, rpcID(req), completeResult(ctx, result))
 }
 
 // ─── Call Tool ───
@@ -299,32 +331,51 @@ func (s *Server) gwGenMCPListTools(ctx context.Context, w http.ResponseWriter, r
 func (s *Server) gwGenMCPCallTool(w http.ResponseWriter, r *http.Request, req service.MCPRequest, srv *service.MCPServer) {
 	paramsRaw, err := json.Marshal(req.Params)
 	if err != nil {
-		mcpError(w, req.ID, -32602, "invalid params")
+		mcpError(w, rpcID(req), -32602, "invalid params")
 		return
 	}
 
-	var params struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
-		Meta      struct {
-			ProgressToken any `json:"progressToken"`
-		} `json:"_meta"`
-	}
+	var params gatewayToolCallParams
 	if err := json.Unmarshal(paramsRaw, &params); err != nil {
-		mcpError(w, req.ID, -32602, fmt.Sprintf("invalid params: %v", err))
+		mcpError(w, rpcID(req), -32602, fmt.Sprintf("invalid params: %v", err))
 		return
 	}
 
 	if params.Name == "" {
-		mcpError(w, req.ID, -32602, "tool name is required")
+		mcpError(w, rpcID(req), -32602, "tool name is required")
 		return
 	}
 
+	if modern := modernMCPFromContext(r.Context()); modern != nil {
+		s.gwModernCallTool(w, r, req, srv, params, modern)
+		return
+	}
+
+	elicitCtx, events := s.gatewayMCPElicitationContext(r.Context(), r, srv)
+	call := s.gatewayToolCall(r, srv, params, elicitCtx, events != nil)
+	serveMCPCallEvents(w, r, rpcID(req), params.Meta.ProgressToken, events, call)
+}
+
+// gatewayToolCallParams are the tools/call params the gateway reads.
+type gatewayToolCallParams struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments"`
+	Meta      struct {
+		ProgressToken any `json:"progressToken"`
+	} `json:"_meta"`
+	// MRTR retry fields (2026-07-28).
+	InputResponses map[string]json.RawMessage `json:"inputResponses"`
+	RequestState   string                     `json:"requestState"`
+}
+
+// gatewayToolCall returns the function that runs one tools/call. elicitCtx
+// carries the elicitation relay; relaying lets a -32042 error reach the
+// client intact (legacy clients that declared URL elicitation retry it
+// themselves).
+func (s *Server) gatewayToolCall(r *http.Request, srv *service.MCPServer, params gatewayToolCallParams, elicitCtx context.Context, relaying bool) func(context.Context) (any, *service.MCPError) {
 	baseURL := s.publicBaseURL(r)
 	protocolVersion := r.Header.Get("MCP-Protocol-Version")
-	elicitCtx, events := s.gatewayMCPElicitationContext(r.Context(), r, srv)
-	relaying := events != nil
-	call := func(ctx context.Context) (any, *service.MCPError) {
+	return func(ctx context.Context) (any, *service.MCPError) {
 		ctx = mergeElicitation(ctx, elicitCtx)
 		runtime, err := s.gatewayMCPRuntime(ctx, srv)
 		if err != nil {
@@ -350,7 +401,6 @@ func (s *Server) gwGenMCPCallTool(w http.ResponseWriter, r *http.Request, req se
 		content = append(content, collector.Content()...)
 		return map[string]any{"content": content}, nil
 	}
-	serveMCPCallEvents(w, r, req.ID, params.Meta.ProgressToken, events, call)
 }
 
 // mergeElicitation carries the relay values of from onto ctx (the call's
@@ -376,7 +426,7 @@ var mcpCallKeepAlive = 10 * time.Second
 // notifications/progress when the client supplied a progressToken (clients
 // that reset their timeout on progress then wait indefinitely), and delivers
 // the JSON-RPC response as the final event.
-func serveMCPCall(w http.ResponseWriter, r *http.Request, id int, progressToken any, call func(context.Context) (any, *service.MCPError)) {
+func serveMCPCall(w http.ResponseWriter, r *http.Request, id any, progressToken any, call func(context.Context) (any, *service.MCPError)) {
 	serveMCPCallEvents(w, r, id, progressToken, nil, call)
 }
 
@@ -384,7 +434,7 @@ func serveMCPCall(w http.ResponseWriter, r *http.Request, id int, progressToken 
 // value received from events (an elicitation request, a completion
 // notification) switches the response to SSE at once and is written to it.
 // Callers only send events when the client accepts SSE.
-func serveMCPCallEvents(w http.ResponseWriter, r *http.Request, id int, progressToken any, events <-chan any, call func(context.Context) (any, *service.MCPError)) {
+func serveMCPCallEvents(w http.ResponseWriter, r *http.Request, id any, progressToken any, events <-chan any, call func(context.Context) (any, *service.MCPError)) {
 	type reply struct {
 		result any
 		err    *service.MCPError
@@ -439,7 +489,7 @@ func serveMCPCallEvents(w http.ResponseWriter, r *http.Request, id int, progress
 				writePlain(out)
 				return
 			}
-			resp := service.MCPResponse{Jsonrpc: "2.0", ID: id, Error: out.err}
+			resp := mcpWireResponse{Jsonrpc: "2.0", ID: id, Error: out.err}
 			if out.err == nil {
 				raw, err := json.Marshal(out.result)
 				if err != nil {
@@ -719,14 +769,23 @@ func (s *Server) resolveTemplateContext(ctx context.Context, tmplStr string, arg
 
 // ─── MCP Response Helpers ───
 
-func mcpResult(w http.ResponseWriter, id int, result any) {
+// mcpWireResponse is a JSON-RPC response with any id (numbers, strings or
+// a raw id echoed verbatim).
+type mcpWireResponse struct {
+	Jsonrpc string            `json:"jsonrpc"`
+	ID      any               `json:"id"`
+	Result  json.RawMessage   `json:"result,omitempty"`
+	Error   *service.MCPError `json:"error,omitempty"`
+}
+
+func mcpResult(w http.ResponseWriter, id any, result any) {
 	resultJSON, err := json.Marshal(result)
 	if err != nil {
 		mcpError(w, id, -32603, fmt.Sprintf("marshal result: %v", err))
 		return
 	}
 
-	resp := service.MCPResponse{
+	resp := mcpWireResponse{
 		Jsonrpc: "2.0",
 		ID:      id,
 		Result:  resultJSON,
@@ -739,14 +798,14 @@ func mcpResult(w http.ResponseWriter, id int, result any) {
 
 // mcpErrorFull writes an error including its data (e.g. the elicitations of
 // a -32042 URLElicitationRequiredError).
-func mcpErrorFull(w http.ResponseWriter, id int, e *service.MCPError) {
+func mcpErrorFull(w http.ResponseWriter, id any, e *service.MCPError) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(service.MCPResponse{Jsonrpc: "2.0", ID: id, Error: e})
+	_ = json.NewEncoder(w).Encode(mcpWireResponse{Jsonrpc: "2.0", ID: id, Error: e})
 }
 
-func mcpError(w http.ResponseWriter, id int, code int, message string) {
-	resp := service.MCPResponse{
+func mcpError(w http.ResponseWriter, id any, code int, message string) {
+	resp := mcpWireResponse{
 		Jsonrpc: "2.0",
 		ID:      id,
 		Error: &service.MCPError{

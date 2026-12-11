@@ -398,7 +398,8 @@ func (s *Server) runOrgDelegation(ctx context.Context, org *service.Organization
 		systemPrompt += "\n\n" + strings.Join(skillPromptFragments, "\n\n")
 	}
 	if mcpCodeMode {
-		systemPrompt += "\n\n" + mcpCodeModePrompt(mcpTools.Tools())
+		_, hidden := splitMCPCodeModeTools(mcpTools.Tools())
+		systemPrompt += "\n\n" + mcpCodeModePrompt(hidden)
 	}
 	if instructions := mcpTools.InstructionsPrompt(); instructions != "" {
 		systemPrompt += "\n\n" + instructions
@@ -715,8 +716,8 @@ func (s *Server) runOrgDelegation(ctx context.Context, org *service.Organization
 	// MCP-set tools (workflows, upstreams, server-side skill/builtin/HTTP).
 	// Stripped to name/description/schema so tool handlers never reach the LLM.
 	for _, t := range mcpTools.Tools() {
-		if mcpCodeMode {
-			break
+		if mcpCodeMode && !isMCPFeatureTool(t.Name) {
+			continue
 		}
 		llmTools = append(llmTools, service.Tool{
 			Name:        t.Name,

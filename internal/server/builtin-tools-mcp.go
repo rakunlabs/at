@@ -44,6 +44,9 @@ func decodeMCPServerConfig(raw any) (service.MCPServerConfig, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("invalid config object: %w", err)
 	}
+	if err := validatePublishedSkills(&cfg); err != nil {
+		return cfg, err
+	}
 	return cfg, nil
 }
 

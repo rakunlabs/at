@@ -39,6 +39,10 @@ export interface MCPServerConfig {
   enabled_builtin_tools?: string[];
   // Workflow tools
   workflow_ids?: string[];
+  // Skills served to MCP clients through the MCP Skills extension
+  published_skills?: string[];
+  // Republish the skills of the MCP sets' upstream servers
+  proxy_upstream_skills?: boolean;
   // Pins the provider/model (and defaults) generate_image uses on this endpoint
   image_generation?: ImageGenerationConfig;
   // MCP clients sign in with an AT account instead of an API token

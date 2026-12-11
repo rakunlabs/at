@@ -328,6 +328,8 @@ var builtinToolSchemas = []builtinToolDef{
 					"mcp_upstreams":         map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Upstream MCP servers to proxy: [{url, headers?} or {command, args?, env?}]"},
 					"enabled_builtin_tools": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Builtin tool names to expose (e.g. 'http_request', 'task_create')"},
 					"workflow_ids":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Workflow IDs to expose as named tools"},
+					"published_skills":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Skill IDs or names served to MCP clients through the MCP Skills extension (skills/list, skill:// resources), at most 100"},
+					"proxy_upstream_skills": map[string]any{"type": "boolean", "description": "Also republish the skills of the MCP sets' upstream servers under skill://upstream.<server>/"},
 					"fetch_mode":            map[string]any{"type": "string"},
 					"default_num_results":   map[string]any{"type": "integer"},
 					"token_variable":        map[string]any{"type": "string"},

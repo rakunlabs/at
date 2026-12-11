@@ -604,6 +604,9 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 	}
 	if !mcpCodeMode {
 		allTools = append(allTools, mcpTools.Tools()...)
+	} else {
+		direct, _ := splitMCPCodeModeTools(mcpTools.Tools())
+		allTools = append(allTools, direct...)
 	}
 	forkedSkillPrompt := ""
 	if transient && transientRuntime.SkillID != "" {
@@ -695,7 +698,8 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 		if systemPrompt != "" {
 			systemPrompt += "\n\n"
 		}
-		systemPrompt += mcpCodeModePrompt(mcpTools.Tools())
+		_, hidden := splitMCPCodeModeTools(mcpTools.Tools())
+		systemPrompt += mcpCodeModePrompt(hidden)
 	}
 	if instructions := mcpTools.InstructionsPrompt(); instructions != "" {
 		if systemPrompt != "" {

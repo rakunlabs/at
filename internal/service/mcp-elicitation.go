@@ -401,5 +401,8 @@ func URLElicitationRequiredError(err error) *MCPError {
 
 // mcpClientCapabilities is what AT's MCP clients declare at initialize.
 func mcpClientCapabilities() map[string]any {
-	return map[string]any{"elicitation": map[string]any{"form": map[string]any{}, "url": map[string]any{}}}
+	return map[string]any{
+		"elicitation": map[string]any{"form": map[string]any{}, "url": map[string]any{}},
+		"extensions":  map[string]any{MCPSkillsExtension: map[string]any{}},
+	}
 }

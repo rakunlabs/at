@@ -48,6 +48,17 @@ type MCPServerConfig struct {
 	// Deprecated: retained only to decode existing records. MCP runtimes ignore it.
 	EnabledSkills []string `json:"enabled_skills,omitempty"`
 
+	// PublishedSkills (skill IDs or names) are served to MCP clients through
+	// the Skills extension (skills/list, skills/get, skill:// resources).
+	// Gateway MCP servers only; resolved under the server's execution
+	// identity on every request.
+	PublishedSkills []string `json:"published_skills,omitempty"`
+
+	// ProxyUpstreamSkills republishes the skills of the server's MCP sets'
+	// upstreams under skill://upstream.<server>/…, byte for byte, so the
+	// upstream digests stay valid.
+	ProxyUpstreamSkills bool `json:"proxy_upstream_skills,omitempty"`
+
 	// Builtin tools — names of server-side builtin tools to expose.
 	EnabledBuiltinTools []string `json:"enabled_builtin_tools,omitempty"`
 

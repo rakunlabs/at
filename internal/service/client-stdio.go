@@ -29,6 +29,8 @@ type StdioMCPClient struct {
 	serverName   string
 	instructions string
 	capabilities MCPServerCapabilities
+	// modern is set when the server speaks protocol 2026-07-28.
+	modern bool
 
 	// done is closed by the reaper goroutine once the subprocess has exited
 	// and been waited on. This is what makes Alive() detect crashes: the
@@ -175,6 +177,18 @@ func (c *StdioMCPClient) initialize(ctx context.Context) error {
 
 	resp, err := c.sendRequest(ctx, req)
 	if err != nil {
+		// A modern-only server rejects initialize; it answers
+		// server/discover instead.
+		if shouldTryModern(err) {
+			if result, ok := discoverModern(ctx, c.sendModern); ok {
+				c.modern = true
+				c.serverName = result.ServerInfo.Name
+				c.instructions = result.Instructions
+				c.capabilities = result.capabilities()
+				slog.Info("MCP stdio connected (stateless)", "server_name", result.ServerInfo.Name, "server_version", result.ServerInfo.Version)
+				return nil
+			}
+		}
 		return fmt.Errorf("initialization failed: %w", err)
 	}
 
@@ -199,20 +213,30 @@ func (c *StdioMCPClient) initialize(ctx context.Context) error {
 	return nil
 }
 
-func (c *StdioMCPClient) ListTools(ctx context.Context) ([]Tool, error) {
-	req := MCPRequest{
-		Jsonrpc: "2.0",
-		ID:      c.getNextID(),
-		Method:  "tools/list",
+func (c *StdioMCPClient) sendModern(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	resp, err := c.sendRequest(ctx, MCPRequest{Jsonrpc: "2.0", ID: c.getNextID(), Method: method, Params: params})
+	if err != nil {
+		return nil, err
 	}
+	return resp.Result, nil
+}
 
-	resp, err := c.sendRequest(ctx, req)
+// rpc sends one request in whichever era the server speaks.
+func (c *StdioMCPClient) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if c.modern {
+		return callModern(ctx, c.serverName, method, params, c.sendModern)
+	}
+	return c.sendModern(ctx, method, params)
+}
+
+func (c *StdioMCPClient) ListTools(ctx context.Context) ([]Tool, error) {
+	raw, err := c.rpc(ctx, "tools/list", nil)
 	if err != nil {
 		return nil, err
 	}
 
 	var result ListToolsResult
-	if err := json.Unmarshal(resp.Result, &result); err != nil {
+	if err := json.Unmarshal(raw, &result); err != nil {
 		return nil, fmt.Errorf("parse tools: %w", err)
 	}
 
@@ -227,23 +251,13 @@ func (c *StdioMCPClient) callTool(ctx context.Context, name string, arguments ma
 	if arguments == nil {
 		arguments = map[string]any{}
 	}
-	req := MCPRequest{
-		Jsonrpc: "2.0",
-		ID:      c.getNextID(),
-		Method:  "tools/call",
-		Params: CallToolParams{
-			Name:      name,
-			Arguments: arguments,
-		},
-	}
-
-	resp, err := c.sendRequest(ctx, req)
+	raw, err := c.rpc(ctx, "tools/call", CallToolParams{Name: name, Arguments: arguments})
 	if err != nil {
 		return "", err
 	}
 
 	var result CallToolResult
-	if err := json.Unmarshal(resp.Result, &result); err != nil {
+	if err := json.Unmarshal(raw, &result); err != nil {
 		return "", fmt.Errorf("parse tool result: %w", err)
 	}
 

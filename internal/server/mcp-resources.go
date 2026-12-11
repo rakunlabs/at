@@ -47,6 +47,31 @@ var mcpResourceToolDefs = []service.Tool{
 	},
 }
 
+// isMCPFeatureTool reports whether name is a resource or skill tool. These
+// read instructions and data rather than act, there are at most four of
+// them, and the system prompt tells the model to call them directly, so MCP
+// code mode keeps them in the tool list instead of behind code_execute.
+func isMCPFeatureTool(name string) bool {
+	switch name {
+	case mcpListResourcesTool, mcpReadResourceTool, mcpListSkillsTool, mcpReadSkillTool:
+		return true
+	}
+	return false
+}
+
+// splitMCPCodeModeTools separates the tools MCP code mode keeps in the tool
+// list (resource and skill tools) from those it hides behind code_execute.
+func splitMCPCodeModeTools(tools []service.Tool) (direct, hidden []service.Tool) {
+	for _, tool := range tools {
+		if isMCPFeatureTool(tool.Name) {
+			direct = append(direct, tool)
+		} else {
+			hidden = append(hidden, tool)
+		}
+	}
+	return direct, hidden
+}
+
 // mcpFeatureServer is one connected MCP server that may expose resources.
 type mcpFeatureServer struct {
 	name     string
@@ -59,8 +84,10 @@ type mcpFeatureSet struct {
 	mu           sync.Mutex
 	servers      []mcpFeatureServer
 	prompts      []mcpFeatureServer
+	skills       []mcpFeatureServer
 	names        map[string]bool
 	instructions []string
+	skillState   mcpSkillState
 }
 
 // add records client when it supports server features; label is used when the
@@ -97,6 +124,9 @@ func (f *mcpFeatureSet) add(client service.MCPClient, label string) {
 	}
 	if caps.Prompts {
 		f.prompts = append(f.prompts, mcpFeatureServer{name: name, features: features})
+	}
+	if _, ok := client.(service.MCPSkillFeatures); ok && caps.Skills {
+		f.skills = append(f.skills, mcpFeatureServer{name: name, features: features})
 	}
 }
 
@@ -158,15 +188,22 @@ func (f *mcpFeatureSet) Tools() []service.Tool {
 	if len(f.servers) == 0 {
 		return nil
 	}
-	return append([]service.Tool(nil), mcpResourceToolDefs...)
+	tools := append([]service.Tool(nil), mcpResourceToolDefs...)
+	if len(f.skills) > 0 {
+		tools = append(tools, mcpSkillToolDefs...)
+	}
+	return tools
 }
 
-// Owns reports whether name is one of the resource tools this set serves.
+// Owns reports whether name is one of the resource or skill tools this set
+// serves.
 func (f *mcpFeatureSet) Owns(name string) bool {
-	if name != mcpListResourcesTool && name != mcpReadResourceTool {
-		return false
+	for _, tool := range f.Tools() {
+		if tool.Name == name {
+			return true
+		}
 	}
-	return len(f.Tools()) > 0
+	return false
 }
 
 // Prompt is the system-prompt section carrying server instructions.
@@ -176,10 +213,14 @@ func (f *mcpFeatureSet) Prompt() string {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.instructions) == 0 {
-		return ""
+	var sections []string
+	if len(f.instructions) > 0 {
+		sections = append(sections, "## MCP server instructions\nThe connected MCP servers provided these usage instructions for their tools.\n\n"+strings.Join(f.instructions, "\n\n"))
 	}
-	return "## MCP server instructions\nThe connected MCP servers provided these usage instructions for their tools.\n\n" + strings.Join(f.instructions, "\n\n")
+	if skills := f.skillPrompt(); skills != "" {
+		sections = append(sections, skills)
+	}
+	return strings.Join(sections, "\n\n")
 }
 
 func (f *mcpFeatureSet) selected(server string) ([]mcpFeatureServer, error) {
@@ -200,8 +241,11 @@ func (f *mcpFeatureSet) selected(server string) ([]mcpFeatureServer, error) {
 	return nil, fmt.Errorf("unknown MCP server %q; servers with resources: %s", server, strings.Join(names, ", "))
 }
 
-// Call runs list_mcp_resources or read_mcp_resource.
+// Call runs list_mcp_resources, read_mcp_resource or a skill tool.
 func (f *mcpFeatureSet) Call(ctx context.Context, name string, args map[string]any) (string, error) {
+	if name == mcpListSkillsTool || name == mcpReadSkillTool {
+		return f.callSkillTool(ctx, name, args)
+	}
 	server, _ := args["server"].(string)
 	servers, err := f.selected(strings.TrimSpace(server))
 	if err != nil {
@@ -215,7 +259,7 @@ func (f *mcpFeatureSet) Call(ctx context.Context, name string, args map[string]a
 		if strings.TrimSpace(uri) == "" {
 			return "", fmt.Errorf("uri is required")
 		}
-		return readMCPResource(ctx, servers, strings.TrimSpace(uri))
+		return f.readResource(ctx, servers, strings.TrimSpace(uri))
 	}
 	return "", fmt.Errorf("unknown tool %q", name)
 }
@@ -257,11 +301,41 @@ func listMCPResources(ctx context.Context, servers []mcpFeatureServer) (string, 
 	return string(b), nil
 }
 
-func readMCPResource(ctx context.Context, servers []mcpFeatureServer, uri string) (string, error) {
+// readResource reads uri from the first server that serves it. Inside a
+// loaded skill the read is answered from (and verified against) its held
+// manifest; a directory URI on a directoryRead server lists its children.
+func (f *mcpFeatureSet) readResource(ctx context.Context, servers []mcpFeatureServer, uri string) (string, error) {
 	var errs []string
 	for _, s := range servers {
+		if entry, held := f.heldSkillFor(s.name, uri); held && !entry.Dynamic {
+			// Inside a loaded skill the held manifest is authoritative.
+			text, err := f.readHeldSkillResource(ctx, s, entry, uri)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("%s: %v", s.name, err))
+				continue
+			}
+			return text, nil
+		} else if !held && s.features.Capabilities().Skills {
+			// No loaded skill holds it: a file the owning skill's manifest
+			// lists is still verified, so surfaces that keep no state between
+			// calls check skill files too. Anything the manifest does not
+			// list is an ordinary resource read.
+			if owner, ok := f.resolveSkillForFile(ctx, s, uri); ok && !owner.Dynamic {
+				if _, listed := owner.File(uri); listed {
+					text, err := f.readHeldSkillResource(ctx, s, owner, uri)
+					if err != nil {
+						errs = append(errs, fmt.Sprintf("%s: %v", s.name, err))
+						continue
+					}
+					return text, nil
+				}
+			}
+		}
 		contents, err := s.features.ReadResource(ctx, uri)
 		if err != nil {
+			if listing, ok := readDirectoryResource(ctx, s, uri); ok {
+				return listing, nil
+			}
 			errs = append(errs, fmt.Sprintf("%s: %v", s.name, err))
 			continue
 		}

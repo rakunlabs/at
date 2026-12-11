@@ -19,6 +19,7 @@
   import { listBuiltinTools, type BuiltinToolDef } from '@/lib/api/mcp';
   import { listMCPSets, type MCPSet } from '@/lib/api/mcp-sets';
   import { listWorkflows, type Workflow } from '@/lib/api/workflows';
+  import { listSkills, type Skill } from '@/lib/api/skills';
   import ImageGenerationSettings from '@/lib/components/ImageGenerationSettings.svelte';
   import { imageGenerationConfig, imageGenerationForm, type ImageGenerationForm } from '@/lib/helper/image-generation';
   import { deploymentUrl, deploymentWsUrl } from '@/lib/helper/deployment-url';
@@ -33,6 +34,7 @@
     Copy,
     Wrench,
     Layers,
+    BookOpen,
     GitBranch,
     Download,
     Upload,
@@ -65,6 +67,8 @@
   let formMCPSets = $state<string[]>([]);
   let formBuiltinTools = $state<string[]>([]);
   let formWorkflowIds = $state<string[]>([]);
+  let formPublishedSkills = $state<string[]>([]);
+  let formProxyUpstreamSkills = $state(false);
   let formWSURL = $state('');
   let formWSHeaders = $state<Array<{ key: string; value: string }>>([]);
   let formWSPassQueryParams = $state('');
@@ -103,6 +107,7 @@
   let builtinToolDefs = $state<BuiltinToolDef[]>([]);
   let availableMCPSets = $state<MCPSet[]>([]);
   let availableWorkflows = $state<Workflow[]>([]);
+  let availableSkills = $state<Skill[]>([]);
 
   // ─── Load Data ───
 
@@ -147,6 +152,15 @@
 
   loadWorkflows();
 
+  async function loadSkills() {
+    try {
+      const res = await listSkills({ _limit: 500 });
+      availableSkills = (res.data || []).filter((sk) => sk.scope !== 'personal');
+    } catch {}
+  }
+
+  loadSkills();
+
 
   // ─── Form Logic ───
 
@@ -158,6 +172,8 @@
     formMCPSets = [];
     formBuiltinTools = [];
     formWorkflowIds = [];
+    formPublishedSkills = [];
+    formProxyUpstreamSkills = false;
     formWSURL = '';
     formWSHeaders = [];
     formWSPassQueryParams = '';
@@ -218,6 +234,8 @@
     formMCPSets = [...(s.servers || [])];
     formBuiltinTools = s.config.enabled_builtin_tools ?? [];
     formWorkflowIds = s.config.workflow_ids ?? [];
+    formPublishedSkills = s.config.published_skills ?? [];
+    formProxyUpstreamSkills = Boolean(s.config.proxy_upstream_skills);
     formWSURL = s.config.ws_upstream?.url || '';
     formWSHeaders = recordToKVList(s.config.ws_upstream?.headers);
     formWSPassQueryParams = (s.config.ws_upstream?.pass_query_params || []).join(', ');
@@ -242,6 +260,8 @@
         description: formDescription.trim(),
         enabled_builtin_tools: formBuiltinTools,
         workflow_ids: formWorkflowIds,
+        published_skills: formPublishedSkills,
+        proxy_upstream_skills: formProxyUpstreamSkills,
       };
 
       const wsURL = formWSURL.trim();
@@ -543,6 +563,61 @@
                 No MCP sets yet. <a href="#/mcps" class="underline hover:text-dark-text-secondary">Create one on the MCP page</a>, add its tools there, then select it here.
               </p>
             {/if}
+          </div>
+        </div>
+
+        <!-- Skills: served through the MCP Skills extension -->
+        <div class="border border-dark-border">
+          <div class="flex items-center justify-between gap-2 px-3 py-2 bg-dark-base border-b border-dark-border-subtle">
+            <div class="flex items-center gap-2 text-sm font-medium text-dark-text-secondary">
+              <BookOpen size={14} />
+              Skills
+              {#if formPublishedSkills.length > 0}
+                <span class="text-xs font-normal text-dark-text-muted">({formPublishedSkills.length} published)</span>
+              {/if}
+            </div>
+            <a href="#/skills" class="flex items-center gap-1 text-xs text-dark-text-muted hover:text-dark-text">
+              <Plus size={12} />
+              New skill
+            </a>
+          </div>
+          <div class="p-3 space-y-2">
+            {#if availableSkills.length > 0}
+              <div class="space-y-1.5 max-h-64 overflow-y-auto">
+                {#each availableSkills as skill (skill.id)}
+                  <label class="flex items-start gap-2 cursor-pointer p-2 border border-dark-border hover:bg-dark-elevated">
+                    <input
+                      type="checkbox"
+                      checked={formPublishedSkills.includes(skill.id)}
+                      onchange={() => {
+                        formPublishedSkills = formPublishedSkills.includes(skill.id)
+                          ? formPublishedSkills.filter((id) => id !== skill.id)
+                          : [...formPublishedSkills, skill.id];
+                      }}
+                      class="mt-0.5 w-3.5 h-3.5 bg-dark-elevated border-dark-border-subtle accent-accent"
+                    />
+                    <div class="flex-1 min-w-0">
+                      <span class="text-xs font-mono font-medium text-dark-text-secondary">{skill.name}</span>
+                      {#if skill.description}
+                        <div class="text-xs text-dark-text-muted truncate">{skill.description}</div>
+                      {/if}
+                    </div>
+                  </label>
+                {/each}
+              </div>
+            {:else}
+              <p class="text-xs text-dark-text-muted">No workspace skills yet.</p>
+            {/if}
+            <label class="flex items-start gap-2 cursor-pointer">
+              <input type="checkbox" bind:checked={formProxyUpstreamSkills} class="mt-0.5 w-3.5 h-3.5 bg-dark-elevated border-dark-border-subtle accent-accent" />
+              <span class="text-xs text-dark-text-secondary">
+                Also publish the skills of the selected MCP sets' upstream servers
+                <span class="block text-dark-text-muted">Served unchanged under skill://upstream.&lt;server&gt;/, so their digests stay valid.</span>
+              </span>
+            </label>
+            <p class="text-xs text-dark-text-muted">
+              MCP clients that support skills (Claude Code, Cursor, …) list these with skills/list and load each SKILL.md and its files as skill:// resources. Skills are read as this server's Run as account.
+            </p>
           </div>
         </div>
 
