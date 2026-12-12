@@ -31,6 +31,8 @@ export type ChatRunEvent =
   | { type: 'tool_progress'; tool_call_id?: string; content: string }
   /** The run stopped at a `question` call; the answer starts the next run. */
   | { type: 'question'; tool_call_id: string }
+  /** The run stopped at a Developer Space command that needs the reader's approval. */
+  | { type: 'approval'; tool_call_id: string; name: string }
   /** The live replay is full; the run continues and saves its results. */
   | { type: 'truncated' }
   | { type: 'done'; waiting?: boolean };
@@ -55,7 +57,7 @@ export async function stopChatRun(conversationId: string, runId = ''): Promise<v
  */
 export async function followChatRun(
   conversationId: string,
-  options: { streamId: string; resume?: boolean; traceId?: string; signal: AbortSignal; fetcher?: typeof fetch },
+  options: { streamId: string; resume?: boolean; traceId?: string; approvals?: Record<string, 'once' | 'always' | 'deny'>; signal: AbortSignal; fetcher?: typeof fetch },
   onEvent: (event: ChatRunEvent) => void,
 ): Promise<void> {
   const base = `api/v1/chats/conversations/${encodeURIComponent(conversationId)}`;
@@ -63,7 +65,7 @@ export async function followChatRun(
     fetcher: options.fetcher ?? fetch,
     start: `${base}/run`,
     replay: `${base}/streams`,
-    body: { trace_id: options.traceId || undefined },
+    body: { trace_id: options.traceId || undefined, approvals: options.approvals && Object.keys(options.approvals).length ? options.approvals : undefined },
     streamId: options.streamId,
     resume: options.resume,
     signal: options.signal,

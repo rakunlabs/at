@@ -1619,9 +1619,12 @@ gets an empty sandbox), shows versions, copies and downloads. A reader's edit
 is held in `pendingArtifactEdits` and prepended to the next user message as an
 `<at-artifact-edit id="…">` block (`artifactEditPreamble`), which is how the
 model learns of it; the transcript shows it as an "edited" label. Editing is
-disabled while a turn runs. Background runs do not offer these tools
-(`BACKGROUND_UNSUPPORTED_FRONTEND_TOOLS`). Regression:
-`_ui/tests/chat-artifacts.test.mjs`.
+disabled while a turn runs. Background runs offer them too:
+`chat-run-artifacts.go` ports `applyArtifactCall` / `collectArtifacts`
+(results byte-identical; keep the two in step), rebuilds the state from the
+stored transcript (canvas edits included) and the page opens an artifact as
+its row arrives. Regressions: `_ui/tests/chat-artifacts.test.mjs`,
+`TestChatBackgroundRunArtifacts`, `TestChatArtifactStateMatchesThePage`.
 
 **Edit, retry and branches** (migration 127). Retry and editing a sent user
 message no longer delete the tail: `DELETE …/messages?from_sequence=N&archive=true`
@@ -2467,8 +2470,14 @@ runs are marked so a reload does not report twice. The page shows each
 child as a row that opens it in place of the transcript (breadcrumb, live
 steps, Stop, ←/→ between children, Esc back); ↓ on an empty prompt opens
 the subagent picker (Enter open, Ctrl+D stop), and the session sidebar lists
-them. Routes `/api/v1/chats/subagents*` (`models.use`). Background runs do not
-offer the tool. Regressions: `internal/server/chat-subagents_test.go`,
+them. Routes `/api/v1/chats/subagents*` (`models.use`). Background runs offer
+the tool as well (`chat-run-subagents.go`): children are the same rows
+(`startChatSubagent`, built from the stored setup), foreground calls wait
+(`waitChatSubagent`; Stop stops the child), background children are reported
+with the same `<subagent-report>` message before the run's final answer, and a
+run continuing a turn after a question/approval adopts unreported children.
+Result texts mirror `helper/chat-subagents.ts`. Regressions:
+`TestChatBackgroundRunSubagents`, `internal/server/chat-subagents_test.go`,
 `internal/store/postgres/chat-subagents_test.go`,
 `_ui/tests/chat-subagents.test.mjs`.
 
@@ -4787,8 +4796,15 @@ observation on the turn's trace (`origin: developer_space`).
   (`developerCallNeedsApproval`). Grants live in `config.developer_approvals`
   of that conversation, never in presets. A prefix grant never covers a
   command containing `| ; & $ \` ( ) < >` or a newline. Background runs
-  (`chat-background-runs.go`, kind `developer`) offer every tool except
-  these, because nobody can approve them.
+  (`chat-background-runs.go`, kind `developer`) offer every tool; a command
+  the conversation's mode and grants do not allow (`developer-approval.go`,
+  a port of `developerCallNeedsApproval`/`developerCommandRisk`) is left as
+  an open call, the run emits `approval` and ends `waiting` like a question.
+  The page rebuilds the cards from the transcript (`pendingStoredApprovals`)
+  and starts the next run with `approvals: {call_id: once|always|deny}`,
+  which executes or refuses them in call order and stores `always` grants
+  (and a clone's project) in the conversation config. A new message instead
+  closes them as not approved.
   **Approval modes** (`config.developer_mode`, per conversation, never in
   presets; workbench → Developer Space, or the `ask`/`auto`/`allow all`
   label in the composer status line, which cycles): `ask` is the above;
@@ -4799,8 +4815,8 @@ observation on the turn's trace (`origin: developer_space`).
   raw disk writes, credential files, `eval` — and then asks, offering only an
   exact-command grant; `all` never asks (confirmed when chosen, shown in red).
   The rules are a guard against the obvious, not a sandbox: the container's
-  limits remain the boundary. Background runs still offer no shell commands
-  in any mode. Regression: `_ui/tests/chat-developer.test.mjs`.
+  limits remain the boundary. Regressions: `_ui/tests/chat-developer.test.mjs`,
+  `TestChatBackgroundRunDeveloperApprovals`, `TestDeveloperCommandRiskMatchesThePage`.
 - **Commits** use the repository's `user.name`/`user.email` when set.
   Otherwise they use the run account's name and verified email from `whoami`,
   passed as `GIT_AUTHOR_*`/`GIT_COMMITTER_*`. The identity always comes from

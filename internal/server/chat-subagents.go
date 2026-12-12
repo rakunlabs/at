@@ -135,12 +135,19 @@ func (s *Server) ChatSubagentAgentsAPI(w http.ResponseWriter, r *http.Request) {
 		nativeError(w, http.StatusForbidden, "runtime identity unavailable")
 		return
 	}
-	type entry struct {
-		ID          string `json:"id,omitempty"`
-		Name        string `json:"name"`
-		Description string `json:"description"`
-	}
-	out := []entry{{Name: chatSubagentGeneral, Description: "General-purpose agent for research and multi-step tasks. Uses this chat's model, skills, MCP sets and server tools in a fresh context."}}
+	httpResponseJSON(w, map[string]any{"agents": s.chatSubagentAgents(ctx)}, http.StatusOK)
+}
+
+type chatSubagentAgentEntry struct {
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// chatSubagentAgents is what the model may launch: general plus the
+// workspace agents the bound caller may run.
+func (s *Server) chatSubagentAgents(ctx context.Context) []chatSubagentAgentEntry {
+	out := []chatSubagentAgentEntry{{Name: chatSubagentGeneral, Description: "General-purpose agent for research and multi-step tasks. Uses this chat's model, skills, MCP sets and server tools in a fresh context."}}
 	if s.agentStore != nil {
 		list, err := s.agentStore.ListAgents(ctx, nil)
 		if err == nil && list != nil {
@@ -151,14 +158,55 @@ func (s *Server) ChatSubagentAgentsAPI(w http.ResponseWriter, r *http.Request) {
 				if service.CheckExecution(ctx, service.ExecutionAction{Kind: "resource", Name: "agents.run", ResourceID: agent.ID}) != nil {
 					continue
 				}
-				out = append(out, entry{ID: agent.ID, Name: agent.Name, Description: agent.Config.Description})
+				out = append(out, chatSubagentAgentEntry{ID: agent.ID, Name: agent.Name, Description: agent.Config.Description})
 			}
 		}
 	}
 	if len(out) > 51 {
 		out = out[:51]
 	}
-	httpResponseJSON(w, map[string]any{"agents": out}, http.StatusOK)
+	return out
+}
+
+// waitChatSubagent waits until a run is final and returns it. A run on this
+// replica wakes the wait at once; one elsewhere is polled.
+func (s *Server) waitChatSubagent(ctx context.Context, store service.ChatSubagentStorer, owner, workspaceID, id string, onChange func(*service.ChatSubagentRun)) (*service.ChatSubagentRun, error) {
+	poll := time.NewTicker(2 * time.Second)
+	defer poll.Stop()
+	for {
+		// Read the live handle before the row, so a change between the two
+		// still wakes the select below.
+		var changed <-chan struct{}
+		if value, ok := s.chatSubagentsLive.Load(id); ok {
+			changed = value.(*liveChatSubagent).changed()
+		}
+		run, err := store.GetChatSubagentRun(ctx, owner, workspaceID, id)
+		if err != nil {
+			return nil, err
+		}
+		if onChange != nil {
+			onChange(run)
+		}
+		if service.ChatSubagentTerminal(run.Status) {
+			return run, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+		case <-poll.C:
+		}
+	}
+}
+
+// stopChatSubagent requests a stop from any replica and cancels a local run.
+func (s *Server) stopChatSubagent(ctx context.Context, store service.ChatSubagentStorer, owner, workspaceID, id string) {
+	if err := store.RequestChatSubagentCancel(ctx, owner, workspaceID, id); err != nil {
+		slog.Warn("chats subagent: stop not recorded", "run", id, "error", err)
+	}
+	if value, ok := s.chatSubagentsLive.Load(id); ok {
+		value.(*liveChatSubagent).cancel()
+	}
 }
 
 // ChatSubagentStartAPI handles POST /api/v1/chats/subagents.

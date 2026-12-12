@@ -93,7 +93,7 @@
   } from '@/lib/helper/extension-bridge';
   import { FEATURE_CHAT_BACKGROUND_RUNS, FEATURE_CHAT_EXTENSIONS, FEATURE_CHAT_LOCAL_MCP, FEATURE_CHAT_LOCAL_PROVIDERS, FEATURE_CHAT_SHARING } from '@/lib/api/features';
   import { ChatRunError, followChatRun, getChatRun, stopChatRun, type ChatRunEvent } from '@/lib/api/chat-runs';
-  import { backgroundBlocker, backgroundOmissions, isBackgroundConfig, pendingStoredQuestion, questionAnswerResult, QUESTION_TOOL } from '@/lib/helper/chat-background';
+  import { backgroundBlocker, backgroundOmissions, isBackgroundConfig, pendingStoredApprovals, pendingStoredQuestion, questionAnswerResult, QUESTION_TOOL, type StoredApproval } from '@/lib/helper/chat-background';
   import {
     type PlaygroundConversation,
     type PlaygroundConversationInput,
@@ -755,6 +755,9 @@
   let backgroundInterrupted = false;
   /** The saved `question` call a background run stopped at, awaiting an answer. */
   let storedQuestionCallId = $state('');
+  /** Developer Space commands a background run stopped at, and the reader's decisions so far. */
+  let storedApprovals = $state<StoredApproval[]>([]);
+  let storedApprovalDecisions: Record<string, 'once' | 'always' | 'deny'> = {};
   /** ID of the run this page follows, so Stop cannot reach the run after it. */
   let backgroundRunId = '';
   let backgroundRunsOn = $derived(backgroundAvailable && backgroundMode);
@@ -3875,18 +3878,21 @@
    * unanswered tool calls get an explicit "interrupted" result (providers
    * reject unpaired calls) and an empty unsaved placeholder is dropped.
    */
-  function repairInterruptedTail(model: string) {
+  function repairInterruptedTail(model: string, keep: ReadonlySet<string> = new Set(), approvalsWait = false) {
     const last = messages.length - 1;
     if (isEmptyAssistant(messages[last]) && meta[last]?.sequence === null) {
       messages = messages.slice(0, -1);
       meta = meta.slice(0, -1);
     }
-    const open = unansweredToolCalls(messages);
+    // Calls the reader just decided on are run by the server, not closed here.
+    const open = unansweredToolCalls(messages).filter(id => !keep.has(id));
     if (open.length === 0) return;
     const pair = splitModel(model);
     const questions = new Set(messages.flatMap(m => m.tool_calls ?? []).filter(c => c.function.name === QUESTION_TOOL).map(c => c.id));
+    // A background run leaves commands open for approval; elsewhere an open command was interrupted.
+    const commands = new Set(approvalsWait ? messages.flatMap(m => m.tool_calls ?? []).filter(c => c.function.name === 'dev_bash' || c.function.name === 'dev_bash_kill').map(c => c.id) : []);
     for (const id of open) {
-      const content = questions.has(id) ? 'The user did not answer this question and wrote a new message instead.' : INTERRUPTED_TOOL_RESULT;
+      const content = questions.has(id) ? 'The user did not answer this question and wrote a new message instead.' : commands.has(id) ? 'The user did not approve this command and wrote a new message instead. It did not run.' : INTERRUPTED_TOOL_RESULT;
       messages = [...messages, { role: 'tool', content, tool_call_id: id }];
       meta = [...meta, { sequence: null, provider_key: pair.provider_key, model: pair.model, created_at: new Date().toISOString(), imageNames: [] }];
     }
@@ -4440,7 +4446,7 @@
   let backgroundBlockedBy = $derived(backgroundBlocker({ model: selectedModel, frontend_tools: enabledFrontendTools }, isLocalModelRef));
   let backgroundLosses = $derived(backgroundOmissions(
     { model: selectedModel, frontend_tools: enabledFrontendTools },
-    { localServers: activeLocalServers.map(s => s.name), extensions: webConnectionEnabled ? activeExtensions.map(e => e.name) : [], developerTools: developerTools && developerAvailable },
+    { localServers: activeLocalServers.map(s => s.name), extensions: webConnectionEnabled ? activeExtensions.map(e => e.name) : [] },
   ));
 
   function setBackgroundMode(on: boolean) {
@@ -4455,14 +4461,15 @@
    * Save the question, then hand the turn to the server. The page follows the
    * run but does not own it: leaving detaches, only Stop cancels.
    */
-  async function runBackgroundTurn(items: QueuedChatMessage<PendingAttachment>[]) {
+  async function runBackgroundTurn(items: QueuedChatMessage<PendingAttachment>[], approvals: Record<string, 'once' | 'always' | 'deny'> = {}) {
     if (backgroundBlockedBy) { queuedMessages = [...items, ...queuedMessages]; addToast(backgroundBlockedBy, 'warn'); return; }
     const turn = beginTurn();
     if (!turn) { queuedMessages = [...items, ...queuedMessages]; return; }
     clearStoredQuestion();
+    clearStoredApprovals();
     let started = false;
     try {
-      repairInterruptedTail(turn.model);
+      repairInterruptedTail(turn.model, new Set(Object.keys(approvals)), true);
       appendUserMessages(items, turn.model);
       confirmClear = false;
       scrollToBottom(true);
@@ -4476,7 +4483,7 @@
       turnLifecycle.assert(turn);
       if (meta.some(m => m.sequence === null)) throw new Error('Messages could not be saved, so the background run was not started. Retry from the toolbar.');
       started = true;
-      await followBackgroundRun(conversationId, { traceId: turn.traceId });
+      await followBackgroundRun(conversationId, { traceId: turn.traceId, approvals });
     } catch (e) {
       const cancelled = e instanceof ChatRunError && e.cancelled;
       if (turnLifecycle.current(turn) && !(e instanceof DOMException && e.name === 'AbortError') && !(cancelled && turn.interrupted)) {
@@ -4495,7 +4502,7 @@
    * Follow a run: start it, or reattach by stream ID. Saved rows are merged by
    * ID, so replayed events and already-loaded history are never doubled.
    */
-  async function followBackgroundRun(id: string, options: { traceId?: string; streamId?: string } = {}) {
+  async function followBackgroundRun(id: string, options: { traceId?: string; streamId?: string; approvals?: Record<string, 'once' | 'always' | 'deny'> } = {}) {
     detachBackgroundRun();
     const follow = new AbortController();
     backgroundFollow = follow;
@@ -4508,6 +4515,7 @@
         streamId: options.streamId ?? crypto.randomUUID(),
         resume: !!options.streamId,
         traceId: options.traceId,
+        approvals: options.approvals,
         signal: follow.signal,
       }, event => {
         if (follow.signal.aborted || conversationId !== id) return;
@@ -4570,9 +4578,22 @@
         if (usage) { contextTokens = usage.prompt; completionTokens += usage.completion; totalTokens = contextTokens + completionTokens; }
         const listed = latestTodos(messages);
         if (listed) { todos = listed; if (enabledFrontendTools.includes('todo_write')) showTodoPanel = true; }
+        // A subagent the run started: list it so its row can open and follow it.
+        const started = m.role === 'tool' ? subagentIdFrom(messageText(toChatMessage(m).content)) : '';
+        if (started && !subagents.some(r => r.id === started) && conversationId) void loadSubagents(conversationId, turnLifecycle.generation());
+        // An artifact the run wrote opens beside the transcript, as in the browser loop.
+        if (m.role === 'tool') {
+          const callMsg = messages.findLast(x => x.tool_calls?.some(c => c.id === m.data?.tool_call_id));
+          const call = callMsg?.tool_calls?.find(c => c.id === m.data?.tool_call_id);
+          const id = call ? artifactIdForCall(call.function.name, call.function.arguments, messageText(toChatMessage(m).content)) : '';
+          if (id) showArtifact(id);
+        }
         scrollToBottom();
         break;
       }
+      case 'approval':
+        backgroundProgress = 'waiting for your approval';
+        break;
     }
   }
 
@@ -4659,11 +4680,30 @@
       todos = latestTodos(messages) ?? todos;
       const c = conversations.find(x => x.id === id);
       if (c) mergeConversation({ ...c, updated_at: new Date().toISOString() });
+      if (!whileRunning) {
+        void loadSubagents(id, turnLifecycle.generation());
+        void adoptRunSettings(id);
+      }
       if (!whileRunning) offerStoredQuestion();
       scrollToBottom();
     } catch {
       // The transcript on screen stays; the next open reloads it.
     }
+  }
+
+  /**
+   * A run may change the conversation's Developer Space project (a clone) and
+   * command grants ("always allow"); adopt them so the next settings save
+   * does not write the old values back.
+   */
+  async function adoptRunSettings(id: string) {
+    try {
+      const conversation = await getPlaygroundConversation(id);
+      if (disposed || conversationId !== id) return;
+      const config = (conversation.config ?? {}) as Record<string, unknown>;
+      if (typeof config.developer_project === 'string') developerProject = config.developer_project;
+      if (Array.isArray(config.developer_approvals)) developerApprovals = config.developer_approvals.filter((g): g is string => typeof g === 'string');
+    } catch { /* The page keeps its copy. */ }
   }
 
   /**
@@ -4674,6 +4714,7 @@
    */
   function offerStoredQuestion() {
     if (!backgroundRunsOn || streaming || backgroundRunActive) return;
+    offerStoredApprovals();
     const q = pendingStoredQuestion(messages);
     if (!q) { clearStoredQuestion(); return; }
     if (storedQuestionCallId === q.toolCallId && pendingQuestion) return;
@@ -4687,9 +4728,55 @@
   }
 
   function clearStoredQuestion() {
+    clearStoredApprovals();
     if (!storedQuestionCallId) return;
     storedQuestionCallId = '';
     pendingQuestion = null;
+  }
+
+  /**
+   * Developer Space commands a background run left for the reader. Each gets
+   * the same Allow / Always / Deny card as in the browser loop; once every
+   * one is decided (and no question is waiting), the next run executes or
+   * refuses them in order and continues.
+   */
+  function offerStoredApprovals() {
+    const pending = pendingStoredApprovals(messages);
+    const ids = new Set(pending.map(a => a.toolCallId));
+    storedApprovalDecisions = Object.fromEntries(Object.entries(storedApprovalDecisions).filter(([id]) => ids.has(id)));
+    storedApprovals = pending.filter(a => !storedApprovalDecisions[a.toolCallId]);
+    if (storedApprovals.length) scrollToBottom();
+  }
+
+  function clearStoredApprovals() {
+    storedApprovals = [];
+    storedApprovalDecisions = {};
+  }
+
+  function storedApprovalRequest(approval: StoredApproval): PendingDeveloperApproval {
+    const reason = developerMode === 'auto' && approval.name === 'dev_bash' ? developerCommandRisk(approval.command) : '';
+    return {
+      callId: approval.toolCallId, name: approval.name, command: approval.command, project: approval.project || developerProject, reason,
+      resolve: answer => void decideStoredApproval(approval.toolCallId, answer),
+    };
+  }
+
+  async function decideStoredApproval(toolCallId: string, answer: 'once' | 'always' | 'deny') {
+    if (streaming || !storedApprovals.some(a => a.toolCallId === toolCallId)) return;
+    if (!backgroundRunsOn) { clearStoredApprovals(); addToast('Background mode was turned off. Write a message to continue the conversation.', 'warn'); return; }
+    storedApprovalDecisions = { ...storedApprovalDecisions, [toolCallId]: answer };
+    storedApprovals = storedApprovals.filter(a => a.toolCallId !== toolCallId);
+    // The server stores an "always" grant; keep the page's copy in step so a
+    // settings save does not drop it.
+    const approval = pendingStoredApprovals(messages).find(a => a.toolCallId === toolCallId);
+    if (answer === 'always' && approval?.name === 'dev_bash') {
+      const grant = developerMode === 'auto' ? approval.command.trim() : developerApprovalFor(approval.command);
+      if (!developerApprovals.includes(grant)) developerApprovals = [...developerApprovals, grant];
+    }
+    if (storedApprovals.length || (storedQuestionCallId && pendingQuestion)) return;
+    const decisions = storedApprovalDecisions;
+    storedApprovalDecisions = {};
+    await runBackgroundTurn([], decisions);
   }
 
   async function answerStoredQuestion(toolCallId: string, answer: string) {
@@ -4700,7 +4787,11 @@
     const owner = meta.findLast((_, index) => messages[index]?.tool_calls?.some(c => c.id === toolCallId));
     messages = [...messages, { role: 'tool', content: questionAnswerResult(answer), tool_call_id: toolCallId }];
     meta = [...meta, { sequence: null, provider_key: owner?.provider_key ?? splitModel(selectedModel).provider_key, model: owner?.model ?? splitModel(selectedModel).model, created_at: new Date().toISOString(), imageNames: [] }];
-    await runBackgroundTurn([]);
+    // Commands of the same step still waiting for a decision start the run.
+    if (storedApprovals.length) return;
+    const decisions = storedApprovalDecisions;
+    storedApprovalDecisions = {};
+    await runBackgroundTurn([], decisions);
   }
 
   /** Two-step confirm — clearing a saved transcript deletes stored rows. */
@@ -5743,7 +5834,7 @@
                   </ul>
                 </div>
               {/if}
-              <p class="text-xs text-dark-text-muted">Background runs offer the file and Git tools but not shell commands, because nobody is there to approve them. <a href="#/developer-spaces" class="underline underline-offset-2 hover:text-dark-text">Open Developer Spaces</a> to browse files, run a terminal or push.</p>
+              <p class="text-xs text-dark-text-muted">Background runs offer every Developer Space tool. A command that needs your approval pauses the run; it continues when you answer, from this or any other device. <a href="#/developer-spaces" class="underline underline-offset-2 hover:text-dark-text">Open Developer Spaces</a> to browse files, run a terminal or push.</p>
             {/if}
           </div>
           {/if}
@@ -6231,6 +6322,8 @@
                     {@render questionPrompt()}
                   {:else if pendingDeveloperApproval?.callId === tc.id}
                     {@render developerApprovalPrompt(pendingDeveloperApproval)}
+                  {:else if storedApprovals.length && storedApprovals[0].toolCallId === tc.id}
+                    {@render developerApprovalPrompt(storedApprovalRequest(storedApprovals[0]))}
                   {:else if tc.function.name === SUBAGENT_TOOL}
                     {@render subagentCall(tc, toolResults.get(i)?.get(tc.id), activeTool?.messageIndex === i && activeTool?.callID === tc.id)}
                   {:else}

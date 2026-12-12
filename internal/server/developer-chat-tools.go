@@ -630,9 +630,30 @@ func developerToolResultText(result developerToolResult) string {
 	return result.Output
 }
 
+// developerResultStoredText is what Chats stores for a dev_* call: the
+// output the model reads, then the changed files and diff in a marked block
+// the page renders. Mirrors developerResultText in helper/chat-developer.ts,
+// so a background run's edits show their diff like the browser loop's.
+func developerResultStoredText(result developerToolResult) string {
+	text := developerToolResultText(result)
+	if len(result.Changed) > 0 || result.Diff != "" {
+		changed := result.Changed
+		if changed == nil {
+			changed = []string{}
+		}
+		meta, _ := json.Marshal(struct {
+			Project   string   `json:"project"`
+			Changed   []string `json:"changed"`
+			Truncated bool     `json:"truncated"`
+		}{result.Project, changed, result.DiffTruncated})
+		text += "\n\n<at-developer-diff>\n" + string(meta) + "\n" + result.Diff + "\n</at-developer-diff>"
+	}
+	return text
+}
+
 // developerToolsPrompt tells the model where the dev_* tools work. The Chats
-// page sends the same text (helper/chat-developer.ts); background runs, which
-// cannot ask the reader, say that commands are unavailable.
+// page sends the same text (helper/chat-developer.ts); in background runs
+// commands that need approval wait for the reader.
 func developerToolsPrompt(project string, shell bool) string {
 	where := "the whole space (/workspace)"
 	if project != "" {

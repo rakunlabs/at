@@ -30,12 +30,27 @@ test('local providers cannot run in the background', () => {
 });
 
 test('the reader is told which browser-only tools a run loses', () => {
-  // The question prompt works in the background too: it waits in the transcript.
-  assert.deepEqual(background.backgroundOmissions({ model: 'a/b', frontend_tools: ['todo_write', 'question'] }, { localServers: [], extensions: [] }), []);
+  // The question prompt, artifacts and subagents work in the background too.
+  assert.deepEqual(background.backgroundOmissions({ model: 'a/b', frontend_tools: ['todo_write', 'question', 'artifact_create', 'subagent'] }, { localServers: [], extensions: [] }), []);
   assert.deepEqual(
     background.backgroundOmissions({ model: 'a/b', frontend_tools: [] }, { localServers: ['laptop'], extensions: ['Pages'] }),
     ['local MCP servers: laptop', 'browser extensions: Pages'],
   );
+});
+
+test('commands a run left for approval are rebuilt from the transcript', () => {
+  const bash = (id, command) => ({ id, type: 'function', function: { name: 'dev_bash', arguments: JSON.stringify({ command, project: 'app' }) } });
+  const messages = [
+    { role: 'user', content: 'build it' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'r1', type: 'function', function: { name: 'dev_read_file', arguments: '{}' } }, bash('b1', 'go test ./...'), { id: 'k1', type: 'function', function: { name: 'dev_bash_kill', arguments: '{"job_id":"j1"}' } }] },
+    { role: 'tool', tool_call_id: 'r1', content: 'ok' },
+  ];
+  assert.deepEqual(background.pendingStoredApprovals(messages), [
+    { toolCallId: 'b1', name: 'dev_bash', command: 'go test ./...', project: 'app' },
+    { toolCallId: 'k1', name: 'dev_bash_kill', command: 'stop background job j1', project: '' },
+  ]);
+  assert.deepEqual(background.pendingStoredApprovals([...messages, { role: 'tool', tool_call_id: 'b1', content: 'done' }]).map(a => a.toolCallId), ['k1']);
+  assert.deepEqual(background.pendingStoredApprovals([...messages, { role: 'user', content: 'skip' }]), []);
 });
 
 const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });

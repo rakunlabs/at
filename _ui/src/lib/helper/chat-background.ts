@@ -12,12 +12,49 @@ export interface BackgroundBrowserSources {
   localServers: string[];
   /** Approved browser extensions while the web connection is on. */
   extensions: string[];
-  /** Developer Space tools are on; their shell commands need the reader. */
-  developerTools?: boolean;
 }
 
-/** Browser-only helper tools a background run cannot offer. */
-export const BACKGROUND_UNSUPPORTED_FRONTEND_TOOLS: string[] = ['artifact_create', 'artifact_update', 'artifact_read', 'subagent'];
+/**
+ * Browser-only helper tools a background run cannot offer. Artifacts, the
+ * todo list, questions and subagents all run on the server too; Developer
+ * Space commands that need approval wait in the transcript like a question.
+ */
+export const BACKGROUND_UNSUPPORTED_FRONTEND_TOOLS: string[] = [];
+
+/** Developer Space tools whose calls wait for the reader's approval. */
+export const DEVELOPER_SHELL_TOOLS = ['dev_bash', 'dev_bash_kill'];
+
+export interface StoredApproval {
+  toolCallId: string;
+  name: string;
+  command: string;
+  project: string;
+}
+
+/**
+ * The Developer Space commands a background run stopped at: unanswered
+ * shell calls of the last assistant step, in call order. Rebuilt from the
+ * transcript, like a stored question.
+ */
+export function pendingStoredApprovals(messages: TranscriptMessage[]): StoredApproval[] {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === 'user') return [];
+    if (m.role !== 'assistant' || !m.tool_calls?.length) continue;
+    const answered = new Set(messages.slice(i + 1).filter(x => x.role === 'tool').map(x => x.tool_call_id));
+    return m.tool_calls.filter(c => DEVELOPER_SHELL_TOOLS.includes(c.function?.name) && !answered.has(c.id)).map(c => {
+      let args: any = {};
+      try { args = JSON.parse(c.function.arguments || '{}') ?? {}; } catch { /* shown with defaults */ }
+      return {
+        toolCallId: c.id,
+        name: c.function.name,
+        command: c.function.name === 'dev_bash_kill' ? `stop background job ${String(args.job_id ?? '')}` : String(args.command ?? ''),
+        project: typeof args.project === 'string' ? args.project : '',
+      };
+    });
+  }
+  return [];
+}
 
 export const QUESTION_TOOL = 'question';
 
@@ -92,6 +129,5 @@ export function backgroundOmissions(setup: BackgroundSetup, sources: BackgroundB
   if (frontend.length) out.push(`browser tools: ${frontend.join(', ')}`);
   if (sources.localServers.length) out.push(`local MCP servers: ${sources.localServers.join(', ')}`);
   if (sources.extensions.length) out.push(`browser extensions: ${sources.extensions.join(', ')}`);
-  if (sources.developerTools) out.push('Developer Space shell commands (they need your approval)');
   return out;
 }

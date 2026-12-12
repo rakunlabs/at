@@ -24,8 +24,10 @@ import (
 // Background runs answer a Chats conversation on the server, so the turn keeps
 // going after the page is closed. The browser loop stays the default; a
 // conversation opts in with config.background. Tools that live in the browser
-// (local MCP servers, local providers, extensions, the question prompt) do not
-// exist here and are never offered.
+// (local MCP servers, local providers, extensions) do not exist here and are
+// never offered. Things that need the reader — the question prompt and
+// Developer Space commands that need approval — end the run with the call
+// left open in the transcript; the reader's answer starts the next run.
 
 const (
 	// chatRunToolTimeout bounds one tool call; agent-bound skills and
@@ -41,6 +43,7 @@ const (
 	chatRunTodoWrite  = "todo_write"
 	chatRunTodoRead   = "todo_read"
 	chatRunQuestion   = "question"
+	chatRunSubagent   = "subagent"
 )
 
 // chatRunSetup is the part of a conversation's opaque config a run reads.
@@ -52,9 +55,12 @@ type chatRunSetup struct {
 	FrontendTools   []string `json:"frontend_tools"`
 	ReasoningEffort string   `json:"reasoning_effort"`
 	// DeveloperTools offers the dev_* tools; DeveloperProject is the
-	// conversation's project.
-	DeveloperTools   bool   `json:"developer_tools"`
-	DeveloperProject string `json:"developer_project"`
+	// conversation's project. DeveloperMode and DeveloperApprovals decide
+	// which shell commands wait for the reader, as in the browser loop.
+	DeveloperTools     bool     `json:"developer_tools"`
+	DeveloperProject   string   `json:"developer_project"`
+	DeveloperMode      string   `json:"developer_mode"`
+	DeveloperApprovals []string `json:"developer_approvals"`
 	// MaxIterations is the conversation's step budget (same as the browser loop).
 	MaxIterations int `json:"max_iterations"`
 }
@@ -104,9 +110,12 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 	conversationID := r.PathValue("id")
 	var req struct {
 		TraceID string `json:"trace_id"`
+		// Approvals are the reader's decisions on Developer Space commands
+		// the previous run left open: call ID → once | always | deny.
+		Approvals map[string]string `json:"approvals"`
 	}
 	if r.ContentLength != 0 {
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 			nativeError(w, http.StatusBadRequest, "invalid run request")
 			return
 		}
@@ -114,6 +123,16 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 	if len(req.TraceID) > 128 {
 		nativeError(w, http.StatusBadRequest, "trace_id exceeds 128 bytes")
 		return
+	}
+	if len(req.Approvals) > 64 {
+		nativeError(w, http.StatusBadRequest, "too many approvals")
+		return
+	}
+	for id, decision := range req.Approvals {
+		if len(id) > 128 || (decision != "once" && decision != "always" && decision != "deny") {
+			nativeError(w, http.StatusBadRequest, "approvals must map call IDs to once, always or deny")
+			return
+		}
 	}
 	ctx, err := s.bindRuntimePrincipal(withUserUsage(r.Context(), "chats"), "chat")
 	if err != nil {
@@ -178,7 +197,7 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 		traceID = "chats-run-" + ulid.Make().String()
 	}
 	events.send(map[string]any{"type": "status", "run_id": runID, "trace_id": traceID})
-	run := &chatRun{server: s, store: store, owner: owner, conversationID: conversationID, traceID: traceID, events: events}
+	run := &chatRun{server: s, store: store, owner: owner, conversationID: conversationID, traceID: traceID, events: events, approvals: req.Approvals}
 	err = run.execute(ctx)
 	stopped := errors.Is(ctx.Err(), context.Canceled)
 	release()
@@ -227,6 +246,18 @@ type chatRun struct {
 	artifacts          []chatArtifact
 	todos              any
 	developerProject   string
+	developerMode      string
+	developerApprovals []string
+	// canvas is the conversation's artifacts, rebuilt from the transcript.
+	canvas *chatArtifactState
+	// subagent state: the parent setup children are built from, the
+	// background children this run started and is still to report.
+	setup         chatRunSetup
+	subagentStore service.ChatSubagentStorer
+	workspaceID   string
+	turnSubagents []string
+	// approvals are the reader's decisions on commands left open.
+	approvals map[string]string
 }
 
 func (c *chatRun) execute(ctx context.Context) error {
@@ -240,6 +271,14 @@ func (c *chatRun) execute(ctx context.Context) error {
 		return errors.New("choose a model for this conversation first")
 	}
 	setup := chatRunSetupFromConfig(conversation.Config)
+	c.setup = setup
+	if principal, ok := service.AccessPrincipalFromContext(ctx); ok {
+		c.workspaceID = principal.WorkspaceID
+	}
+	if provenance, _, ok := service.ExecutionFromContext(ctx); ok && provenance.WorkspaceID != "" {
+		c.workspaceID = provenance.WorkspaceID
+	}
+	c.subagentStore, _ = s.chatSubagentStore()
 	ctx = contextWithChatMediaRefs(contextWithChatTraceID(contextWithSessionID(ctx, c.conversationID), c.traceID))
 
 	if _, _, err := c.resolveProvider(ctx); err != nil {
@@ -260,11 +299,16 @@ func (c *chatRun) execute(ctx context.Context) error {
 	}
 	c.closeInterruptedCalls(ctx)
 	c.artifacts = c.pendingArtifactsFromHistory()
+	c.canvas = chatArtifactsFromHistory(c.history)
 
 	c.mcp = s.newAgentMCPTools("chats background run", nil)
 	defer c.mcp.Close()
 	skillPrompts := c.discoverTools(ctx, setup)
 	systemPrompt := strings.Join(slices.DeleteFunc(append([]string{strings.TrimSpace(conversation.SystemPrompt)}, skillPrompts...), func(v string) bool { return v == "" }), "\n\n")
+	if err := c.resolveOpenApprovals(ctx); err != nil {
+		return err
+	}
+	c.adoptOpenSubagents(ctx)
 
 	recordObservation := s.recordObservationFunc()
 	observation := agentloop.ObservationContext{
@@ -373,6 +417,27 @@ func (c *chatRun) execute(ctx context.Context) error {
 				}
 				runErr = err
 				return err
+			}
+			continue
+		}
+
+		// Background subagents report when they finish: wait for the next one
+		// and let the model continue with what it produced, as the page does.
+		if len(c.turnSubagents) > 0 {
+			if err := c.appendAssistant(ctx, map[string]any{"content": content}, usage); err != nil {
+				runErr = err
+				return err
+			}
+			report, err := c.awaitSubagentReport(ctx)
+			if err != nil {
+				runErr = err
+				return err
+			}
+			if report != "" {
+				if err := c.appendUser(ctx, report); err != nil {
+					runErr = err
+					return err
+				}
 			}
 			continue
 		}
@@ -509,27 +574,137 @@ func (c *chatRun) closeInterruptedCalls(ctx context.Context) {
 				continue
 			}
 			if end == len(c.history) {
+				// The reader decided on a command this call waited for: the
+				// run executes or refuses it once its tools are known.
+				if _, decided := c.approvals[call.ID]; decided && developerToolShell[call.Function.Name] {
+					continue
+				}
 				trailing = append(trailing, call)
 				continue
 			}
 			// Results must directly follow their calls, so the synthetic
 			// answers go before the real ones that do exist.
-			result := chatRunInterruptedResult
-			if call.Function.Name == chatRunQuestion {
-				result = chatRunUnansweredQuestion
-			}
-			repaired = append(repaired, wire.OpenAIMessage{Role: "tool", ToolCallID: call.ID, Content: jsonString(result)})
+			repaired = append(repaired, wire.OpenAIMessage{Role: "tool", ToolCallID: call.ID, Content: jsonString(chatRunUnfinishedResult(call.Function.Name))})
 		}
 	}
 	c.history = repaired
 	for _, call := range trailing {
-		result := chatRunInterruptedResult
-		if call.Function.Name == chatRunQuestion {
-			result = chatRunUnansweredQuestion
-		}
-		_ = c.appendTool(ctx, call.ID, result)
+		_ = c.appendTool(ctx, call.ID, chatRunUnfinishedResult(call.Function.Name))
 	}
 }
+
+// chatRunUnfinishedResult answers a call nobody finished: an unanswered
+// question or command approval, or a tool an interruption cut off.
+func chatRunUnfinishedResult(name string) string {
+	switch {
+	case name == chatRunQuestion:
+		return chatRunUnansweredQuestion
+	case developerToolShell[name]:
+		return chatRunUnapprovedCommand
+	}
+	return chatRunInterruptedResult
+}
+
+// resolveOpenApprovals runs or refuses the commands the reader decided on,
+// in the order the model called them, and stores "always" grants on the
+// conversation.
+func (c *chatRun) resolveOpenApprovals(ctx context.Context) error {
+	if len(c.approvals) == 0 || len(c.history) == 0 {
+		return nil
+	}
+	last := -1
+	for i := len(c.history) - 1; i >= 0; i-- {
+		if c.history[i].Role == "assistant" && len(c.history[i].ToolCalls) > 0 {
+			last = i
+			break
+		}
+		if c.history[i].Role != "tool" {
+			return nil
+		}
+	}
+	if last < 0 {
+		return nil
+	}
+	answered := map[string]bool{}
+	for _, m := range c.history[last+1:] {
+		answered[m.ToolCallID] = true
+	}
+	granted := false
+	for _, call := range c.history[last].ToolCalls {
+		decision, ok := c.approvals[call.ID]
+		if !ok || answered[call.ID] || !developerToolShell[call.Function.Name] {
+			continue
+		}
+		var args map[string]any
+		_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
+		if args == nil {
+			args = map[string]any{}
+		}
+		if decision == "deny" {
+			if err := c.appendTool(ctx, call.ID, "Error: the user did not allow this command. Ask what to do instead, or continue without it."); err != nil {
+				return err
+			}
+			continue
+		}
+		if decision == "always" && call.Function.Name == "dev_bash" {
+			command, _ := args["command"].(string)
+			// Auto mode asked because this exact command is risky, so it
+			// grants only itself (the page's rule).
+			grant := developerApprovalFor(command)
+			if c.developerMode == developerModeAuto {
+				grant = strings.TrimSpace(command)
+			}
+			if grant != "" && !slices.Contains(c.developerApprovals, grant) {
+				c.developerApprovals = append(c.developerApprovals, grant)
+				granted = true
+			}
+		}
+		c.events.send(map[string]any{"type": "tool_start", "tool_call_id": call.ID, "name": call.Function.Name})
+		toolCtx, cancel := context.WithTimeout(ctx, chatRunToolTimeout)
+		result, err := c.callTool(toolCtx, service.ToolCall{ID: call.ID, Name: call.Function.Name, Arguments: args})
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			result = "Error: " + err.Error()
+		}
+		if err := c.appendTool(ctx, call.ID, result); err != nil {
+			return err
+		}
+	}
+	if granted {
+		c.saveConfig(ctx, map[string]any{"developer_approvals": c.developerApprovals})
+	}
+	return nil
+}
+
+// saveConfig merges keys into the conversation's stored config, as the page
+// does when the reader changes them. A failure only loses the convenience.
+func (c *chatRun) saveConfig(ctx context.Context, values map[string]any) {
+	bg := context.WithoutCancel(ctx)
+	conversation, err := c.store.GetPlaygroundConversation(bg, c.owner, c.conversationID)
+	if err != nil {
+		slog.Warn("chats background run: config not saved", "conversation", c.conversationID, "error", err)
+		return
+	}
+	config := map[string]any{}
+	for k, v := range conversation.Config {
+		config[k] = v
+	}
+	for k, v := range values {
+		config[k] = v
+	}
+	if _, err := c.store.PatchPlaygroundConversation(bg, c.owner, c.conversationID, map[string]any{"config": config}); err != nil {
+		slog.Warn("chats background run: config not saved", "conversation", c.conversationID, "error", err)
+	}
+}
+
+func (c *chatRun) saveDeveloperProject(ctx context.Context) {
+	c.saveConfig(ctx, map[string]any{"developer_project": c.developerProject})
+}
+
+const chatRunUnapprovedCommand = "The user did not approve this command and wrote a new message instead. It did not run."
 
 const (
 	chatRunInterruptedResult  = "Interrupted by the user before this tool finished. It may or may not have taken effect; check before repeating it."
@@ -754,17 +929,18 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 		}
 	}
 
-	// Developer Space tools, except the ones the reader approves per call:
-	// nobody is on the page to approve them.
+	// Developer Space tools. Shell commands the conversation's mode does not
+	// allow on its own wait for the reader: the run ends with the call open
+	// and the reader's decision starts the next run.
 	c.developerProject = setup.DeveloperProject
+	c.developerMode = parseDeveloperMode(setup.DeveloperMode)
+	c.developerApprovals = setup.DeveloperApprovals
 	if setup.DeveloperTools {
 		if enabled, _ := s.isFeatureEnabled(ctx, service.FeatureDeveloperSpaces); enabled {
 			for _, tool := range developerToolDefs {
-				if !developerToolShell[tool.Name] {
-					add(tool, chatRunTool{kind: "developer"})
-				}
+				add(tool, chatRunTool{kind: "developer"})
 			}
-			prompts = append(prompts, developerToolsPrompt(setup.DeveloperProject, false))
+			prompts = append(prompts, developerToolsPrompt(setup.DeveloperProject, true))
 			if in := s.readDeveloperInstructions(ctx, setup.DeveloperProject); in != nil {
 				prompts = append(prompts, developerInstructionsPrompt(in))
 			}
@@ -826,6 +1002,16 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 					"required": []string{"question", "options"},
 				},
 			}, chatRunTool{kind: "question"})
+		case chatArtifactCreate, chatArtifactUpdate, chatArtifactRead:
+			for _, tool := range chatArtifactTools() {
+				if tool.Name == name {
+					add(tool, chatRunTool{kind: "artifact"})
+				}
+			}
+		case chatRunSubagent:
+			if c.subagentStore != nil {
+				add(chatSubagentToolDefinition(s.chatSubagentAgents(ctx)), chatRunTool{kind: "subagent"})
+			}
 		}
 	}
 	c.todos = c.latestTodos()
@@ -860,6 +1046,14 @@ func (c *chatRun) runTools(ctx context.Context, calls []service.ToolCall, observ
 		// the step still runs, so the answer is the only thing left to add.
 		if c.sources[call.Name].kind == "question" {
 			c.events.send(map[string]any{"type": "question", "tool_call_id": call.ID})
+			waiting = true
+			continue
+		}
+		// A shell command the conversation's mode does not allow on its own
+		// waits the same way: the reader decides, and the next run executes
+		// or refuses it (resolveOpenApprovals).
+		if c.sources[call.Name].kind == "developer" && developerCallNeedsApproval(call.Name, call.Arguments, c.developerApprovals, c.developerMode) {
+			c.events.send(map[string]any{"type": "approval", "tool_call_id": call.ID, "name": call.Name})
 			waiting = true
 			continue
 		}
@@ -970,11 +1164,24 @@ func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, 
 		}
 		return resp.Result, nil
 	case "developer":
-		result, err := s.executeDeveloperTool(ctx, call.Name, args, c.developerProject)
+		run := s.executeDeveloperTool
+		if s.channelDeveloperExec != nil {
+			run = s.channelDeveloperExec
+		}
+		result, err := run(ctx, call.Name, args, c.developerProject)
 		if err != nil {
 			return "", err
 		}
-		return developerToolResultText(result), nil
+		// A clone makes that project the conversation's, as on the page.
+		if call.Name == "dev_clone" && result.Error == "" && result.Project != "" && result.Project != c.developerProject {
+			c.developerProject = result.Project
+			c.saveDeveloperProject(ctx)
+		}
+		return developerResultStoredText(result), nil
+	case "artifact":
+		return c.canvas.apply(call.Name, args), nil
+	case "subagent":
+		return c.callSubagent(ctx, call, args)
 	case "todo":
 		if call.Name == chatRunTodoRead {
 			data, _ := json.Marshal(map[string]any{"todos": c.todos})

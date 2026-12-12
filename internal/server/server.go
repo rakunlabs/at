@@ -261,7 +261,8 @@ type Server struct {
 	channelLocks channelAgentLocks
 	// channelJudgeOverride replaces the configured judge (tests).
 	channelJudgeOverride channelJudge
-	// channelDeveloperExec replaces executeDeveloperTool in channel runs
+	// channelDeveloperExec replaces executeDeveloperTool in channel runs and
+	// Chats background runs
 	// (tests, which have no container runtime).
 	channelDeveloperExec func(ctx context.Context, name string, args map[string]any, project string) (developerToolResult, error)
 	// Web Push delivery of channel notifications.
