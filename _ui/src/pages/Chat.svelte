@@ -2893,11 +2893,12 @@
     scheduleSettingsSave();
   }
 
-  /** Composer status line: cycles ask → auto → all, confirming allow-all. */
-  function cycleDeveloperMode() {
-    const order: DeveloperMode[] = ['ask', 'auto', 'all'];
-    setDeveloperMode(order[(order.indexOf(developerMode) + 1) % order.length]);
-  }
+  /** Short hint shown next to each mode in the composer's picker. */
+  const developerModeHints: Record<DeveloperMode, string> = {
+    ask: 'every command asks',
+    auto: 'risky commands ask',
+    all: 'nothing asks',
+  };
 
   /**
    * Agent-bound skills. Foreground runs block this tool call until the agent
@@ -3514,6 +3515,7 @@
     { name: 'model', description: 'Switch model', disabled: models.length === 0, run: () => (palette = 'models') },
     { name: 'preset', description: 'Apply a preset', disabled: presets.length === 0, run: () => (palette = 'presets') },
     { name: 'effort', description: 'Set reasoning effort', disabled: reasoningEffortOptions.length === 0, run: () => (palette = 'effort') },
+    { name: 'shell', description: 'Choose how shell commands are approved (ask, auto, allow all)', disabled: !(developerTools && developerAvailable), run: () => (palette = 'shell') },
     { name: 'tools', description: 'Open the workbench', run: () => openWorkbench('tools') },
     { name: 'share', description: 'Share a snapshot of this chat', disabled: !(sharingAvailable && conversationId && shareBoundaries.length > 0), run: () => (showShareDialog = true) },
     { name: 'commands', description: 'Create and edit your own commands', run: () => openWorkbench('commands') },
@@ -4878,7 +4880,7 @@
 
   // ─── Terminal layout: command palette and session sidebar ───
 
-  let palette = $state<'' | 'commands' | 'models' | 'presets' | 'effort'>('');
+  let palette = $state<'' | 'commands' | 'models' | 'presets' | 'effort' | 'shell'>('');
   let showSessionPanel = $state(typeof window === 'undefined' || window.matchMedia('(min-width: 1280px)').matches);
   let composerInput: HTMLTextAreaElement | undefined = $state();
 
@@ -4935,7 +4937,7 @@
     showWorkbench = true;
   }
 
-  let paletteTitle = $derived(palette === 'models' ? 'Select model' : palette === 'presets' ? 'Apply preset' : palette === 'effort' ? 'Reasoning effort' : 'Commands');
+  let paletteTitle = $derived(palette === 'models' ? 'Select model' : palette === 'presets' ? 'Apply preset' : palette === 'effort' ? 'Reasoning effort' : palette === 'shell' ? 'Shell commands in this chat' : 'Commands');
 
   let paletteGroups = $derived.by((): PaletteGroup[] => {
     if (palette === 'models') {
@@ -4963,6 +4965,17 @@
         })),
       }];
     }
+    if (palette === 'shell') {
+      return [{
+        label: 'Developer Space',
+        items: DEVELOPER_MODES.map(mode => ({
+          label: mode.label,
+          hint: developerModeHints[mode.id],
+          current: mode.id === developerMode,
+          run: () => setDeveloperMode(mode.id),
+        })),
+      }];
+    }
     const lastAssistant = messages.findLastIndex(m => m.role === 'assistant');
     return [
       {
@@ -4982,6 +4995,7 @@
         items: [
           { label: 'Switch model', hint: 'ctrl+m', disabled: models.length === 0, run: () => (palette = 'models') },
           { label: 'Reasoning effort', disabled: reasoningEffortOptions.length === 0, run: () => (palette = 'effort') },
+          { label: 'Shell command approval', disabled: !(developerTools && developerAvailable), run: () => (palette = 'shell') },
           { label: 'Apply preset', hint: 'shift+tab', disabled: presets.length === 0, run: () => (palette = 'presets') },
         ],
       },
@@ -6500,9 +6514,10 @@
         {/if}
         {#if developerTools && developerAvailable}
           <button
-            onclick={cycleDeveloperMode}
-            aria-label={`Shell commands: ${DEVELOPER_MODES.find(m => m.id === developerMode)?.label}. Click to change.`}
-            title={`Shell commands: ${DEVELOPER_MODES.find(m => m.id === developerMode)?.label}\n${DEVELOPER_MODES.find(m => m.id === developerMode)?.description}\nClick to switch ask → auto → allow all.`}
+            onclick={() => (palette = 'shell')}
+            aria-haspopup="dialog"
+            aria-label={`Shell commands: ${DEVELOPER_MODES.find(m => m.id === developerMode)?.label}. Choose a mode.`}
+            title={`Shell commands: ${DEVELOPER_MODES.find(m => m.id === developerMode)?.label}\n${DEVELOPER_MODES.find(m => m.id === developerMode)?.description}\nClick to choose ask, auto or allow all.`}
             class={[
               'shrink-0 inline-flex items-center gap-1 hover:underline underline-offset-4 focus-visible:outline-1 focus-visible:outline-accent',
               developerMode === 'all' ? 'text-[var(--oc-red)]' : developerMode === 'auto' ? 'text-[var(--oc-peach)]' : 'text-dark-text-muted hover:text-dark-text',

@@ -83,4 +83,8 @@ test('Chats wires the Developer Space source, approval card and diff view', () =
   assert.match(chatSource, /developer_approvals: \[\.\.\.developerApprovals\]/);
   assert.match(chatSource, /developerMode !== 'ask' \? \{ developer_mode: developerMode \}/);
   assert.match(chatSource, /developerCallNeedsApproval\(name, args, developerApprovals, developerMode\)/);
+  // The composer's mode button opens a picker instead of cycling through modes.
+  assert.match(chatSource, /onclick=\{\(\) => \(palette = 'shell'\)\}/);
+  assert.match(chatSource, /if \(palette === 'shell'\)[\s\S]*?DEVELOPER_MODES\.map[\s\S]*?run: \(\) => setDeveloperMode\(mode\.id\)/);
+  assert.doesNotMatch(chatSource, /cycleDeveloperMode/);
 });
