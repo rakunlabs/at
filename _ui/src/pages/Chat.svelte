@@ -1304,6 +1304,7 @@
       ...(developerApprovals.length ? { developer_approvals: [...developerApprovals] } : {}),
       ...(backgroundMode ? { background: true } : {}),
       ...(warmCache ? { warm_cache: true } : {}),
+      ...(appliedPresetId ? { preset_id: appliedPresetId } : {}),
     };
   }
 
@@ -1315,6 +1316,7 @@
     warmCache = c.warm_cache === true;
     developerProject = typeof c.developer_project === 'string' ? c.developer_project : '';
     developerApprovals = names(c.developer_approvals);
+    appliedPresetId = typeof c.preset_id === 'string' ? c.preset_id : '';
     cacheWarmer.reset();
     applySetup(normalizeWorkbenchSetup({ ...c, model: selectedModel, system_prompt: systemPrompt }));
     const headers = c.mcp_headers;
@@ -2064,6 +2066,7 @@
         personalPresets = await saveChatPresets(next);
         appliedPresetId = personalPresets.find(p => p.name.toLowerCase() === name.toLowerCase())?.id ?? '';
       }
+      scheduleSettingsSave();
     } catch (e) {
       addToast(playgroundErrorMessage(e, 'Failed to save the preset'), 'alert');
     } finally {
@@ -4917,6 +4920,43 @@
           <!-- System prompt leads because it is the instruction the selected
                skills and tools serve. -->
           {#if workbenchTab === 'prompt'}
+          <div class="flex max-w-2xl flex-wrap gap-3">
+            <label class="block min-w-0 flex-1">
+              <span class="text-xs font-medium text-dark-text-muted mb-1 block">Model</span>
+              <select
+                value={selectedModel}
+                onchange={(e) => setModel(e.currentTarget.value)}
+                disabled={loading || models.length === 0}
+                class="h-9 w-full border border-dark-border-subtle bg-dark-elevated px-2 text-sm text-dark-text focus:outline-none disabled:opacity-50"
+              >
+                {#if selectedModel && !models.includes(selectedModel)}
+                  <option value={selectedModel}>{selectedModel} (unavailable)</option>
+                {/if}
+                {#each modelGroups as group (group.label)}
+                  <optgroup label={group.label}>
+                    {#each group.models as ref (ref)}
+                      <option value={ref}>{modelLabel(ref)}</option>
+                    {/each}
+                  </optgroup>
+                {/each}
+              </select>
+            </label>
+            {#if reasoningEffortOptions.length > 0}
+              <label class="block w-40">
+                <span class="text-xs font-medium text-dark-text-muted mb-1 block">Reasoning effort</span>
+                <select
+                  value={effectiveReasoningEffort}
+                  onchange={(e) => { reasoningEffort = e.currentTarget.value; workbenchChanged(); }}
+                  class="h-9 w-full border border-dark-border-subtle bg-dark-elevated px-2 text-sm text-dark-text focus:outline-none"
+                >
+                  <option value="">default</option>
+                  {#each reasoningEffortOptions as effort (effort)}
+                    <option value={effort}>{effort}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
+          </div>
           <div class="block max-w-2xl">
             <span class="text-xs font-medium text-dark-text-muted mb-1 block">System prompt</span>
             <textarea
