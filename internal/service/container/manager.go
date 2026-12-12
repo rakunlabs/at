@@ -79,6 +79,64 @@ type Config struct {
 	// existing sandboxes unchanged.
 	HomeScope string `json:"home_scope,omitempty"`
 	HomePath  string `json:"home_path,omitempty"`
+	// Runtime selects the OCI runtime the backend starts the sandbox with
+	// (Docker's --runtime). Empty is the daemon default (runc), which keeps
+	// the configuration label of existing sandboxes unchanged. A VM runtime
+	// (Kata Containers) gives the sandbox its own kernel.
+	Runtime string `json:"runtime,omitempty"`
+	// DockerInside prepares the sandbox to run its own Docker daemon and keeps
+	// /var/lib/docker in a persistent volume. With Kata it adds the
+	// capabilities dockerd needs and unconfined seccomp/AppArmor (the guest
+	// kernel is the boundary); with Sysbox nothing is added, because Sysbox
+	// already grants them inside the container's user namespace. Refused
+	// unless Runtime is a VM runtime or Sysbox.
+	DockerInside bool `json:"docker_inside,omitempty"`
+}
+
+// DockerDaemonCapabilities is what dockerd inside a VM sandbox needs: Docker's
+// default set (which it grants to the containers it starts) plus SYS_ADMIN and
+// NET_ADMIN for mounts, cgroups, bridges and iptables. Only ever granted with
+// a VM runtime, where they apply to the sandbox's own kernel.
+var DockerDaemonCapabilities = []string{
+	"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "SETPCAP", "SETFCAP",
+	"MKNOD", "NET_RAW", "NET_BIND_SERVICE", "SYS_CHROOT", "AUDIT_WRITE",
+	"SYS_ADMIN", "NET_ADMIN", "SYS_RESOURCE",
+}
+
+// KataRuntimeNames are the Docker runtime names Kata Containers is commonly
+// registered under, in order of preference. The shim name works with Docker
+// 23+ without daemon.json; the short names are daemon.json aliases.
+var KataRuntimeNames = []string{"io.containerd.kata.v2", "kata", "kata-clh", "kata-qemu", "kata-fc", "kata-runtime"}
+
+// MissingVMRuntime is set as Runtime when a space asks for microVM isolation
+// on a backend that has no VM runtime, so Create refuses with the reason
+// instead of silently starting an ordinary container.
+const MissingVMRuntime = "unavailable-microvm"
+
+// SysboxRuntime is the Docker runtime name Sysbox registers. A Sysbox
+// container always runs in its own user namespace, so root inside maps to an
+// unprivileged host user, and procfs/sysfs are virtualised. It shares the host
+// kernel (unlike Kata), but needs no hardware virtualization.
+const SysboxRuntime = "sysbox-runc"
+
+// MissingSysboxRuntime is MissingVMRuntime's counterpart for Sysbox.
+const MissingSysboxRuntime = "unavailable-sysbox"
+
+// IsIsolatingRuntime reports whether a runtime confines root inside the sandbox
+// well enough to run a Docker daemon there: a Kata VM or Sysbox.
+func IsIsolatingRuntime(name string) bool {
+	return IsVMRuntime(name) || name == SysboxRuntime
+}
+
+// IsVMRuntime reports whether a runtime name is one of the Kata names, i.e.
+// gives the sandbox a kernel of its own.
+func IsVMRuntime(name string) bool {
+	for _, kata := range KataRuntimeNames {
+		if name == kata {
+			return true
+		}
+	}
+	return false
 }
 
 // PackageManagerCapabilities is the subset of Docker's default capability

@@ -22,7 +22,7 @@ func developerContainerScope(space *service.DeveloperSpace) string {
 	return "developer:" + space.WorkspaceID + ":" + space.OwnerUserID + ":" + space.ID
 }
 
-func developerContainerConfig(space *service.DeveloperSpace, home developerHome) container.Config {
+func developerContainerConfig(space *service.DeveloperSpace, home developerHome, runtime container.RuntimeCapabilities) container.Config {
 	image := strings.TrimSpace(space.Image)
 	if image == "" {
 		image = service.DefaultDeveloperImage
@@ -52,6 +52,27 @@ func developerContainerConfig(space *service.DeveloperSpace, home developerHome)
 	}
 	if home.Enabled {
 		cfg.HomeScope, cfg.HomePath = developerHomeScope(space.OwnerUserID), home.path()
+	}
+	if space.Config.Isolation == service.DeveloperIsolationMicroVM || space.Config.Isolation == service.DeveloperIsolationSysbox {
+		// Never fall back to a container when the runtime is missing: the
+		// owner chose that boundary, and Docker inside depends on it. A
+		// placeholder runtime makes Create fail with the reason instead.
+		if space.Config.Isolation == service.DeveloperIsolationSysbox {
+			cfg.Runtime = runtime.SysboxRuntime
+			if cfg.Runtime == "" {
+				cfg.Runtime = container.MissingSysboxRuntime
+			}
+		} else {
+			cfg.Runtime = runtime.MicroVMRuntime
+			if cfg.Runtime == "" {
+				cfg.Runtime = container.MissingVMRuntime
+			}
+		}
+		cfg.DockerInside = space.Config.DockerInside
+		if cfg.DockerInside {
+			// dockerd and the containers it starts need far more processes.
+			cfg.PidsLimit = 4096
+		}
 	}
 	return cfg
 }
@@ -154,7 +175,7 @@ func (s *Server) openDeveloperRuntime(ctx context.Context, control bool) (*devel
 	if err != nil {
 		return nil, bound, &developerRuntimeError{status: http.StatusServiceUnavailable, message: "home settings unavailable", err: err}
 	}
-	return &developerRuntimeHandle{store: store, space: space, cfg: developerContainerConfig(space, home), scope: developerContainerScope(space)}, bound, nil
+	return &developerRuntimeHandle{store: store, space: space, cfg: developerContainerConfig(space, home, s.containerManager.Capabilities()), scope: developerContainerScope(space)}, bound, nil
 }
 
 // developerRuntime is openDeveloperRuntime for page handlers: the bound
@@ -220,6 +241,26 @@ func (s *Server) UpdateDeveloperSpaceAPI(w http.ResponseWriter, r *http.Request)
 	if err := req.Validate(); err != nil {
 		httpResponse(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	// Choosing an isolation runtime needs a backend that offers it; keeping an
+	// existing choice is allowed so a later outage does not block other edits.
+	if iso := req.Config.Isolation; iso != "" && iso != current.Config.Isolation {
+		var caps container.RuntimeCapabilities
+		if s.containerManager != nil {
+			caps = s.containerManager.Capabilities()
+		}
+		available, notice, label := caps.MicroVMRuntime, caps.MicroVMNotice, "microVM"
+		if iso == service.DeveloperIsolationSysbox {
+			available, notice, label = caps.SysboxRuntime, caps.SysboxNotice, "Sysbox"
+		}
+		if available == "" {
+			reason := label + " isolation is not available on this server"
+			if notice != "" {
+				reason += ": " + notice
+			}
+			httpResponse(w, reason, http.StatusConflict)
+			return
+		}
 	}
 	record, err := store.UpdateDeveloperSpace(r.Context(), req)
 	if err != nil {

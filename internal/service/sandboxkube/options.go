@@ -42,6 +42,9 @@ func validateSandbox(cfg container.Config, opts service.KubernetesSandbox) error
 	if cfg.DiskLimitBytes < 0 {
 		return fmt.Errorf("disk limit must not be negative")
 	}
+	if cfg.Runtime != "" || cfg.DockerInside {
+		return fmt.Errorf("per-space microVM or Sysbox isolation and Docker inside are not supported on Kubernetes; switch the space back to container isolation")
+	}
 	return nil
 }
 

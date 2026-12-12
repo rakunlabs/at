@@ -74,7 +74,9 @@ func (d *Driver) Name() string { return "kubernetes" }
 
 func (d *Driver) Capabilities() container.RuntimeCapabilities {
 	return container.RuntimeCapabilities{Backend: d.Name(), PersistentHome: true, FileHelperPath: sandboxruntime.FileHelper,
-		Notice: "Single AT replica only. Stop/restart recreates the pod: workspace/home volumes persist, installed system packages do not. PID isolation depends on the declared kubelet limit; disk checks are best effort."}
+		Notice:        "Single AT replica only. Stop/restart recreates the pod: workspace/home volumes persist, installed system packages do not. PID isolation depends on the declared kubelet limit; disk checks are best effort.",
+		MicroVMNotice: "Per-space microVM isolation is not offered on Kubernetes. Set the sandbox RuntimeClass in Settings → System (for example kata) to run every space as a microVM.",
+		SysboxNotice:  "Per-space Sysbox isolation is not offered on Kubernetes. Set the sandbox RuntimeClass in Settings → System (for example sysbox-runc) to run every space under Sysbox."}
 }
 
 func hash(value string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))[:20] }

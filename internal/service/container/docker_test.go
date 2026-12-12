@@ -27,6 +27,48 @@ func TestDockerCreateRejectsInvalidCapabilities(t *testing.T) {
 	}
 }
 
+func TestDockerCreateRejectsDockerInsideWithoutVM(t *testing.T) {
+	d := newDockerDriver()
+	for _, cfg := range []Config{
+		{Enabled: true, Image: "debian:13.8-slim", DockerInside: true},
+		{Enabled: true, Image: "debian:13.8-slim", DockerInside: true, Runtime: "runc"},
+		{Enabled: true, Image: "debian:13.8-slim", Runtime: "sysbox-runc --privileged"},
+	} {
+		if _, err := d.Create(context.Background(), "scope", cfg); err == nil {
+			t.Fatalf("%+v must be refused before docker runs", cfg)
+		}
+	}
+	if _, err := d.Create(context.Background(), "scope", Config{Enabled: true, Image: "debian:13.8-slim", Runtime: MissingVMRuntime}); err == nil || !strings.Contains(err.Error(), "Kata") {
+		t.Fatalf("a missing VM runtime must name Kata, got %v", err)
+	}
+	if _, err := d.Create(context.Background(), "scope", Config{Enabled: true, Image: "debian:13.8-slim", Runtime: MissingSysboxRuntime}); err == nil || !strings.Contains(err.Error(), "Sysbox") {
+		t.Fatalf("a missing Sysbox runtime must name Sysbox, got %v", err)
+	}
+}
+
+func TestDockerInsideArgsKeepTheirVolume(t *testing.T) {
+	kata := strings.Join(dockerInsideArgs("s", "io.containerd.kata.v2"), " ")
+	for _, want := range []string{dockerEngineVolumeName("s") + ":/var/lib/docker", "--cgroupns private", "--cap-add SYS_ADMIN"} {
+		if !strings.Contains(kata, want) {
+			t.Fatalf("missing %q in %s", want, kata)
+		}
+	}
+	// Sysbox scopes root to its user namespace itself; the Kata widening
+	// (capabilities, unconfined profiles) must not be passed to it.
+	sysbox := strings.Join(dockerInsideArgs("s", SysboxRuntime), " ")
+	if !strings.Contains(sysbox, dockerEngineVolumeName("s")+":/var/lib/docker") || strings.Contains(sysbox, "--cap-add") || strings.Contains(sysbox, "unconfined") {
+		t.Fatalf("sysbox docker-inside args: %s", sysbox)
+	}
+	for _, args := range []string{kata, sysbox} {
+		if strings.Contains(args, "--privileged") {
+			t.Fatal("docker inside must never use --privileged")
+		}
+	}
+	if !IsIsolatingRuntime(SysboxRuntime) || !IsIsolatingRuntime("kata") || IsIsolatingRuntime("runc") || IsIsolatingRuntime(MissingSysboxRuntime) {
+		t.Fatal("isolating runtime classification")
+	}
+}
+
 func TestDockerConfigLabelTracksConfiguration(t *testing.T) {
 	base := Config{Enabled: true, Image: "debian:13.8-slim", KeepAlive: true}
 	changed := base

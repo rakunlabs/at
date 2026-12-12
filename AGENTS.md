@@ -4789,6 +4789,18 @@ observation on the turn's trace (`origin: developer_space`).
   command containing `| ; & $ \` ( ) < >` or a newline. Background runs
   (`chat-background-runs.go`, kind `developer`) offer every tool except
   these, because nobody can approve them.
+  **Approval modes** (`config.developer_mode`, per conversation, never in
+  presets; workbench → Developer Space, or the `ask`/`auto`/`allow all`
+  label in the composer status line, which cycles): `ask` is the above;
+  `auto` runs commands unless `developerCommandRisk`
+  (`helper/chat-developer.ts`) names a reason — push/publish, Git history
+  rewrites and discarding changes, sudo, `rm` reaching absolute/home/parent
+  paths or `rm -r *`, downloads piped into a shell, ssh/scp/rsync to a host,
+  raw disk writes, credential files, `eval` — and then asks, offering only an
+  exact-command grant; `all` never asks (confirmed when chosen, shown in red).
+  The rules are a guard against the obvious, not a sandbox: the container's
+  limits remain the boundary. Background runs still offer no shell commands
+  in any mode. Regression: `_ui/tests/chat-developer.test.mjs`.
 - **Commits** use the repository's `user.name`/`user.email` when set.
   Otherwise they use the run account's name and verified email from `whoami`,
   passed as `GIT_AUTHOR_*`/`GIT_COMMITTER_*`. The identity always comes from
@@ -4872,6 +4884,40 @@ flag/whitespace refusal in the driver). Containers carry an `at.config` label
 hashing their configuration. A leftover or stopped container is resumed only
 when that label matches; changing the image or limits replaces it. That loses
 the installed packages, while `/workspace` survives.
+
+**Isolation and Docker inside (opt-in, per space).** Space settings →
+*Isolation*: `container` (default, shares the host kernel), `sysbox`
+(`config.isolation: "sysbox"`, runtime `sysbox-runc`: root inside maps to an
+unprivileged host user through a user namespace and procfs/sysfs are
+virtualised; still the host kernel, no hardware virtualization needed) or
+`microVM` (`"microvm"`, a Kata Containers runtime, so it gets its own guest
+kernel; needs `/dev/kvm`). The runtime is passed as `--runtime`
+(`container.Config.Runtime`). The Docker driver reads `docker info` runtimes
+once (`isolationRuntimes`; cached, misses re-checked each minute) and reports
+`MicroVMRuntime`/`MicroVMNotice` (matched against `KataRuntimeNames`, or the
+`containerd-shim-kata-v2` shim with `/dev/kvm`) and
+`SysboxRuntime`/`SysboxNotice`; an unavailable option is disabled with its
+reason (`helper/developer-isolation.ts`). Choosing one is refused (409) when the
+runtime is not reported; an existing space whose runtime disappears refuses to
+start (`MissingVMRuntime` / `MissingSysboxRuntime`) rather than silently
+becoming a container. *Docker inside* (`config.docker_inside`) requires Sysbox
+or microVM (validated in the service type and again in the driver,
+`IsIsolatingRuntime`): it drops `no-new-privileges`, raises the PID limit to
+4096 and mounts a persistent `at-docker-<hash>` volume at `/var/lib/docker`
+(removed by Purge/Reset). With Kata it also adds `DockerDaemonCapabilities`, a
+private cgroup namespace and unconfined seccomp/AppArmor (the guest kernel is
+the boundary). With Sysbox none of that is passed, and `--cap-drop ALL` /
+`--cap-add` are omitted too: Sysbox gives root every capability scoped to the
+container's user namespace and ignores AppArmor/custom seccomp. Never
+`--privileged`, never the host socket. Sysbox CE maps every container's root to
+the same host ID range, so container-to-container isolation is weaker than
+container-to-host. AT installs no Docker; the user installs it and runs
+`dockerd`. Kubernetes reports neither per-space option (use the sandbox
+RuntimeClass in Settings → System for all spaces) and refuses both fields.
+These widen the sandbox configuration, so `at.config` changes and the
+container is recreated (`/workspace` and home survive). Regression:
+`developer-isolation_test.go`, `TestDockerCreateRejectsDockerInsideWithoutVM`,
+`TestDockerInsideArgsKeepTheirVolume`, `_ui/tests/developer-isolation.test.mjs`.
 
 **Persistent home (opt-in, per account).** Space settings → *Persistent home*
 mounts a second Docker volume (`at-home-<hash of "developer-home:<user>">`) at a

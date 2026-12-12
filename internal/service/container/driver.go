@@ -51,6 +51,14 @@ type RuntimeCapabilities struct {
 	MultiReplica        bool   `json:"multi_replica"`
 	FileHelperPath      string `json:"file_helper_path,omitempty"`
 	Notice              string `json:"notice,omitempty"`
+	// MicroVMRuntime names the VM runtime (Kata) per-space microVM isolation
+	// uses; empty when the backend offers none. MicroVMNotice says why.
+	MicroVMRuntime string `json:"microvm_runtime,omitempty"`
+	MicroVMNotice  string `json:"microvm_notice,omitempty"`
+	// SysboxRuntime is "sysbox-runc" when the backend has Sysbox registered;
+	// SysboxNotice says why it is not available otherwise.
+	SysboxRuntime string `json:"sysbox_runtime,omitempty"`
+	SysboxNotice  string `json:"sysbox_notice,omitempty"`
 }
 
 type CapabilityProvider interface {

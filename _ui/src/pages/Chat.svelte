@@ -138,11 +138,11 @@
   } from '@/lib/api/media';
   import ConversationList from '@/lib/components/playground/ConversationList.svelte';
   import ShareDialog from '@/lib/components/playground/ShareDialog.svelte';
-  import { X, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight } from 'lucide-svelte';
+  import { X, Check, SquareTerminal, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight } from 'lucide-svelte';
   import { onDestroy, untrack, tick } from 'svelte';
   import { push, router } from 'svelte-spa-router';
   import { callDeveloperTool, listDeveloperTools, type DeveloperToolDef } from '@/lib/api/developer-spaces';
-  import { developerApprovalFor, developerCallNeedsApproval, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperResult } from '@/lib/helper/chat-developer';
+  import { DEVELOPER_MODES, developerApprovalFor, developerCallNeedsApproval, developerCommandRisk, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperMode, parseDeveloperResult, type DeveloperMode } from '@/lib/helper/chat-developer';
   import { developerFileLink } from '@/lib/helper/developer-space';
   import { FEATURE_DEVELOPER_SPACES } from '@/lib/api/features';
   import VoiceInput from '@/lib/components/VoiceInput.svelte';
@@ -222,6 +222,8 @@
     name: string;
     command: string;
     project: string;
+    /** In auto mode: why this command still asks. */
+    reason: string;
     resolve: (answer: 'once' | 'always' | 'deny') => void;
   }
 
@@ -571,6 +573,8 @@
   let maxIterations = $state(0);
   let developerProject = $state('');
   let developerApprovals = $state<string[]>([]);
+  /** How shell commands are approved in this conversation; never in presets. */
+  let developerMode = $state<DeveloperMode>('ask');
   let developerToolDefs = $state<DeveloperToolDef[]>([]);
   let developerSpaceStatus = $state<{ status: string; execution_suspended: boolean } | null>(null);
   let developerToolsError = $state('');
@@ -1335,6 +1339,7 @@
       // Per conversation: presets and account defaults never carry these.
       ...(developerProject ? { developer_project: developerProject } : {}),
       ...(developerApprovals.length ? { developer_approvals: [...developerApprovals] } : {}),
+      ...(developerMode !== 'ask' ? { developer_mode: developerMode } : {}),
       ...(backgroundMode ? { background: true } : {}),
       ...(warmCache ? { warm_cache: true } : {}),
       ...(appliedPresetId ? { preset_id: appliedPresetId } : {}),
@@ -1349,6 +1354,7 @@
     warmCache = c.warm_cache === true;
     developerProject = typeof c.developer_project === 'string' ? c.developer_project : '';
     developerApprovals = names(c.developer_approvals);
+    developerMode = parseDeveloperMode(c.developer_mode);
     appliedPresetId = typeof c.preset_id === 'string' ? c.preset_id : '';
     cacheWarmer.reset();
     applySetup(normalizeWorkbenchSetup({ ...c, model: selectedModel, system_prompt: systemPrompt }));
@@ -1543,6 +1549,7 @@
     pendingDeveloperApproval = null;
     developerProject = '';
     developerApprovals = [];
+    developerMode = 'ask';
     storedQuestionCallId = '';
     subagents = [];
     turnSubagents = [];
@@ -2828,15 +2835,16 @@
   async function executeDeveloperTool(tc: ToolCall, args: Record<string, any>, turn: TurnContext): Promise<string> {
     const name = tc.function.name;
     const project = typeof args.project === 'string' ? args.project : developerProject;
-    if (developerCallNeedsApproval(name, args, developerApprovals)) {
+    if (developerCallNeedsApproval(name, args, developerApprovals, developerMode)) {
       const command = name === 'dev_bash_kill' ? `stop background job ${String(args.job_id ?? '')}` : String(args.command ?? '');
+      const reason = developerMode === 'auto' ? developerCommandRisk(command) : '';
       const signal = turn.controller.signal;
       const answer = await new Promise<'once' | 'always' | 'deny'>((resolve, reject) => {
         const cancel = () => { pendingDeveloperApproval = null; reject(new DOMException('Approval cancelled', 'AbortError')); };
         if (signal.aborted) { cancel(); return; }
         signal.addEventListener('abort', cancel, { once: true });
         pendingDeveloperApproval = {
-          callId: tc.id, name, command, project,
+          callId: tc.id, name, command, project, reason,
           resolve: value => { signal.removeEventListener('abort', cancel); pendingDeveloperApproval = null; resolve(value); },
         };
         scrollToBottom();
@@ -2844,7 +2852,9 @@
       turnLifecycle.assert(turn);
       if (answer === 'deny') return 'Error: the user did not allow this command. Ask what to do instead, or continue without it.';
       if (answer === 'always' && name === 'dev_bash') {
-        const grant = developerApprovalFor(command);
+        // Auto mode asked because this exact command is risky, so a prefix
+        // grant ("git *") would wave through every other risky git command.
+        const grant = developerMode === 'auto' ? command.trim() : developerApprovalFor(command);
         if (!developerApprovals.includes(grant)) developerApprovals = [...developerApprovals, grant];
         scheduleSettingsSave();
       }
@@ -2874,6 +2884,19 @@
   function forgetDeveloperApproval(grant: string) {
     developerApprovals = developerApprovals.filter(g => g !== grant);
     scheduleSettingsSave();
+  }
+
+  function setDeveloperMode(mode: DeveloperMode) {
+    if (mode === developerMode) return;
+    if (mode === 'all' && !confirm('Allow all commands in this chat?\n\nThe model will run any shell command in your Developer Space without asking, including git push with your SSH keys and deleting files. Your space is isolated from the AT server, but not from anything your keys and tokens can reach.')) return;
+    developerMode = mode;
+    scheduleSettingsSave();
+  }
+
+  /** Composer status line: cycles ask → auto → all, confirming allow-all. */
+  function cycleDeveloperMode() {
+    const order: DeveloperMode[] = ['ask', 'auto', 'all'];
+    setDeveloperMode(order[(order.indexOf(developerMode) + 1) % order.length]);
   }
 
   /**
@@ -5225,8 +5248,8 @@
         <div class="shrink-0 border-b border-dark-border px-4 py-3">
           <div class="flex items-center justify-between gap-3 mb-1.5">
             <div class="min-w-0">
-              <h2 class="text-sm font-medium text-dark-text">Workbench Preset</h2>
-              <p class="text-dark-text-muted">Save or replace the complete setup shown below.</p>
+              <h2 class="text-sm font-medium text-dark-text">Presets</h2>
+              <p class="text-dark-text-muted">Click a preset to apply it, or save the setup shown below.</p>
             </div>
             <div class="flex shrink-0 items-center gap-2">
               {#if activePresetId}
@@ -5241,6 +5264,64 @@
               </button>
             </div>
           </div>
+          <!-- The saved presets themselves. Without this list the header only
+               offered a save form, so presets could be applied from the
+               composer palette but never seen where they are managed. -->
+          {#if presets.length > 0 || customSetup}
+            <div class="mb-2 max-h-36 space-y-1.5 overflow-y-auto">
+              {#each [
+                { label: 'My presets', items: personalPresets },
+                { label: 'Workspace', items: workspacePresets },
+              ] as group}
+                {#if group.items.length > 0}
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="w-20 shrink-0 text-xs text-dark-text-muted">{group.label}</span>
+                    {#each group.items as preset (preset.id)}
+                      {@const active = activePresetId === preset.id}
+                      <button
+                        onclick={() => applyPreset(preset.id)}
+                        aria-pressed={active}
+                        title={active
+                          ? `"${preset.name}" is the current setup`
+                          : `Apply "${preset.name}" to this conversation${preset.scope === 'workspace' && !preset.can_edit ? ' (shared by a teammate)' : ''}`}
+                        class={[
+                          'flex max-w-56 items-center gap-1 border px-2 py-1 text-xs focus-visible:outline-2 focus-visible:outline-accent',
+                          active
+                            ? 'border-accent bg-dark-elevated text-dark-text'
+                            : 'border-dark-border-subtle text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text',
+                        ]}
+                      >
+                        {#if active}<Check size={12} class="shrink-0 text-accent" />{/if}
+                        <span class="truncate">{preset.name}</span>
+                        {#if preset.model}<span class="hidden truncate text-dark-text-faint sm:inline">· {preset.model.split('/').pop()}</span>{/if}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              {/each}
+              {#if customSetup}
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="w-20 shrink-0 text-xs text-dark-text-muted">Unsaved</span>
+                  <button
+                    onclick={restoreCustomSetup}
+                    aria-pressed={onCustomSetup}
+                    title="Return to the setup you had before applying a preset"
+                    class={[
+                      'flex items-center gap-1 border px-2 py-1 text-xs focus-visible:outline-2 focus-visible:outline-accent',
+                      onCustomSetup
+                        ? 'border-accent bg-dark-elevated text-dark-text'
+                        : 'border-dashed border-dark-border-subtle text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text',
+                    ]}
+                  >
+                    {#if onCustomSetup}<Check size={12} class="shrink-0 text-accent" />{/if}
+                    My unsaved setup
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {:else}
+            <p class="mb-2 text-xs text-dark-text-muted">No presets yet. Name the current setup below to save it.</p>
+          {/if}
           <div class="flex flex-wrap gap-2">
             <select
               bind:value={presetSaveScope}
@@ -5548,7 +5629,7 @@
           <div role="group" aria-label="Developer Space tools" class="block space-y-3">
             <label class="flex items-start gap-2 text-xs text-dark-text">
               <input type="checkbox" class="mt-0.5" checked={developerTools} onchange={e => setDeveloperTools(e.currentTarget.checked)} />
-              <span>Work in my Developer Space <span class="text-dark-text-muted">— the model gets dev_* tools that clone, read, search, edit and commit files in your own persistent container. File edits run directly and show a diff; each shell command asks you first. Pushing stays on the Developer Spaces page.</span></span>
+              <span>Work in my Developer Space <span class="text-dark-text-muted">— the model gets dev_* tools that clone, read, search, edit and commit files in your own persistent container. File edits run directly and show a diff; shell commands follow the approval mode below. Pushing has no tool of its own.</span></span>
             </label>
             {#if developerTools}
               <label class="block text-xs text-dark-text-muted">Project for this chat
@@ -5566,6 +5647,27 @@
               {:else if developerSpaceStatus && (developerSpaceStatus.status !== 'ready' || developerSpaceStatus.execution_suspended)}
                 <p role="status" class="text-xs text-[var(--oc-peach)]">Your Developer Space is not running, so these tools will fail until you <a href="#/developer-spaces" class="underline underline-offset-2">start it</a>.</p>
               {/if}
+              <div role="radiogroup" aria-label="Shell command approval" class="text-xs">
+                <p class="text-dark-text-muted">Shell commands in this chat</p>
+                <div class="mt-1 flex flex-wrap gap-1.5">
+                  {#each DEVELOPER_MODES as mode}
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={developerMode === mode.id}
+                      onclick={() => setDeveloperMode(mode.id)}
+                      title={mode.description}
+                      class={[
+                        'border px-2.5 py-1 focus-visible:outline-2 focus-visible:outline-accent',
+                        developerMode === mode.id
+                          ? mode.id === 'all' ? 'border-[var(--oc-red)] bg-dark-elevated text-[var(--oc-red)]' : 'border-accent bg-dark-elevated text-dark-text'
+                          : 'border-dark-border-subtle text-dark-text-secondary hover:bg-dark-elevated',
+                      ]}
+                    >{mode.label}</button>
+                  {/each}
+                </div>
+                <p class={['mt-1', developerMode === 'all' ? 'text-[var(--oc-red)]' : 'text-dark-text-muted']}>{DEVELOPER_MODES.find(m => m.id === developerMode)?.description}</p>
+              </div>
               {#if developerApprovals.length}
                 <div class="text-xs">
                   <p class="text-dark-text-muted">Commands allowed without asking in this chat:</p>
@@ -6358,6 +6460,17 @@
             class="shrink-0 text-dark-text-muted hover:text-dark-text hover:underline underline-offset-4 focus-visible:outline-1 focus-visible:outline-accent"
           >{effectiveReasoningEffort || 'default'}</button>
         {/if}
+        {#if developerTools && developerAvailable}
+          <button
+            onclick={cycleDeveloperMode}
+            aria-label={`Shell commands: ${DEVELOPER_MODES.find(m => m.id === developerMode)?.label}. Click to change.`}
+            title={`Shell commands: ${DEVELOPER_MODES.find(m => m.id === developerMode)?.label}\n${DEVELOPER_MODES.find(m => m.id === developerMode)?.description}\nClick to switch ask → auto → allow all.`}
+            class={[
+              'shrink-0 inline-flex items-center gap-1 hover:underline underline-offset-4 focus-visible:outline-1 focus-visible:outline-accent',
+              developerMode === 'all' ? 'text-[var(--oc-red)]' : developerMode === 'auto' ? 'text-[var(--oc-peach)]' : 'text-dark-text-muted hover:text-dark-text',
+            ]}
+          ><SquareTerminal size={13} aria-hidden="true" />{developerMode === 'all' ? 'allow all' : developerMode === 'auto' ? 'auto' : 'ask'}</button>
+        {/if}
         {#if backgroundRunsOn}
           <button
             onclick={() => openWorkbench('chat')}
@@ -6436,11 +6549,12 @@
   {#snippet developerApprovalPrompt(request: PendingDeveloperApproval)}
     <div role="group" aria-label="Command approval" class="my-2 w-full border-l-2 border-[var(--oc-peach)] bg-dark-surface px-4 py-3">
       <p class="text-sm text-dark-text">Run this command in your Developer Space{request.project ? ` (${request.project})` : ''}?</p>
+      {#if request.reason}<p class="mt-1 text-xs text-[var(--oc-peach)]">Auto mode asks because this command {request.reason}.</p>{/if}
       <pre class="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words bg-dark-base px-3 py-2 text-xs text-dark-text">{request.command}</pre>
       <div class="mt-3 flex flex-wrap gap-2">
         <button type="button" onclick={() => request.resolve('once')} class="px-3 py-1.5 text-xs bg-accent text-dark-base hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-accent">Allow</button>
         {#if request.name === 'dev_bash'}
-          <button type="button" onclick={() => request.resolve('always')} class="border border-dark-border-subtle px-3 py-1.5 text-xs text-dark-text-secondary hover:bg-dark-elevated focus-visible:outline-2 focus-visible:outline-accent" title="Commands chained with && ; | or $( ) still ask">Always allow {developerApprovalFor(request.command)} in this chat</button>
+          <button type="button" onclick={() => request.resolve('always')} class="border border-dark-border-subtle px-3 py-1.5 text-xs text-dark-text-secondary hover:bg-dark-elevated focus-visible:outline-2 focus-visible:outline-accent" title={request.reason ? 'Only this exact command' : 'Commands chained with && ; | or $( ) still ask'}>{request.reason ? 'Always allow this exact command in this chat' : `Always allow ${developerApprovalFor(request.command)} in this chat`}</button>
         {/if}
         <button type="button" onclick={() => request.resolve('deny')} class="border border-dark-border-subtle px-3 py-1.5 text-xs text-dark-text-secondary hover:text-red-400 hover:bg-dark-elevated focus-visible:outline-2 focus-visible:outline-accent">Deny</button>
       </div>

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/internal/service/container"
 )
 
 func TestDeveloperContainerConfigHostLimits(t *testing.T) {
@@ -23,7 +24,7 @@ func TestDeveloperContainerConfigHostLimits(t *testing.T) {
 			if err := space.Validate(); err != nil {
 				t.Fatalf("validate: %v", err)
 			}
-			cfg := developerContainerConfig(space, developerHome{})
+			cfg := developerContainerConfig(space, developerHome{}, container.RuntimeCapabilities{})
 			if cfg.CPU != tt.wantCPU || cfg.Memory != tt.wantMemory {
 				t.Fatalf("got cpu %q memory %q, want %q %q", cfg.CPU, cfg.Memory, tt.wantCPU, tt.wantMemory)
 			}

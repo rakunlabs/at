@@ -14,6 +14,7 @@
     updateDeveloperSpace, uploadDeveloperFile, writeDeveloperFile, DEFAULT_DEVELOPER_IMAGE,
     type DeveloperFileEntry, type DeveloperSearchMatch, type DeveloperSpace,
   } from '@/lib/api/developer-spaces';
+  import { dockerInsideAllowed, isolationDescription, isolationOptions, type DeveloperIsolation } from '@/lib/helper/developer-isolation';
   import FileTree from '@/lib/components/developer/FileTree.svelte';
   import CodeEditor from '@/lib/components/developer/CodeEditor.svelte';
   import GitPanel from '@/lib/components/developer/GitPanel.svelte';
@@ -71,7 +72,10 @@
   let runtimeConnected = $state(false);
   let settingsOpen = $state(false);
   let settingsSaving = $state(false);
-  let settingsForm = $state({ image: '', cpu: '', memory: '', diskGiB: '', format: true });
+  let settingsForm = $state<{ image: string; cpu: string; memory: string; diskGiB: string; format: boolean; isolation: DeveloperIsolation; dockerInside: boolean }>({ image: '', cpu: '', memory: '', diskGiB: '', format: true, isolation: '', dockerInside: false });
+  const isolationChoices = $derived(isolationOptions(space?.runtime));
+  const storedIsolation = $derived<DeveloperIsolation>((space?.config?.isolation ?? '') as DeveloperIsolation);
+  const selectedIsolation = $derived(isolationChoices.find(option => option.id === settingsForm.isolation));
   let uploadInput: HTMLInputElement;
   let uploadFolder = '';
   /** A file Chats asked to open; opened once the runtime is attached. */
@@ -182,6 +186,8 @@
       memory: space.memory_limit || '',
       diskGiB: space.disk_limit_bytes ? String(+(space.disk_limit_bytes / 2 ** 30).toFixed(2)) : '',
       format: !space.config?.disable_formatter,
+      isolation: (space.config?.isolation ?? '') as DeveloperIsolation,
+      dockerInside: !!space.config?.docker_inside,
     };
     settingsOpen = true;
   }
@@ -195,15 +201,18 @@
       return;
     }
     // Only container settings need a restart; the formatter switch does not.
+    const dockerInside = dockerInsideAllowed(settingsForm.isolation) && settingsForm.dockerInside;
+    const isolationChanged = settingsForm.isolation !== storedIsolation || dockerInside !== !!space.config?.docker_inside;
     const containerChanged = settingsForm.image.trim() !== (space.image || '') || settingsForm.cpu.trim() !== (space.cpu_limit || '')
-      || settingsForm.memory.trim() !== (space.memory_limit || '') || diskBytes !== (space.disk_limit_bytes || 0);
+      || settingsForm.memory.trim() !== (space.memory_limit || '') || diskBytes !== (space.disk_limit_bytes || 0) || isolationChanged;
     const running = space.status === 'ready' && containerChanged;
     if (running && dirty.size && !confirm('Applying these settings restarts the container. You have unsaved files; continue? Unsaved edits stay in the editor.')) return;
     settingsSaving = true;
     try {
       space = await updateDeveloperSpace({
         image: settingsForm.image.trim(), cpu_limit: settingsForm.cpu.trim(), memory_limit: settingsForm.memory.trim(),
-        disk_limit_bytes: diskBytes, config: { ...space.config, disable_formatter: !settingsForm.format },
+        disk_limit_bytes: diskBytes,
+        config: { ...space.config, disable_formatter: !settingsForm.format, isolation: settingsForm.isolation, docker_inside: dockerInside },
       });
       settingsOpen = false;
       if (running) {
@@ -706,6 +715,37 @@
           Add tools from the terminal. Installed packages stay while the container is stopped and are lost when the image or limits change; files in <code class="font-mono">/workspace</code> are kept.
         {/if}
       </p>
+      <div role="group" aria-label="Isolation" class="mt-2 border-t border-dark-border pt-2">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span class="text-dark-text-muted">Isolation</span>
+          {#each isolationChoices as option (option.id)}
+            {@const selectable = option.available || option.id === storedIsolation}
+            <label class={['flex items-center gap-1.5', !selectable ? 'opacity-50' : '']} title={option.available ? '' : option.notice}>
+              <input type="radio" name="isolation" checked={settingsForm.isolation === option.id} disabled={!selectable} onchange={() => (settingsForm.isolation = option.id)} />{option.label}
+            </label>
+          {/each}
+          <label class={['flex items-center gap-1.5', !dockerInsideAllowed(settingsForm.isolation) ? 'opacity-50' : '']} title={dockerInsideAllowed(settingsForm.isolation) ? 'Run a Docker daemon inside this space' : 'Needs Sysbox or microVM isolation'}>
+            <input type="checkbox" bind:checked={settingsForm.dockerInside} disabled={!dockerInsideAllowed(settingsForm.isolation)} />Docker inside
+          </label>
+        </div>
+        <p class="mt-1 text-dark-text-muted">
+          {#if selectedIsolation && !selectedIsolation.available}
+            <span class="text-[var(--oc-red)]">This space uses {selectedIsolation.label} isolation, but the server does not offer it now, so the space cannot start. {selectedIsolation.notice}</span>
+          {:else}
+            {isolationDescription(settingsForm.isolation)}
+            {#if dockerInsideAllowed(settingsForm.isolation) && settingsForm.dockerInside}
+              Docker inside: install Docker in the image or from the terminal (for example <code class="font-mono">apt install docker.io</code>), then start it with <code class="font-mono">dockerd &amp;</code>. Images and containers are kept in a separate volume across restarts and are deleted with the space.
+            {/if}
+          {/if}
+        </p>
+        {#if isolationChoices.some(option => option.id && !option.available)}
+          <p class="mt-1 text-dark-text-faint">
+            {#each isolationChoices.filter(option => option.id && !option.available) as option}
+              <span class="block">{option.label}: {option.notice}</span>
+            {/each}
+          </p>
+        {/if}
+      </div>
       <HomeSettings running={space.status === 'ready'} onrestart={restartForHome} />
     </form>
   {/if}

@@ -42,6 +42,34 @@ type DeveloperSpaceConfig struct {
 	// DisableFormatter turns off formatting files after Developer Space tools
 	// edit them from Chats.
 	DisableFormatter bool `json:"disable_formatter,omitempty"`
+	// Isolation is "" (a container sharing the host kernel), "microvm" (Kata
+	// Containers: the space gets its own kernel) or "sysbox" (Sysbox: a user
+	// namespace with virtualised procfs/sysfs, still the host kernel). Each is
+	// available only when the sandbox backend reports that runtime.
+	Isolation string `json:"isolation,omitempty"`
+	// DockerInside lets the space run its own Docker daemon. It requires
+	// microVM or Sysbox isolation, because dockerd needs privileges that would
+	// apply to the host in an ordinary container.
+	DockerInside bool `json:"docker_inside,omitempty"`
+}
+
+// DeveloperIsolationMicroVM gives a space its own kernel (Kata Containers).
+const DeveloperIsolationMicroVM = "microvm"
+
+// DeveloperIsolationSysbox runs a space under Sysbox: root inside maps to an
+// unprivileged host user, without hardware virtualization.
+const DeveloperIsolationSysbox = "sysbox"
+
+func (c DeveloperSpaceConfig) Validate() error {
+	switch c.Isolation {
+	case "", DeveloperIsolationMicroVM, DeveloperIsolationSysbox:
+	default:
+		return errors.New(`config.isolation must be empty, "microvm" or "sysbox"`)
+	}
+	if c.DockerInside && c.Isolation == "" {
+		return errors.New("docker inside a space needs microVM or Sysbox isolation")
+	}
+	return nil
 }
 
 type DeveloperSpace struct {
@@ -66,6 +94,9 @@ type DeveloperSpace struct {
 func (v DeveloperSpace) Validate() error {
 	if v.DiskLimitBytes < 0 {
 		return errors.New("disk_limit_bytes must not be negative")
+	}
+	if err := v.Config.Validate(); err != nil {
+		return err
 	}
 	if image := strings.TrimSpace(v.Image); image != "" && !ValidContainerImage(image) {
 		return errors.New("image must be a Docker image reference such as debian:13.8-slim")

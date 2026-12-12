@@ -32,11 +32,75 @@ export function developerCommandApproved(approvals: readonly string[], command: 
   return false;
 }
 
+/**
+ * How a conversation approves Developer Space commands. `ask` asks for every
+ * command an approval does not cover; `auto` runs commands unless they look
+ * risky; `all` never asks. Per conversation, never carried by presets.
+ */
+export type DeveloperMode = 'ask' | 'auto' | 'all';
+
+export const DEVELOPER_MODES: readonly { id: DeveloperMode; label: string; description: string }[] = [
+  { id: 'ask', label: 'Ask', description: 'Every shell command asks first, unless you allowed it for this chat.' },
+  { id: 'auto', label: 'Auto', description: 'Commands run without asking. Risky ones still ask: pushing or publishing, sudo, deleting outside the project, piping a download into a shell, rewriting Git history, remote shells.' },
+  { id: 'all', label: 'Allow all', description: 'Nothing asks. The model can run any command in your space, including git push with your keys.' },
+];
+
+export function parseDeveloperMode(value: unknown): DeveloperMode {
+  return value === 'auto' || value === 'all' ? value : 'ask';
+}
+
+// Each rule names why a command still asks in auto mode. They are a guard
+// against the obvious, not a sandbox: the container's limits are the boundary.
+const RISKY_COMMANDS: readonly [RegExp, string][] = [
+  [/\bgit\s+(?:\S+\s+)*push\b/, 'pushes to a remote'],
+  [/\bgit\s+(?:\S+\s+)*(?:reset\s+--hard|clean\s+-\S*f|filter-branch|filter-repo|branch\s+-D\b|reflog\s+expire|update-ref\s+-d)/, 'discards or rewrites Git history'],
+  [/\bgit\s+(?:\S+\s+)*(?:checkout|restore)\s+(?:--\s+)?\.(?:\s|$)/, 'discards uncommitted changes'],
+  [/(?:^|[\s;&|(])(?:sudo|su|doas)(?:\s|$)/, 'runs as another user'],
+  [/\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\b(?:curl|wget)\b[^|\n]*\|\s*(?:python\d?|node|perl|ruby)\b/, 'runs a downloaded script'],
+  [/(?:ba|z)?sh\s+<\(\s*(?:curl|wget)|\$\(\s*(?:curl|wget)/, 'runs a downloaded script'],
+  [/(?:^|[\s;&|(])(?:ssh|scp|sftp)(?:\s|$)|\brsync\b[^\n]*\s\S+:/, 'connects to another machine'],
+  [/(?:^|[\s;&|(])(?:dd|mkfs(?:\.\w+)?|shred|wipefs|fdisk|parted)(?:\s|$)|>\s*\/dev\/(?:sd|nvme|vd|hd)/, 'writes to disks directly'],
+  [/\b(?:npm|pnpm|yarn|cargo|gem|twine|poetry)\s+(?:\S+\s+)*publish\b|\bdocker\s+push\b|\bgh\s+(?:release|pr\s+merge|repo\s+(?:delete|edit))\b/, 'publishes outside the space'],
+  [/:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}/, 'is a fork bomb'],
+  [/\.ssh\/|\.gnupg\/|\.git-credentials|\.netrc/, 'touches credentials'],
+  [/\bchmod\s+(?:-\S+\s+)*[0-7]*7[0-7]{0,2}\s+\/(?:\s|$)|\bch(?:own|mod)\s+-\S*R\S*\s+\S+\s+\/(?:\s|$)/, 'changes permissions of the whole system'],
+];
+
+/** Paths an `rm` may not reach in auto mode: absolute, home, parent, or everything. */
+function riskyRemoval(command: string): boolean {
+  for (const match of command.matchAll(/(?:^|[\s;&|(])rm\s+([^;&|\n]*)/g)) {
+    const words = match[1].trim().split(/\s+/);
+    const recursive = words.some(w => /^-[a-zA-Z]*[rR]/.test(w) || w === '--recursive');
+    if (words.some(w => w === '--no-preserve-root')) return true;
+    for (const word of words) {
+      if (word.startsWith('-')) continue;
+      const path = word.replace(/^['"]|['"]$/g, '');
+      if (path.startsWith('/') || path.startsWith('~') || path.startsWith('$HOME') || path.split('/').includes('..')) return true;
+      if (recursive && (path === '*' || path === '.' || path === './' || path === '.*')) return true;
+    }
+  }
+  return false;
+}
+
+/** Why auto mode still asks for this command, or '' when it runs at once. */
+export function developerCommandRisk(command: string): string {
+  const text = command.trim();
+  if (!text) return '';
+  if (riskyRemoval(text)) return 'deletes outside the project';
+  for (const [pattern, reason] of RISKY_COMMANDS) if (pattern.test(text)) return reason;
+  // `eval` and a shell re-reading a variable hide the real command from the rules above.
+  if (/(?:^|[\s;&|(])eval\s|(?:ba|z)?sh\s+-c\s+["']?\$/.test(text)) return 'builds the command at run time';
+  return '';
+}
+
 /** Calls that need the reader's yes before they run. */
-export function developerCallNeedsApproval(name: string, args: Record<string, unknown>, approvals: readonly string[]): boolean {
-  if (name === 'dev_bash_kill') return true;
+export function developerCallNeedsApproval(name: string, args: Record<string, unknown>, approvals: readonly string[], mode: DeveloperMode = 'ask'): boolean {
+  if (mode === 'all') return false;
+  if (name === 'dev_bash_kill') return mode === 'ask';
   if (name !== 'dev_bash') return false;
-  return !developerCommandApproved(approvals, String(args.command ?? ''));
+  const command = String(args.command ?? '');
+  if (mode === 'auto') return developerCommandRisk(command) !== '' && !approvals.includes(command.trim());
+  return !developerCommandApproved(approvals, command);
 }
 
 const DIFF_OPEN = '\n\n<at-developer-diff>\n';

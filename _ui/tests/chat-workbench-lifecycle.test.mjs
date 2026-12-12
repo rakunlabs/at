@@ -25,7 +25,7 @@ export function fixture() {
   const FRONTEND_TOOL_NAMES = ['question', 'todo_read'];
   let models = ['p/first', 'p/saved'];
   let selectedModel = 'p/first', systemPrompt = '', reasoningEffort = '';
-  let selectedMCPSetNames = [], selectedSkillNames = [], enabledBuiltinTools = ['whoami'], enabledFrontendTools = [...FRONTEND_TOOL_NAMES], mcpCodeMode = false, developerTools = false, maxIterations = 0, developerProject = '', developerApprovals = [], pendingDeveloperApproval = null, warmCache = false, warmController = null;
+  let selectedMCPSetNames = [], selectedSkillNames = [], enabledBuiltinTools = ['whoami'], enabledFrontendTools = [...FRONTEND_TOOL_NAMES], mcpCodeMode = false, developerTools = false, maxIterations = 0, developerProject = '', developerApprovals = [], developerMode = 'ask', pendingDeveloperApproval = null, warmCache = false, warmController = null;
   const cacheWarmer = { activity() {}, reset() {}, destroy() {} };
   let showTodoPanel = false, legacyMcpUrls = [], legacyMcpHeaders = {};
   let accountDefaults = initialWorkbenchSetup(FRONTEND_TOOL_NAMES), setupRevision = 0, defaultsLoaded = false, disposed = false;
@@ -41,6 +41,7 @@ export function fixture() {
   // onDestroy also releases the navbar's panel controls and the scroll indicator.
   const storeNavbar = { chatPanels: {} };
   let scrollIndicatorTimer = null, searchTimer = null, searchGeneration = 0;
+  const parseDeveloperMode = v => (v === 'auto' || v === 'all' ? v : 'ask');
   const isBackgroundConfig = config => config?.background === true, backgroundAvailable = false, detachBackgroundRun = () => {}, attachBackgroundRun = async () => {};
   let settingsSaves = 0, discoveries = 0, resets = 0;
   let storedDefaults = { builtin_tools: ['whoami'] }, storedConversation;

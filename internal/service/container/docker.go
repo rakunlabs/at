@@ -23,7 +23,14 @@ import (
 // dockerDriver runs sandboxes through the docker CLI of the AT host, so
 // whatever DOCKER_HOST / docker context points at (a local, rootless or
 // remote daemon) is the backend.
-type dockerDriver struct{}
+type dockerDriver struct {
+	// The daemon's registered runtimes are read once per process and again
+	// after a miss at most every minute, so Kata installed later is noticed
+	// without asking the daemon on every page load.
+	runtimeMu      sync.Mutex
+	runtimeChecked time.Time
+	runtimes       isolationRuntimes
+}
 
 // NewDockerDriver returns the Docker CLI driver.
 func NewDockerDriver() Driver {
@@ -37,7 +44,87 @@ func newDockerDriver() *dockerDriver {
 func (d *dockerDriver) Name() string { return "docker" }
 
 func (d *dockerDriver) Capabilities() RuntimeCapabilities {
-	return RuntimeCapabilities{Backend: "docker", PreservesRootOnStop: true, PersistentHome: true, FileHelperPath: "/usr/local/bin/at-devfs"}
+	rt := d.isolationRuntimes(context.Background())
+	return RuntimeCapabilities{Backend: "docker", PreservesRootOnStop: true, PersistentHome: true, FileHelperPath: "/usr/local/bin/at-devfs",
+		MicroVMRuntime: rt.kata, MicroVMNotice: rt.kataNotice, SysboxRuntime: rt.sysbox, SysboxNotice: rt.sysboxNotice}
+}
+
+type isolationRuntimes struct {
+	kata, kataNotice, sysbox, sysboxNotice string
+}
+
+// isolationRuntimes reports the Kata and Sysbox runtimes the daemon has, or
+// why each is missing. `docker info` lists daemon.json runtimes; the Kata
+// containerd shim name (io.containerd.kata.v2) is usable without registration
+// when the shim binary is on the daemon host's PATH, which only that host can
+// tell, so it is accepted when the shim is found locally (the common
+// local-daemon case). Sysbox always registers itself in daemon.json.
+//
+// Results are cached; a miss is re-checked at most once a minute, so a runtime
+// installed later is noticed without asking the daemon on every page load.
+func (d *dockerDriver) isolationRuntimes(ctx context.Context) isolationRuntimes {
+	d.runtimeMu.Lock()
+	defer d.runtimeMu.Unlock()
+	complete := d.runtimes.kata != "" && d.runtimes.sysbox != ""
+	if !d.runtimeChecked.IsZero() && (complete || time.Since(d.runtimeChecked) < time.Minute) {
+		return d.runtimes
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	d.runtimeChecked = time.Now()
+	var rt isolationRuntimes
+	out, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{json .Runtimes}}").Output()
+	if err != nil {
+		rt.kataNotice = "Could not ask the Docker daemon which runtimes it has."
+		rt.sysboxNotice = rt.kataNotice
+		d.runtimes = rt
+		return rt
+	}
+	var runtimes map[string]json.RawMessage
+	_ = json.Unmarshal(out, &runtimes)
+
+	for _, name := range KataRuntimeNames {
+		if _, ok := runtimes[name]; ok {
+			rt.kata = name
+			break
+		}
+	}
+	if rt.kata == "" {
+		if _, err := exec.LookPath("containerd-shim-kata-v2"); err == nil {
+			if _, statErr := os.Stat("/dev/kvm"); statErr == nil {
+				rt.kata = "io.containerd.kata.v2"
+			} else {
+				rt.kataNotice = "Kata Containers is installed but /dev/kvm is missing; microVMs need hardware virtualization (nested virtualization on a cloud VM)."
+			}
+		} else {
+			rt.kataNotice = "Kata Containers is not installed on the Docker host. Install it and register the runtime to give each space its own kernel."
+		}
+	}
+
+	if _, ok := runtimes[SysboxRuntime]; ok {
+		rt.sysbox = SysboxRuntime
+	} else {
+		rt.sysboxNotice = "Sysbox is not installed on the Docker host. Install it (it registers the sysbox-runc runtime) to run Docker inside spaces without hardware virtualization."
+	}
+	d.runtimes = rt
+	return rt
+}
+
+// dockerInsideArgs prepares the sandbox for its own dockerd. With Kata it also
+// widens capabilities and profiles, which apply to the guest kernel. Sysbox
+// already gives root full capabilities inside the container's user namespace
+// and ignores AppArmor and custom seccomp profiles, so it only needs the
+// volume; adding the Kata flags there would be refused or meaningless.
+func dockerInsideArgs(scope, runtime string) []string {
+	args := []string{"-v", dockerEngineVolumeName(scope) + ":/var/lib/docker"}
+	if runtime == SysboxRuntime {
+		return args
+	}
+	args = append(args, "--cgroupns", "private", "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined")
+	for _, capability := range DockerDaemonCapabilities {
+		args = append(args, "--cap-add", capability)
+	}
+	return args
 }
 
 func validCapabilityName(name string) bool {
@@ -61,6 +148,7 @@ func dockerVolumeName(scope string) string    { return "at-space-" + scopeHash(s
 func dockerHomeVolumeName(scope string) string {
 	return "at-home-" + scopeHash(scope)
 }
+func dockerEngineVolumeName(scope string) string { return "at-docker-" + scopeHash(scope) }
 
 // dockerConfigLabel records the configuration a container was created with,
 // so a leftover container is resumed only when nothing has changed since.
@@ -78,8 +166,20 @@ func (d *dockerDriver) Create(ctx context.Context, scope string, cfg Config) (st
 	if strings.HasPrefix(image, "-") || strings.ContainsAny(image, " \t\r\n") {
 		return "", fmt.Errorf("invalid image reference %q", image)
 	}
+	if cfg.Runtime != "" && !IsIsolatingRuntime(cfg.Runtime) {
+		switch cfg.Runtime {
+		case MissingVMRuntime:
+			return "", errors.New("this space uses microVM isolation, but the Docker host has no Kata Containers runtime; install it or switch the space back to container isolation")
+		case MissingSysboxRuntime:
+			return "", errors.New("this space uses Sysbox isolation, but the Docker host has no sysbox-runc runtime; install Sysbox or switch the space back to container isolation")
+		}
+		return "", fmt.Errorf("unsupported container runtime %q", cfg.Runtime)
+	}
+	if cfg.DockerInside && !IsIsolatingRuntime(cfg.Runtime) {
+		return "", errors.New("docker inside a space needs microVM (Kata) or Sysbox isolation")
+	}
 
-	if cfg.PreferRootless {
+	if cfg.PreferRootless && cfg.Runtime == "" {
 		// Rootless Docker is recommended, not required: a rootful daemon still
 		// gets the dropped capabilities, no-new-privileges and quotas below.
 		rootless, err := dockerIsRootless(ctx)
@@ -99,14 +199,33 @@ func (d *dockerDriver) Create(ctx context.Context, scope string, cfg Config) (st
 		"--label", "at.scope.hash=" + scopeHash(scope),
 		"--label", "at.managed=true",
 		"--label", "at.config=" + configLabel,
-		"--cap-drop", "ALL",
-		"--security-opt", "no-new-privileges",
+	}
+	if cfg.Runtime != "" {
+		args = append(args, "--runtime", cfg.Runtime)
+	}
+	sysbox := cfg.Runtime == SysboxRuntime
+	if !sysbox {
+		// Sysbox always runs root in its own user namespace with every
+		// capability scoped to it; by default it ignores the capability list
+		// anyway, and when configured to honour it, dropping them would break
+		// the system software (dockerd) it exists to run.
+		args = append(args, "--cap-drop", "ALL")
+	}
+	if cfg.DockerInside {
+		// dockerd starts containers itself, and setuid binaries inside them
+		// must work; the guest kernel (Kata) or the user namespace (Sysbox)
+		// is the boundary here.
+		args = append(args, dockerInsideArgs(scope, cfg.Runtime)...)
+	} else {
+		args = append(args, "--security-opt", "no-new-privileges")
 	}
 	for _, capability := range cfg.CapAdd {
 		if !validCapabilityName(capability) {
 			return "", fmt.Errorf("invalid capability %q", capability)
 		}
-		args = append(args, "--cap-add", capability)
+		if !sysbox {
+			args = append(args, "--cap-add", capability)
+		}
 	}
 	pids := cfg.PidsLimit
 	if pids <= 0 {
@@ -329,6 +448,9 @@ func (d *dockerDriver) Purge(ctx context.Context, scope string) error {
 	}
 	if output, err := exec.CommandContext(ctx, "docker", "volume", "rm", dockerVolumeName(scope)).CombinedOutput(); err != nil && !strings.Contains(string(output), "No such volume") {
 		return fmt.Errorf("remove managed volume: %s: %w", strings.TrimSpace(string(output)), err)
+	}
+	if output, err := exec.CommandContext(ctx, "docker", "volume", "rm", dockerEngineVolumeName(scope)).CombinedOutput(); err != nil && !strings.Contains(string(output), "No such volume") {
+		return fmt.Errorf("remove docker engine volume: %s: %w", strings.TrimSpace(string(output)), err)
 	}
 	return nil
 }

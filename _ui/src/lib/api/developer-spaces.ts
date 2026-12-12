@@ -3,13 +3,17 @@ import { authFetch, workspaceTransport } from './transport';
 
 const api = axios.create({ baseURL: 'api/v1' });
 
-export interface DeveloperSpaceConfig { disable_formatter?: boolean }
+export interface DeveloperSpaceConfig { disable_formatter?: boolean; isolation?: '' | 'microvm' | 'sysbox'; docker_inside?: boolean }
 
 export const DEFAULT_DEVELOPER_IMAGE = 'debian:13.8-slim';
 
 export interface DeveloperRuntime {
   backend: string; preserves_root_on_stop: boolean; persistent_home: boolean;
   multi_replica: boolean; notice?: string;
+  /** Kata runtime the server uses for microVM spaces; empty when unavailable. */
+  microvm_runtime?: string; microvm_notice?: string;
+  /** "sysbox-runc" when Sysbox is available; otherwise sysbox_notice says why. */
+  sysbox_runtime?: string; sysbox_notice?: string;
 }
 
 export interface DeveloperSpace {
