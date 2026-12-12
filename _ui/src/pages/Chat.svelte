@@ -1,5 +1,8 @@
 <script lang="ts">
   import ToolActivity from '@/lib/components/ToolActivity.svelte';
+  import SubagentView from '@/lib/components/playground/SubagentView.svelte';
+  import { getChatSubagent, linkChatSubagents, listChatSubagentAgents, listChatSubagents, markChatSubagentsReported, startChatSubagent, stopChatSubagent, type ChatSubagentAgent, type ChatSubagentRun } from '@/lib/api/chat-subagents';
+  import { GENERAL_SUBAGENT, SUBAGENT_TOOL, SUBAGENT_TOOL_PLACEHOLDER, backgroundReport, backgroundStartedResult, foregroundResult, orderSubagents, parseBackgroundReport, subagentElapsed, subagentIdFrom, subagentStatusLabel, subagentTerminal, subagentTitle, subagentToolDefinition } from '@/lib/helper/chat-subagents';
   import BindingApproval from '@/lib/components/BindingApproval.svelte';
   import { bindingRequestFromResult } from '@/lib/helper/binding-approval';
   import { toolResultsByMessage } from '@/lib/helper/tool-activity';
@@ -384,6 +387,10 @@
     },
   ];
 
+  // The subagent tool is offered among the Chat tools; its definition (the
+  // agent list) is filled in at discovery.
+  FRONTEND_TOOLS.push(SUBAGENT_TOOL_PLACEHOLDER);
+
   /** Names of frontend tools for quick lookup. */
   const FRONTEND_TOOL_NAMES = FRONTEND_TOOLS.map(t => t.function.name);
 
@@ -398,7 +405,7 @@
   /** '' leaves the provider's default reasoning behaviour untouched. */
   let reasoningEffort = $state('');
   /** Adapter type and per-model efforts per provider reference. */
-  let providerReasoning = $state<Record<string, { type: string; efforts?: Record<string, string[]>; capabilities?: Record<string, { input_modalities?: string[] }> }>>({});
+  let providerReasoning = $state<Record<string, { type: string; efforts?: Record<string, string[]>; capabilities?: Record<string, { input_modalities?: string[] }>; contextWindows?: Record<string, number> }>>({});
   let systemPrompt = $state('');
   let userInput = $state('');
   // Large pastes appear as `[Pasted ~N lines]` and expand when sent.
@@ -412,6 +419,25 @@
   let turnArtifacts = $state<SkillRunArtifact[]>([]);
   /** Stored types rendered as <img>; every other delivered file is a card. */
   const INLINE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+  /**
+   * Subagents of this conversation (or of the unsaved chat), newest state
+   * from the server. turnSubagents are the ones the current turn started and
+   * has not yet reported to the model.
+   */
+  let subagents = $state<ChatSubagentRun[]>([]);
+  let turnSubagents = $state<string[]>([]);
+  /** The child shown in place of the transcript; '' = the conversation. */
+  let focusedSubagentId = $state('');
+  /** The ↓ picker over the composer. */
+  let subagentPickerOpen = $state(false);
+  let subagentPickerIndex = $state(0);
+  let subagentAgents = $state<ChatSubagentAgent[]>([]);
+  let subagentNow = $state(Date.now());
+  /** Tool call ID → run ID, so a running call row can open its child. */
+  let subagentCalls = $state<Record<string, string>>({});
+  let orderedSubagents = $derived(orderSubagents(subagents));
+  let runningSubagents = $derived(subagents.filter(r => !subagentTerminal(r.status)));
+  let focusedSubagent = $derived(subagents.find(r => r.id === focusedSubagentId) ?? null);
   const LOAD_SKILL_TOOL = 'load_skill';
   const RUN_STATUS_TOOL = 'agent_run_status';
   /** Assistant messages shown as raw text instead of rendered markdown, by index. */
@@ -1259,6 +1285,13 @@
     const { provider_key, model } = splitModel(selectedModel);
     return providerReasoning[provider_key]?.capabilities?.[model]?.input_modalities as InputModality[] | undefined;
   });
+  /** Configured context window of the selected model; 0 = unknown. */
+  let contextWindow = $derived.by(() => {
+    const { provider_key, model } = splitModel(selectedModel);
+    return providerReasoning[provider_key]?.contextWindows?.[model] ?? 0;
+  });
+  /** Share of the context window the latest prompt used; null when unknown. */
+  let contextUsage = $derived(contextWindow > 0 && contextTokens > 0 ? Math.round((contextTokens / contextWindow) * 100) : null);
   /** Pending attachments the selected model cannot read. */
   let pendingRefusals = $derived(pendingImages.map(a => attachmentRefusal(a, acceptedInputs)).filter(Boolean));
 
@@ -1380,6 +1413,50 @@
 
   function mergeConversation(c: PlaygroundConversation) {
     conversations = sortPlaygroundConversations([c, ...conversations.filter(x => x.id !== c.id)]);
+    if (searchQuery) searchResults = searchResults.map(x => (x.id === c.id ? c : x));
+  }
+
+  // ─── Conversation search ───
+  // Searches titles on the server so conversations that were never paged in
+  // are found too. Results live beside the browsing list, which keeps its
+  // pages and cursor for when the search is cleared. Loaded matches are shown
+  // at once while the request is debounced and in flight; a generation
+  // counter drops responses for a query that has since changed.
+  let searchInput = $state('');
+  let searchQuery = $state('');
+  let searchResults = $state<PlaygroundConversation[]>([]);
+  let searchCursor = $state('');
+  let searchLoading = $state(false);
+  let searchGeneration = 0;
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function searchConversations(query: string) {
+    const q = query.trim();
+    clearTimeout(searchTimer);
+    const generation = ++searchGeneration;
+    searchQuery = q;
+    searchCursor = '';
+    if (!q) { searchResults = []; searchLoading = false; return; }
+    const needle = q.toLowerCase();
+    searchResults = conversations.filter(c => (c.title || '').toLowerCase().includes(needle));
+    searchLoading = true;
+    searchTimer = setTimeout(() => { void fetchSearchPage(generation, false); }, 250);
+  }
+
+  async function fetchSearchPage(generation: number, more: boolean) {
+    if (more && (!searchCursor || searchLoading)) return;
+    searchLoading = true;
+    try {
+      const res = await listPlaygroundConversations({ limit: 50, q: searchQuery, before: more ? searchCursor : undefined });
+      if (generation !== searchGeneration) return;
+      const page = res.data ?? [];
+      searchResults = more ? sortPlaygroundConversations([...searchResults, ...page.filter(c => !searchResults.some(x => x.id === c.id))]) : page;
+      searchCursor = res.meta?.next_before ?? '';
+    } catch (e) {
+      if (generation === searchGeneration) addToast(playgroundErrorMessage(e, 'Failed to search conversations'), 'alert');
+    } finally {
+      if (generation === searchGeneration) searchLoading = false;
+    }
   }
 
   async function loadConversations(more = false) {
@@ -1415,15 +1492,19 @@
   }
 
   async function renameConversation(id: string, title: string) {
-    const previous = conversations.find(c => c.id === id);
+    const previous = conversations.find(c => c.id === id) ?? searchResults.find(c => c.id === id);
     conversations = conversations.map(c => (c.id === id ? { ...c, title } : c));
+    searchResults = searchResults.map(c => (c.id === id ? { ...c, title } : c));
     try {
       const updated = await patchPlaygroundConversation(id, { title });
       if (!updated) return;
       mergeConversation(updated);
       if (conversationId === id) conversation = updated;
     } catch (e) {
-      if (previous) conversations = conversations.map(c => (c.id === id ? previous : c));
+      if (previous) {
+        conversations = conversations.map(c => (c.id === id ? previous : c));
+        searchResults = searchResults.map(c => (c.id === id ? previous : c));
+      }
       addToast(playgroundErrorMessage(e, 'Failed to rename conversation'), 'alert');
     }
   }
@@ -1432,6 +1513,7 @@
     try {
       await deletePlaygroundConversation(id);
       conversations = conversations.filter(c => c.id !== id);
+      searchResults = searchResults.filter(c => c.id !== id);
       if (conversationId === id) push('/chats');
     } catch (e) {
       addToast(playgroundErrorMessage(e, 'Failed to delete conversation'), 'alert');
@@ -1462,6 +1544,10 @@
     developerProject = '';
     developerApprovals = [];
     storedQuestionCallId = '';
+    subagents = [];
+    turnSubagents = [];
+    focusedSubagentId = '';
+    subagentPickerOpen = false;
     contextTokens = 0;
     completionTokens = 0;
     totalTokens = 0;
@@ -1561,6 +1647,7 @@
       restoreContextTotals();
       if (c.forked_from_id) void loadParentTitle(c.forked_from_id);
       void loadBranches(id);
+      void loadSubagents(id, generation);
       void discoverTools();
       scrollToBottom(true);
       if (backgroundAvailable) void attachBackgroundRun(id, generation);
@@ -1620,8 +1707,30 @@
   // Move focus into the dialog when it opens: Escape is handled on the panel,
   // so a reader whose focus was still on the page behind it could not close
   // the thing covering the page.
+  // Closing gives focus back to where it was when the dialog opened (the
+  // composer for /tools and ctrl+,); without this it fell to <body> once the
+  // focused panel left the DOM. The composer is the fallback when that
+  // element is gone or disabled.
+  let workbenchReturnFocus: HTMLElement | null = null;
+  let workbenchWasOpen = false;
   $effect(() => {
-    if (showWorkbench) workbenchPanel?.focus();
+    if (showWorkbench) {
+      if (!workbenchWasOpen) untrack(() => {
+        const active = document.activeElement;
+        workbenchReturnFocus = active instanceof HTMLElement && active !== document.body ? active : null;
+      });
+      workbenchWasOpen = true;
+      workbenchPanel?.focus();
+      return;
+    }
+    if (!workbenchWasOpen) return;
+    workbenchWasOpen = false;
+    const target = untrack(() => workbenchReturnFocus);
+    workbenchReturnFocus = null;
+    tick().then(() => {
+      if (target?.isConnected && !(target as HTMLButtonElement).disabled) target.focus();
+      else composerInput?.focus();
+    });
   });
 
   $effect(() => {
@@ -1786,6 +1895,8 @@
     storeNavbar.chatPanels = null;
     detachBackgroundRun();
     if (scrollIndicatorTimer) clearTimeout(scrollIndicatorTimer);
+    clearTimeout(searchTimer);
+    searchGeneration++;
     turnLifecycle.invalidate();
     abortController?.abort();
     disposed = true;
@@ -1810,10 +1921,10 @@
       // Build full model list: provider_key/model
       const allModels: string[] = [];
       const groups: Array<{ label: string; models: string[] }> = [];
-      const reasoning: Record<string, { type: string; efforts?: Record<string, string[]>; capabilities?: Record<string, { input_modalities?: string[] }> }> = {};
+      const reasoning: typeof providerReasoning = {};
       for (const p of info.providers ?? []) {
         const reference = p.reference || p.key;
-        reasoning[reference] = { type: p.type, efforts: p.reasoning_efforts, capabilities: p.model_capabilities };
+        reasoning[reference] = { type: p.type, efforts: p.reasoning_efforts, capabilities: p.model_capabilities, contextWindows: p.context_windows };
         const providerModels: string[] = [];
         if (p.models && p.models.length > 0) {
           for (const m of p.models) {
@@ -2572,8 +2683,16 @@
 
       // 5. Add enabled frontend tools
       for (const toolName of frontendTools) {
-        const def = FRONTEND_TOOLS.find(t => t.function.name === toolName);
+        let def = FRONTEND_TOOLS.find(t => t.function.name === toolName);
         if (!def || newSourceMap[def.function.name]) continue;
+        if (toolName === SUBAGENT_TOOL) {
+          // The model chooses among the agents the reader may run.
+          try {
+            subagentAgents = await listChatSubagentAgents();
+            if (version !== toolDiscoveryVersion) return;
+          } catch { /* general stays available */ }
+          def = subagentToolDefinition(subagentAgents);
+        }
         newTools.push(def);
         newSourceMap[def.function.name] = { type: 'frontend' };
       }
@@ -2696,7 +2815,7 @@
       },
       local: (source, args) => executeLocalTool(source, tc.function.name, args, turn),
       extension: (source, args) => executeExtensionTool(source, tc.function.name, args, turn),
-      frontend: (_, args) => executeFrontendTool(tc.function.name, args),
+      frontend: (_, args) => tc.function.name === SUBAGENT_TOOL ? executeSubagentTool(tc, args, turn) : executeFrontendTool(tc.function.name, args),
       developer: (_, args) => executeDeveloperTool(tc, args, turn),
     });
   }
@@ -2812,6 +2931,192 @@
       return `## ${r.agent_name} (${r.run_id}) — ${r.status}\n${r.error ? `Error: ${r.error}` : r.result || '(no result)'}${files}${note}`;
     }).join('\n\n');
   }
+
+  // ─── Subagents ───
+
+  /** Keeps the local copy of a run current (insert or replace). */
+  function upsertSubagent(run: ChatSubagentRun) {
+    const index = subagents.findIndex(r => r.id === run.id);
+    subagents = index < 0 ? [...subagents, run] : subagents.map(r => (r.id === run.id ? run : r));
+  }
+
+  async function loadSubagents(id: string, generation: number) {
+    try {
+      const runs = await listChatSubagents({ conversation_id: id });
+      if (disposed || generation !== turnLifecycle.generation() || conversationId !== id) return;
+      subagents = runs;
+      for (const run of runs) if (!subagentTerminal(run.status)) void followSubagent(run.id, generation);
+    } catch { /* The transcript works without the list. */ }
+  }
+
+  /**
+   * Long-polls a running child until it is final, keeping the list and the
+   * activity line current. One follower per run.
+   */
+  const followedSubagents = new Set<string>();
+  async function followSubagent(id: string, generation: number) {
+    if (followedSubagents.has(id)) return;
+    followedSubagents.add(id);
+    try {
+      let after = subagents.find(r => r.id === id)?.event_count ?? 0;
+      for (let failures = 0; failures < 5;) {
+        if (disposed || generation !== turnLifecycle.generation()) return;
+        try {
+          const { run } = await getChatSubagent(id, { after, wait: 20 });
+          if (disposed || generation !== turnLifecycle.generation()) return;
+          failures = 0;
+          upsertSubagent(run);
+          after = run.event_count;
+          if (subagentTerminal(run.status)) return;
+        } catch {
+          failures++;
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+      }
+    } finally {
+      followedSubagents.delete(id);
+    }
+  }
+
+  /**
+   * The subagent tool. Foreground waits for the child's final reply; with
+   * background the call returns at once and the turn is told when it
+   * finishes (awaitSubagentReport), so a result never arrives into nothing.
+   */
+  async function executeSubagentTool(tc: ToolCall, args: Record<string, any>, turn: TurnContext): Promise<string> {
+    const signal = turn.controller.signal;
+    const prompt = String(args.prompt ?? '').trim();
+    if (!prompt) return 'Error: prompt is required';
+    const background = args.background === true;
+    const run = await startChatSubagent({
+      agent: String(args.agent ?? GENERAL_SUBAGENT),
+      description: String(args.description ?? ''),
+      prompt,
+      session_id: typeof args.session_id === 'string' && args.session_id.trim() ? args.session_id.trim() : undefined,
+      conversation_id: conversationId || undefined,
+      trace_id: turn.traceId,
+      model: turn.model,
+      timeout_seconds: Number.isInteger(args.timeout_seconds) && args.timeout_seconds > 0 ? args.timeout_seconds : undefined,
+      max_steps: Number.isInteger(args.max_steps) && args.max_steps > 0 ? args.max_steps : undefined,
+      setup: {
+        reasoning_effort: turn.reasoning || undefined,
+        mcp_sets: [...selectedMCPSetNames],
+        skills: [...selectedSkillNames],
+        builtin_tools: Object.entries(turn.sources).filter(([, source]) => source.type === 'builtin').map(([name]) => name),
+        mcp_code_mode: mcpCodeMode,
+        max_iterations: turn.maxIterations || undefined,
+      },
+    }, signal);
+    turnLifecycle.assert(turn);
+    upsertSubagent(run);
+    subagentCalls = { ...subagentCalls, [tc.id]: run.id };
+    void followSubagent(run.id, turn.generation);
+    if (background) {
+      turnSubagents = [...turnSubagents, run.id];
+      return backgroundStartedResult(run);
+    }
+    skillRunProgress = { ...skillRunProgress, [tc.id]: `${subagentTitle(run)} is working…` };
+    const final = await waitForSubagents([run.id], turn, () => {
+      const current = subagents.find(r => r.id === run.id);
+      if (current?.activity) skillRunProgress = { ...skillRunProgress, [tc.id]: `${subagentTitle(current)}: ${current.activity}` };
+    });
+    turnLifecycle.assert(turn);
+    const done = final.find(r => r.id === run.id)!;
+    if (done.artifacts?.length) turnArtifacts = [...turnArtifacts, ...done.artifacts];
+    void markChatSubagentsReported([run.id]).catch(() => {});
+    return foregroundResult(done);
+  }
+
+  /**
+   * Waits until every listed child is final (Stop aborts the wait and stops
+   * the children too). Returns them in their final state.
+   */
+  async function waitForSubagents(ids: string[], turn: TurnContext, onProgress?: () => void, any = false): Promise<ChatSubagentRun[]> {
+    const signal = turn.controller.signal;
+    const stop = () => { for (const id of ids) void stopChatSubagent(id).catch(() => {}); };
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      while (true) {
+        signal.throwIfAborted();
+        const finished = ids.map(id => subagents.find(r => r.id === id)).filter((r): r is ChatSubagentRun => !!r && subagentTerminal(r.status));
+        if (any ? finished.length > 0 : finished.length === ids.length) return finished;
+        const pending = ids.find(id => !finished.some(r => r.id === id))!;
+        const known = subagents.find(r => r.id === pending);
+        const { run } = await getChatSubagent(pending, { after: known?.event_count ?? 0, wait: 20 }, signal);
+        turnLifecycle.assert(turn);
+        upsertSubagent(run);
+        onProgress?.();
+      }
+    } finally {
+      signal.removeEventListener('abort', stop);
+    }
+  }
+
+  /**
+   * Before the turn can end: wait for the next background child to finish
+   * and build the report the model continues from (finished children plus
+   * the ones still running, as OpenCode reports them).
+   */
+  async function awaitSubagentReport(turn: TurnContext): Promise<string> {
+    const waitKey = `wait-${turn.traceId}`;
+    const pending = () => turnSubagents.map(id => subagents.find(r => r.id === id)).filter((r): r is ChatSubagentRun => !!r);
+    skillRunProgress = { ...skillRunProgress, [waitKey]: `waiting for ${pending().map(r => r.description || subagentTitle(r)).join(', ')}` };
+    try {
+      const finished = await waitForSubagents([...turnSubagents], turn, undefined, true);
+      const ids = finished.map(r => r.id);
+      turnSubagents = turnSubagents.filter(id => !ids.includes(id));
+      for (const run of finished) if (run.artifacts?.length) turnArtifacts = [...turnArtifacts, ...run.artifacts];
+      void markChatSubagentsReported(ids).catch(() => {});
+      return finished.length ? backgroundReport(finished, pending()) : '';
+    } finally {
+      skillRunProgress = Object.fromEntries(Object.entries(skillRunProgress).filter(([k]) => k !== waitKey));
+    }
+  }
+
+  async function stopSubagent(id: string) {
+    try {
+      await stopChatSubagent(id);
+      const run = subagents.find(r => r.id === id);
+      if (run && !subagentTerminal(run.status)) addToast(`Stopping ${subagentTitle(run)}…`, 'info');
+    } catch (e: any) {
+      addToast(e?.response?.data?.message || 'Could not stop the subagent', 'alert');
+    }
+  }
+
+  function openSubagent(id: string) {
+    focusedSubagentId = id;
+    subagentPickerOpen = false;
+  }
+
+  function closeSubagent() {
+    focusedSubagentId = '';
+    tick().then(() => composerInput?.focus());
+  }
+
+  /** ←/→ while a child is open move between children (OpenCode's child.next). */
+  function stepSubagent(delta: number) {
+    const list = orderedSubagents;
+    if (list.length === 0) return;
+    const index = list.findIndex(r => r.id === focusedSubagentId);
+    focusedSubagentId = list[(index + delta + list.length) % list.length].id;
+  }
+
+  // Elapsed times of running children tick once a second.
+  $effect(() => {
+    if (runningSubagents.length === 0) return;
+    const timer = setInterval(() => { subagentNow = Date.now(); }, 1000);
+    return () => clearInterval(timer);
+  });
+
+  // Runs started before the chat was saved belong to it once it is.
+  $effect(() => {
+    const id = conversationId;
+    if (!id) return;
+    const unlinked = subagents.filter(r => !r.conversation_id).map(r => r.id);
+    if (unlinked.length === 0) return;
+    subagents = subagents.map(r => (unlinked.includes(r.id) ? { ...r, conversation_id: id } : r));
+    void linkChatSubagents(id, unlinked).catch(() => {});
+  });
 
   /** Records files a foreground skill run delivered, from its tool result. */
   function noteTurnArtifacts(result: string) {
@@ -3214,6 +3519,12 @@
       .sort((a, b) => Number(!b.name.startsWith(q)) - Number(!a.name.startsWith(q)));
   });
   $effect(() => { void commandQuery; commandIndex = 0; });
+  // Focus stays in the composer, so aria-activedescendant alone never scrolls
+  // the list; keep the keyboard-selected command visible.
+  $effect(() => {
+    if (commandSuggestions.length === 0) return;
+    document.getElementById(`command-option-${commandIndex}`)?.scrollIntoView({ block: 'nearest' });
+  });
 
   /** Fill the composer with the chosen command, ready for arguments. */
   function pickCommand(c: CommandSuggestion | undefined, run: boolean) {
@@ -3685,6 +3996,7 @@
     });
     turnTraceId = turn.traceId;
     turnSkillRuns = []; skillRunProgress = {}; turnArtifacts = [];
+    turnSubagents = [];
     streaming = true;
     abortController = turn.controller;
     activeTurn = turn;
@@ -3959,6 +4271,21 @@
         await drainQueue(turn);
 
         return true;
+      }
+
+      // Background subagents report when they finish: the turn waits for the
+      // first of them and lets the model continue with what it produced.
+      if (turnSubagents.length > 0) {
+        streaming = true;
+        const report = await awaitSubagentReport(turn);
+        turnLifecycle.assert(turn);
+        if (report) {
+          messages = [...messages, { role: 'user', content: report }];
+          meta = [...meta, { sequence: null, provider_key: turnPair.provider_key, model: turnPair.model, created_at: new Date().toISOString(), imageNames: [] }];
+          scrollToBottom();
+          await drainQueue(turn);
+          return true;
+        }
       }
 
       // The model answered while background skill runs are still unreported.
@@ -4455,6 +4782,27 @@
       cyclePreset();
       return;
     }
+    // The subagent picker (OpenCode: ↓ on the prompt): ↑↓ choose, Enter opens,
+    // Ctrl+D stops a running one, Esc closes.
+    if (subagentPickerOpen && !e.isComposing) {
+      const n = orderedSubagents.length;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (e.key === 'ArrowUp' && subagentPickerIndex === 0) { subagentPickerOpen = false; return; }
+        subagentPickerIndex = Math.max(0, Math.min(n - 1, subagentPickerIndex + (e.key === 'ArrowDown' ? 1 : -1)));
+        return;
+      }
+      if (e.key === 'Enter' && n > 0) { e.preventDefault(); openSubagent(orderedSubagents[subagentPickerIndex].id); return; }
+      if (e.key === 'd' && e.ctrlKey && n > 0) { e.preventDefault(); void stopSubagent(orderedSubagents[subagentPickerIndex].id); return; }
+      if (e.key === 'Escape') { e.preventDefault(); subagentPickerOpen = false; return; }
+      subagentPickerOpen = false;
+    }
+    if (e.key === 'ArrowDown' && !userInput && pendingImages.length === 0 && subagents.length > 0 && !focusedSubagentId) {
+      e.preventDefault();
+      subagentPickerOpen = true;
+      subagentPickerIndex = 0;
+      return;
+    }
     // Recall the newest queued message for editing, like a shell history.
     if (e.key === 'ArrowUp' && !userInput && pendingImages.length === 0 && queuedMessages.length > 0) {
       e.preventDefault();
@@ -4581,7 +4929,7 @@
         items: [
           { label: 'System prompt', run: () => openWorkbench('prompt') },
           { label: 'Skills', run: () => openWorkbench('skills') },
-          { label: 'Server tools & MCP sets', hint: 'ctrl+t', run: () => openWorkbench('tools') },
+          { label: 'Server tools & MCP sets', hint: 'ctrl+,', run: () => openWorkbench('tools') },
           { label: 'Chat tools, local MCP & extensions', run: () => openWorkbench('chat') },
           ...(localProvidersAvailable ? [{ label: 'Local providers', run: () => openWorkbench('providers') }] : []),
         ],
@@ -4600,6 +4948,13 @@
           { label: showSessionPanel ? 'Hide session sidebar' : 'Show session sidebar', hint: 'ctrl+.', run: () => (showSessionPanel = !showSessionPanel) },
         ],
       },
+      ...(subagents.length > 0 ? [{
+        label: 'Subagents',
+        items: orderedSubagents.slice(0, 20).map(run => ({
+          label: `${subagentTitle(run)}: ${run.description || run.task?.slice(0, 60) || run.id} (${subagentStatusLabel(run)})`,
+          run: () => openSubagent(run.id),
+        })),
+      }] : []),
     ];
   });
 
@@ -4611,11 +4966,19 @@
   /** Page-level shortcuts. Ignored while another dialog owns the keyboard. */
   function handleGlobalKeydown(e: KeyboardEvent) {
     if (e.isComposing || palette || showWorkbench || showShareDialog || localApprovalFor || extensionApprovalTarget || extensionInspectorTarget) return;
+    // An open subagent: Esc returns to the conversation, ←/→ move between
+    // subagents, unless the reader is typing somewhere.
+    if (focusedSubagentId && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const target = e.target as HTMLElement | null;
+      const typing = !!target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable);
+      if (e.key === 'Escape') { e.preventDefault(); closeSubagent(); return; }
+      if (!typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); stepSubagent(e.key === 'ArrowRight' ? 1 : -1); return; }
+    }
     if (!(e.ctrlKey || e.metaKey) || e.shiftKey) return;
     const key = e.key.toLowerCase();
     if (key === 'p' && !e.altKey) { e.preventDefault(); palette = 'commands'; }
     else if (key === 'm' && !e.altKey && models.length > 0) { e.preventDefault(); palette = 'models'; }
-    else if (key === 't' && !e.altKey) { e.preventDefault(); openWorkbench('tools'); }
+    else if (key === ',' && !e.altKey) { e.preventDefault(); openWorkbench('tools'); }
     else if (key === 'b' && !e.altKey) { e.preventDefault(); showConversations = !showConversations; }
     else if (key === '.' && !e.altKey) { e.preventDefault(); showSessionPanel = !showSessionPanel; }
     else if (key === 'n' && e.altKey) { e.preventDefault(); newConversation(); }
@@ -4709,6 +5072,59 @@
   {/if}
 {/snippet}
 
+{#snippet subagentCall(tc: ToolCall, result: ChatMessage | undefined, running: boolean)}
+  {@const args = (() => { try { return JSON.parse(tc.function.arguments || '{}'); } catch { return {}; } })()}
+  {@const id = subagentCalls[tc.id] || subagentIdFrom(result ? messageText(result.content) : '')}
+  {@const run = subagents.find(r => r.id === id)}
+  {@const status = run?.status ?? (result ? (messageText(result.content).startsWith('Error:') ? 'failed' : 'completed') : running ? 'running' : 'queued')}
+  {@const live = run ? !subagentTerminal(run.status) : running}
+  <div class="my-0.5 min-w-0">
+    <button
+      onclick={() => id && openSubagent(id)}
+      disabled={!id}
+      title={id ? 'Open this subagent to watch its steps' : 'Starting…'}
+      class="group/sub flex w-full min-w-0 items-baseline gap-[1ch] py-px text-left text-dark-text-muted hover:text-dark-text-secondary focus-visible:outline-1 focus-visible:outline-accent disabled:cursor-default"
+    >
+      <span class={['w-[1ch] shrink-0', status === 'failed' ? 'text-[var(--oc-red)]' : live ? 'text-[var(--oc-peach)]' : 'text-[var(--oc-violet)]']}>{live ? '~' : '◇'}</span>
+      <span class="min-w-0 truncate">
+        <span class="text-dark-text">{run ? subagentTitle(run) : subagentTitle({ agent_name: String(args.agent ?? GENERAL_SUBAGENT) })}</span>
+        <span class="text-dark-text-secondary"> {run?.description || args.description || ''}</span>
+        {#if args.background}<span class="text-dark-text-faint"> · background</span>{/if}
+        <span class={status === 'failed' ? 'text-[var(--oc-red)]' : live ? 'text-[var(--oc-peach)]' : 'text-dark-text-faint'}> ({run ? subagentStatusLabel(run) : status}{run ? ` · ${subagentElapsed(run, subagentNow)}` : ''})</span>
+      </span>
+      {#if id}<span class="ml-auto shrink-0 pl-2 text-accent opacity-0 group-hover/sub:opacity-100 group-focus-visible/sub:opacity-100">open ›</span>{/if}
+    </button>
+    {#if live && run?.activity}
+      <p class="ml-[2ch] truncate text-dark-text-faint">└ {run.activity}</p>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet subagentReport(report: NonNullable<ReturnType<typeof parseBackgroundReport>>)}
+  <div class="my-3 space-y-1 px-4 sm:px-[22px]">
+    {#each report.reports as entry}
+      {@const run = subagents.find(r => r.id === entry.id)}
+      <details class="group/report min-w-0">
+        <summary class="flex cursor-pointer list-none items-baseline gap-[1ch] text-dark-text-muted hover:text-dark-text-secondary focus-visible:outline-1 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+          <span class={entry.status === 'completed' ? 'text-[var(--oc-green)]' : entry.status === 'failed' ? 'text-[var(--oc-red)]' : 'text-dark-text-faint'} aria-hidden="true">▣</span>
+          <span class="text-dark-text">{subagentTitle({ agent_name: entry.agent })}</span>
+          <span>{subagentStatusLabel({ status: entry.status as ChatSubagentRun['status'] })}</span>
+          {#if entry.description}<span class="min-w-0 truncate text-dark-text-faint">· {entry.description}</span>{/if}
+          {#if run}<span class="tabular-nums text-dark-text-faint">· {subagentElapsed(run, subagentNow)}</span>{/if}
+          <span class="ml-auto shrink-0 text-dark-text-faint group-open/report:hidden">result</span>
+          {#if run}
+            <button onclick={(e) => { e.preventDefault(); openSubagent(run.id); }} class="shrink-0 text-accent hover:underline focus-visible:outline-1 focus-visible:outline-accent">open ›</button>
+          {/if}
+        </summary>
+        <div class="ml-[2ch] mt-1 max-w-[110ch] border-l border-dark-border pl-3 text-dark-text-secondary">
+          <MessageContent message={{ role: 'assistant', content: entry.body }} workspace={workspaceTransport.selected} formatSize={formatFileSize} />
+        </div>
+      </details>
+    {/each}
+    {#if report.stillRunning}<p class="text-dark-text-faint">~ still running: {report.stillRunning.split('\n').length}</p>{/if}
+  </div>
+{/snippet}
+
 <svelte:window onkeydown={handleGlobalKeydown} />
 
 <div class="oc-theme flex h-full min-h-0 text-sm leading-relaxed">
@@ -4716,16 +5132,19 @@
     <!-- Below lg the list overlays the transcript instead of squeezing it. -->
     <div class="fixed inset-y-0 left-0 z-40 shadow-[12px_0_40px_-8px_rgb(0_0_0/0.8)] lg:static lg:z-auto lg:shadow-none">
       <ConversationList
-        {conversations}
+        conversations={searchQuery ? searchResults : conversations}
         activeId={conversationId}
-        loading={conversationsLoading}
-        hasMore={!!conversationsCursor}
+        loading={searchQuery ? searchLoading : conversationsLoading}
+        hasMore={searchQuery ? !!searchCursor : !!conversationsCursor}
+        bind:query={searchInput}
+        searching={!!searchQuery}
+        onSearch={searchConversations}
         scratchDirty={!conversationId && messages.length > 0}
         onSelect={id => { selectConversation(id); if (!window.matchMedia('(min-width: 1024px)').matches) showConversations = false; }}
         onNew={newConversation}
         onRename={renameConversation}
         onDelete={removeConversation}
-        onLoadMore={() => loadConversations(true)}
+        onLoadMore={() => (searchQuery ? fetchSearchPage(searchGeneration, true) : loadConversations(true))}
       />
     </div>
     <button class="fixed inset-0 z-30 bg-black/50 lg:hidden" aria-label="Close chats sidebar" onclick={() => (showConversations = false)}></button>
@@ -4798,36 +5217,29 @@
         aria-modal="true"
         aria-label="Workbench"
         onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); showWorkbench = false; } }}
-        class="flex w-full max-w-3xl max-h-[calc(100dvh-2rem)] flex-col border border-dark-border bg-dark-surface focus:outline-none sm:max-h-[calc(100dvh-4rem)]"
+        class="flex w-full max-w-5xl max-h-[calc(100dvh-2rem)] flex-col border border-dark-border bg-dark-surface focus:outline-none sm:max-h-[calc(100dvh-4rem)]"
       >
-        <div class="flex items-center justify-between gap-3 px-4 py-3 border-b border-dark-border shrink-0">
-          <div class="min-w-0">
-            <h2 class="text-sm font-medium text-dark-text">Workbench</h2>
-            <p class="mt-0.5 text-dark-text-muted">
-              What this conversation runs with. Changes take effect on the next message and are saved with the conversation.
-            </p>
-          </div>
-          <button
-            onclick={() => (showWorkbench = false)}
-            aria-label="Close"
-            class="p-1 shrink-0 text-dark-text-muted hover:bg-dark-elevated hover:text-dark-text-secondary focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
         <!-- Presets stay above the tabs: they describe and replace the complete
              setup, so burying them inside one category makes their scope look
              smaller than it is. -->
         <div class="shrink-0 border-b border-dark-border px-4 py-3">
           <div class="flex items-center justify-between gap-3 mb-1.5">
-            <div>
-              <h3 class="text-xs font-medium text-dark-text">Preset</h3>
+            <div class="min-w-0">
+              <h2 class="text-sm font-medium text-dark-text">Workbench Preset</h2>
               <p class="text-dark-text-muted">Save or replace the complete setup shown below.</p>
             </div>
-            {#if activePresetId}
-              <span class="shrink-0 border border-emerald-900/60 px-1.5 py-0.5 text-emerald-300">Applied</span>
-            {/if}
+            <div class="flex shrink-0 items-center gap-2">
+              {#if activePresetId}
+                <span class="border border-emerald-900/60 px-1.5 py-0.5 text-emerald-300">Applied</span>
+              {/if}
+              <button
+                onclick={() => (showWorkbench = false)}
+                aria-label="Close workbench"
+                class="p-1 text-dark-text-muted hover:bg-dark-elevated hover:text-dark-text-secondary focus-visible:outline-2 focus-visible:outline-accent"
+              >
+                <X size={16} />
+              </button>
+            </div>
           </div>
           <div class="flex flex-wrap gap-2">
             <select
@@ -4859,7 +5271,7 @@
             </button>
             {#if draftPreset?.can_edit}
               <button
-                onclick={() => deletePreset(draftPreset)}
+                onclick={() => { if (draftPreset && confirm(`Delete the preset "${draftPreset.name}"? The current selections stay.`)) deletePreset(draftPreset); }}
                 disabled={presetSaving}
                 title={`Delete the saved setup "${draftPreset.name}". The current selections stay.`}
                 class="px-3 py-1.5 text-sm border border-dark-border-subtle text-dark-text-secondary hover:border-red-800 hover:text-red-400 disabled:opacity-30"
@@ -4913,7 +5325,7 @@
           <!-- System prompt leads because it is the instruction the selected
                skills and tools serve. -->
           {#if workbenchTab === 'prompt'}
-          <div class="flex max-w-2xl flex-wrap gap-3">
+          <div class="flex flex-wrap gap-3">
             <label class="block min-w-0 flex-1">
               <span class="text-xs font-medium text-dark-text-muted mb-1 block">Model</span>
               <select
@@ -4950,7 +5362,7 @@
               </label>
             {/if}
           </div>
-          <div class="block max-w-2xl">
+          <div class="block">
             <span class="text-xs font-medium text-dark-text-muted mb-1 block">System prompt</span>
             <textarea
               value={systemPrompt}
@@ -4970,7 +5382,7 @@
           <!-- Local providers: OpenAI-compatible endpoints this browser calls
                directly. The server stores the record and never sends a
                request to it. -->
-          <div role="group" aria-label="Local providers" class="block max-w-3xl">
+          <div role="group" aria-label="Local providers" class="block">
             <div class="flex items-center gap-2 mb-1">
               <span class="text-xs font-medium text-dark-text-muted">Called by this browser</span>
               <button
@@ -5133,7 +5545,7 @@
           {/if}
 
           {#if workbenchTab === 'developer'}
-          <div role="group" aria-label="Developer Space tools" class="block max-w-2xl space-y-3">
+          <div role="group" aria-label="Developer Space tools" class="block space-y-3">
             <label class="flex items-start gap-2 text-xs text-dark-text">
               <input type="checkbox" class="mt-0.5" checked={developerTools} onchange={e => setDeveloperTools(e.currentTarget.checked)} />
               <span>Work in my Developer Space <span class="text-dark-text-muted">— the model gets dev_* tools that clone, read, search, edit and commit files in your own persistent container. File edits run directly and show a diff; each shell command asks you first. Pushing stays on the Developer Spaces page.</span></span>
@@ -5191,10 +5603,10 @@
                 </button>
               {/each}
             </div>
-            <p class="mt-2 max-w-2xl text-xs text-dark-text-muted">These tools run in this chat interface and help the model manage the conversation while you are here.</p>
+            <p class="mt-2 text-xs text-dark-text-muted">These tools run in this chat interface and help the model manage the conversation while you are here.</p>
           </div>
 
-          <div role="group" aria-label="Max tool steps" class="block max-w-2xl">
+          <div role="group" aria-label="Max tool steps" class="block">
             <label class="flex items-center gap-2 text-xs text-dark-text">
               Max tool steps per answer
               <input
@@ -5212,7 +5624,7 @@
             </p>
           </div>
 
-          <div role="group" aria-label="Prompt cache warming" class="block max-w-2xl">
+          <div role="group" aria-label="Prompt cache warming" class="block">
             <label class="flex items-center gap-2 text-xs text-dark-text">
               <input type="checkbox" checked={warmCache} onchange={(e) => { warmCache = e.currentTarget.checked; if (!warmCache) { cacheWarmer.reset(); warmController?.abort(); } scheduleSettingsSave(); }} />
               Keep the prompt cache warm while I am idle
@@ -5223,7 +5635,7 @@
           </div>
 
           {#if backgroundAvailable}
-            <div role="group" aria-label="Background run" class="block max-w-2xl">
+            <div role="group" aria-label="Background run" class="block">
               <label class="flex items-center gap-2 text-xs text-dark-text">
                 <input
                   type="checkbox"
@@ -5450,7 +5862,7 @@
           </div>
           {#if toolCount > 0 || selectedMCPSetNames.length > 0 || selectedSkillNames.length > 0 || enabledBuiltinTools.length > 0 || enabledFrontendTools.length > 0 || developerTools}
             <button
-              onclick={clearAllToolSelections}
+              onclick={() => { if (confirm('Clear all selected skills, MCP sets and tools for this conversation?')) clearAllToolSelections(); }}
               class="shrink-0 px-2 py-1 border border-dark-border-subtle text-dark-text-muted hover:text-red-400 hover:border-red-800 focus-visible:outline-2 focus-visible:outline-accent"
               title="Clear all selected skills and tools"
             >
@@ -5468,8 +5880,26 @@
     </div>
   {/if}
 
+  <!-- An open subagent takes the transcript's place; the conversation stays
+       mounted (hidden) so its scroll position and live turn are kept. -->
+  {#if focusedSubagent}
+    <div class="mx-auto flex w-full max-w-[1200px] min-h-0 flex-1 flex-col px-2 sm:px-4">
+      <SubagentView
+        run={focusedSubagent}
+        position={orderedSubagents.findIndex(r => r.id === focusedSubagent.id)}
+        count={orderedSubagents.length}
+        now={subagentNow}
+        workspace={workspaceTransport.selected}
+        formatSize={formatFileSize}
+        onback={closeSubagent}
+        onstep={stepSubagent}
+        onstop={id => void stopSubagent(id)}
+        onupdate={upsertSubagent}
+      />
+    </div>
+  {/if}
   <!-- Chat messages -->
-  <div class="relative flex-1 min-h-0 min-w-0">
+  <div class={['relative flex-1 min-h-0 min-w-0', focusedSubagent ? 'hidden' : '']}>
   <div
     bind:this={chatContainer}
     onscroll={handleChatScroll}
@@ -5537,7 +5967,10 @@
         </p>
       {/if}
       {#each messages as msg, i}
-        {#if msg.role === 'user'}
+        {@const report = msg.role === 'user' ? parseBackgroundReport(messageText(msg.content)) : null}
+        {#if report}
+          {@render subagentReport(report)}
+        {:else if msg.role === 'user'}
           {@const shown = userDisplay(msg)}
           <div class="group my-5 border-l-2 border-accent bg-dark-surface px-4 py-3 sm:px-[22px] sm:py-3.5">
             {#if shown.edits.length}
@@ -5634,6 +6067,8 @@
                     {@render questionPrompt()}
                   {:else if pendingDeveloperApproval?.callId === tc.id}
                     {@render developerApprovalPrompt(pendingDeveloperApproval)}
+                  {:else if tc.function.name === SUBAGENT_TOOL}
+                    {@render subagentCall(tc, toolResults.get(i)?.get(tc.id), activeTool?.messageIndex === i && activeTool?.callID === tc.id)}
                   {:else}
                     <ToolActivity
                       compact
@@ -5785,6 +6220,28 @@
       </div>
     {/if}
 
+    {#if subagentPickerOpen && orderedSubagents.length > 0}
+      <div id="subagent-picker" role="listbox" aria-label="Subagents" class="mb-0.5 max-h-[min(18rem,40dvh)] overflow-y-auto bg-dark-surface py-1.5">
+        {#each orderedSubagents as run, index (run.id)}
+          {@const live = !subagentTerminal(run.status)}
+          <button
+            role="option"
+            aria-selected={index === subagentPickerIndex}
+            tabindex="-1"
+            onmousedown={e => e.preventDefault()}
+            onmousemove={() => (subagentPickerIndex = index)}
+            onclick={() => openSubagent(run.id)}
+            class={['flex w-full items-baseline gap-[2ch] px-4 py-[3px] text-left sm:px-[22px]', index === subagentPickerIndex ? 'bg-[var(--oc-peach)] text-[#1b1414]' : 'text-dark-text-secondary']}
+          >
+            <span class={['w-[1ch] shrink-0', index === subagentPickerIndex ? '' : live ? 'text-[var(--oc-peach)]' : run.status === 'failed' ? 'text-[var(--oc-red)]' : 'text-dark-text-faint']}>{live ? '~' : run.status === 'failed' ? '!' : '✓'}</span>
+            <span class={['shrink-0', index === subagentPickerIndex ? '' : 'text-dark-text']}>{subagentTitle(run)}</span>
+            <span class={['min-w-0 flex-1 truncate', index === subagentPickerIndex ? '' : 'text-dark-text-muted']}>{run.description}{live && run.activity ? ` — ${run.activity}` : ''}</span>
+            <span class={['shrink-0 tabular-nums', index === subagentPickerIndex ? '' : 'text-dark-text-faint']}>{subagentStatusLabel(run)} · {subagentElapsed(run, subagentNow)}</span>
+          </button>
+        {/each}
+        <p class="px-4 pt-1 text-dark-text-faint sm:px-[22px]">↑↓ select · enter open · ctrl+d stop · esc close</p>
+      </div>
+    {/if}
     {#if commandSuggestions.length > 0}
       <div id="command-suggestions" role="listbox" aria-label="Commands" class="mb-0.5 max-h-[min(18rem,40dvh)] overflow-y-auto bg-dark-surface py-1.5">
         {#each commandSuggestions as c, index (c.scope + c.name)}
@@ -5963,7 +6420,12 @@
         {/if}
       </div>
       <div class="flex gap-[2ch]">
-        <span class="hidden lg:inline"><kbd class="text-dark-text">ctrl+t</kbd> tools</span>
+        {#if subagents.length > 0}
+          <button onclick={() => { subagentPickerOpen = !subagentPickerOpen; subagentPickerIndex = 0; }} class="hover:text-dark-text focus-visible:outline-1 focus-visible:outline-accent" title="Subagents of this chat (↓ on an empty prompt)">
+            <kbd class="text-dark-text">↓</kbd> {subagents.length} subagent{subagents.length === 1 ? '' : 's'}{#if runningSubagents.length > 0}<span class="text-[var(--oc-peach)]"> · {runningSubagents.length} running</span>{/if}
+          </button>
+        {/if}
+        <span class="hidden lg:inline"><kbd class="text-dark-text">ctrl+,</kbd> tools</span>
         {#if presets.length > 0}<span class="hidden lg:inline"><kbd class="text-dark-text">shift+tab</kbd> presets</span>{/if}
         <span><kbd class="text-dark-text">ctrl+m</kbd> model</span>
         <span><kbd class="text-dark-text">ctrl+p</kbd> commands</span>
@@ -6096,7 +6558,15 @@
       </div>
 
       <section class="mb-6">
-        <h2 class="mb-1.5 font-bold text-dark-text">Context</h2>
+        <h2 class="mb-1.5 flex items-baseline justify-between font-bold text-dark-text">
+          Context
+          {#if contextUsage !== null}
+            <span
+              class={['font-normal tabular-nums', contextUsage >= 90 ? 'text-[var(--oc-red)]' : contextUsage >= 70 ? 'text-[var(--oc-peach)]' : 'text-dark-text-muted']}
+              title={`Latest prompt used ${contextTokens.toLocaleString()} of ${contextWindow.toLocaleString()} tokens`}
+            >{contextUsage}%</span>
+          {/if}
+        </h2>
         <div class="flex justify-between text-dark-text-muted"><span>prompt</span><span class="tabular-nums text-dark-text-secondary">{contextTokens.toLocaleString()}</span></div>
         <div class="flex justify-between text-dark-text-muted"><span>completion</span><span class="tabular-nums text-dark-text-secondary">{completionTokens.toLocaleString()}</span></div>
         <div class="flex justify-between text-dark-text-muted"><span>total</span><span class="tabular-nums text-dark-text-secondary">{totalTokens.toLocaleString()}</span></div>
@@ -6114,6 +6584,31 @@
         </div>
         {#if historyTruncated}<p class="mt-1 text-dark-text-faint">cost covers loaded messages</p>{/if}
       </section>
+
+      {#if subagents.length > 0}
+        <section class="mb-6" aria-label="Subagents">
+          <h2 class="mb-1.5 flex items-baseline justify-between font-bold text-dark-text">
+            Subagents
+            {#if runningSubagents.length > 0}<span class="font-normal text-[var(--oc-peach)]">{runningSubagents.length} running</span>{/if}
+          </h2>
+          <ul class="space-y-1">
+            {#each orderedSubagents.slice(0, 12) as run (run.id)}
+              {@const live = !subagentTerminal(run.status)}
+              <li>
+                <button onclick={() => openSubagent(run.id)} class={['flex w-full min-w-0 flex-col text-left hover:text-dark-text focus-visible:outline-1 focus-visible:outline-accent', focusedSubagentId === run.id ? 'text-dark-text' : 'text-dark-text-muted']}>
+                  <span class="flex w-full items-baseline gap-[1ch]">
+                    <span class={live ? 'text-[var(--oc-peach)]' : run.status === 'failed' ? 'text-[var(--oc-red)]' : 'text-dark-text-faint'}>{live ? '~' : run.status === 'failed' ? '!' : '✓'}</span>
+                    <span class="min-w-0 flex-1 truncate"><span class="text-dark-text-secondary">{subagentTitle(run)}</span> {run.description}</span>
+                    <span class="shrink-0 tabular-nums text-dark-text-faint">{subagentElapsed(run, subagentNow)}</span>
+                  </span>
+                  {#if live && run.activity}<span class="ml-[2ch] truncate text-dark-text-faint">{run.activity}</span>{/if}
+                </button>
+              </li>
+            {/each}
+          </ul>
+          {#if orderedSubagents.length > 12}<p class="mt-1 text-dark-text-faint">+{orderedSubagents.length - 12} more · ↓ on the prompt lists all</p>{/if}
+        </section>
+      {/if}
 
       {#if cacheStats.calls > 0}
         <details class="group mb-6">

@@ -183,7 +183,7 @@ tool rows (`ToolActivity compact`, summarised by `toolGlyph` /
 `toolArgSummary` / `toolResultSummary`), a composer whose status line opens the
 preset/model/effort pickers, and a session sidebar (right, an overlay below
 `xl`). `CommandPalette.svelte` serves ctrl+p (commands), ctrl+m (models),
-presets and effort; ctrl+t opens the workbench's tools tab; ctrl+b / ctrl+. toggle the sidebars and Shift+Tab on an
+presets and effort; ctrl+, opens the workbench's tools tab (not ctrl+t, which browsers reserve for a new tab); ctrl+b / ctrl+. toggle the sidebars and Shift+Tab on an
 empty composer cycles presets. An unsaved setup is captured when a preset
 replaces it and stays a stop in the cycle (and "My unsaved setup" in the preset
 palette), so switching presets never loses it. `/` in the composer opens the slash-command list

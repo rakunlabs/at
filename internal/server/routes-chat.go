@@ -88,6 +88,13 @@ func (s *Server) registerChatWorkbenchRoutes(api *ada.Mux) {
 	api.POST("/v1/chats/generation-observations", s.ChatGenerationObservationAPI)
 	api.POST("/v1/chats/skill-runs", s.ChatSkillRunAPI)
 	api.GET("/v1/chats/skill-runs/{id}", s.ChatSkillRunStatusAPI)
+	api.GET("/v1/chats/subagents", s.ChatSubagentListAPI)
+	api.POST("/v1/chats/subagents", s.ChatSubagentStartAPI)
+	api.GET("/v1/chats/subagents/agents", s.ChatSubagentAgentsAPI)
+	api.POST("/v1/chats/subagents/link", s.ChatSubagentLinkAPI)
+	api.POST("/v1/chats/subagents/reported", s.ChatSubagentReportedAPI)
+	api.GET("/v1/chats/subagents/{id}", s.ChatSubagentGetAPI)
+	api.DELETE("/v1/chats/subagents/{id}", s.ChatSubagentCancelAPI)
 }
 
 func (s *Server) registerChannelRoutes(api *ada.Mux) {

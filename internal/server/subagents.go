@@ -28,6 +28,13 @@ type subagentRuntimeContext struct {
 	// (without the system prompt) when it ends.
 	History []service.Message
 	Save    func([]service.Message)
+	// Agent, when set, is run instead of loading Session.AgentID: the Chats
+	// general subagent is built from the parent conversation's setup and has
+	// no stored record.
+	Agent *service.Agent
+	// Provider, when set, resolves the agent's provider instead of the
+	// execution provider lookup (the Chats general subagent uses Chats').
+	Provider func(ctx context.Context, key, model string) (ProviderInfo, error)
 }
 
 // subagentSession is the transcript of a finished subagent run, kept in

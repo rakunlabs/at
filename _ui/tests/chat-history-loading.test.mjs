@@ -24,7 +24,7 @@ const code = ts.transpileModule(`export function fixture(pages) {
   const chatContainer = { scrollTop: 20, get scrollHeight() { return messages.length * 100; } };
   const tick = async () => {};
   let todos = [], contextTokens = 0, completionTokens = 0, totalTokens = 0;
-  const latestTodos = () => null, loadParentTitle = async () => {}, loadBranches = async () => {};
+  const latestTodos = () => null, loadParentTitle = async () => {}, loadBranches = async () => {}, loadSubagents = async () => {};
   const backgroundAvailable = false, attachBackgroundRun = async () => {};
   ${functions.join('\n')}
   return { open: openConversation, older: loadOlderHistory,

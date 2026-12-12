@@ -344,6 +344,15 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		// re-checked by the execution policy (skills.use, agents.run).
 		{"POST", "/chats/skill-runs", "models.use", "", ""},
 		{"GET", "/chats/skill-runs/{id}", "models.use", "", ""},
+		// Chats subagents: owner-scoped child runs. The child's agent,
+		// provider and tools are re-checked by the execution policy.
+		{"GET", "/chats/subagents", "models.use", "", ""},
+		{"POST", "/chats/subagents", "models.use", "", ""},
+		{"GET", "/chats/subagents/agents", "models.use", "", ""},
+		{"POST", "/chats/subagents/link", "models.use", "", ""},
+		{"POST", "/chats/subagents/reported", "models.use", "", ""},
+		{"GET", "/chats/subagents/{id}", "models.use", "", ""},
+		{"DELETE", "/chats/subagents/{id}", "models.use", "", ""},
 		// The Playground's tool plane. These endpoints dispatch server-side
 		// tools for a browser-driven loop, so they ride the same `models.use`
 		// entry capability as the Playground itself; what a caller may actually

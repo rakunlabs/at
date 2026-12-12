@@ -1641,6 +1641,15 @@ run. ≤500 branches per conversation; older ones are dropped. Regressions:
 `internal/store/postgres/playground-branches_test.go`,
 `_ui/tests/chat-branches.test.mjs`.
 
+**Conversation search.** `GET /api/v1/chats/conversations?q=` filters the
+owner's conversations by title (case-insensitive `ILIKE`, LIKE metacharacters
+literal, ≤200 bytes) with the same `before` cursor paging, so the sidebar finds
+conversations that were never paged in. The page keeps search results beside
+the browsing list (which keeps its pages and cursor), shows already loaded
+matches at once and debounces the request by 250ms; stale responses are
+dropped by a generation counter. Regression: `TestPlaygroundConversationSearch`,
+the search case in `_ui/tests/playground.test.mjs`.
+
 **Past chats as a tool.** `chat_history_search` / `chat_history_read`
 (non-host, "Other" family, feature `playground`;
 `builtin-tools-chat-history.go`) search the run account's own saved Chats
@@ -1690,6 +1699,9 @@ an unpriced model, and gateway clients never receive the field
 (`data.at_usage: {prompt, completion, cost_cents?}`) so the session sidebar's
 running cost survives reloads; calls without a price are counted as
 "unpriced" rather than as zero. The total covers the loaded messages.
+The sidebar's Context heading shows the latest prompt's share of the selected
+model's context window (`context_windows` on `/api/v1/info`, from the
+provider's `model_limits`); models without a configured limit show nothing.
 Regression: `TestChatsStreamUsageCarriesCost`.
 
 **Prompt cache warming** (OpenCode's `warming`; workbench → Chat tools →
@@ -2425,6 +2437,40 @@ read via `agent_run_status` is not reported twice. Progress streams as
 `tool_progress` SSE events and the stream sends a `: ping` comment every 15s so
 proxies do not drop a quiet connection. Regression:
 `internal/server/chat-subagent-wait_test.go`.
+
+**Chats subagents** (migration 131, OpenCode's `subagent` tool). Chat tools
+→ `subagent` lets the model start children: `agent` (`general` = the
+chat's model, skills, MCP sets and server tools in a fresh context, unable to
+start more subagents; or a workspace agent the caller may run, without
+confirmation-required tools), `description`, `prompt`, `session_id`
+(continue an earlier child; its transcript is stored on the run) and
+`background`, plus optional `timeout_seconds` (0/omitted = no time limit,
+≤7 days) and `max_steps` (the child's step budget; still clamped to the
+loopgov ceiling, 240). Each child is `chat_subagent_runs` + `chat_subagent_events`
+(text, tool calls with arguments, results, errors; ≤20000 stored steps, later
+ones run but are only counted; 64 KiB each)
+owned by account and workspace, linked to the conversation (deleted with
+it; runs from an unsaved chat are linked when it is saved). It runs as a
+transient agentic loop on the server (`chat-subagents.go`;
+`subagentRuntimeContext.Agent`/`Provider` let the general agent skip the
+stored-agent lookup and resolve its model like Chats does), detached from the
+request, with no time limit unless the caller set one. Concurrent children
+per account and replica follow Settings → Execution's background-subagent
+limit (shared with `agent_run`, default 16, up to 128). Stop
+(`DELETE /chats/subagents/{id}`) sets `cancel_requested`, seen by the run's
+5 s heartbeat on any replica; rows without a heartbeat for 90 s are failed
+by a sweeper. Foreground calls wait for the final reply; background calls
+return at once and the browser turn, before ending, waits for the next one
+to finish and continues with a `<subagent-report …>` user message (shown as
+a compact "Agent finished" line), listing children still running. Reported
+runs are marked so a reload does not report twice. The page shows each
+child as a row that opens it in place of the transcript (breadcrumb, live
+steps, Stop, ←/→ between children, Esc back); ↓ on an empty prompt opens
+the subagent picker (Enter open, Ctrl+D stop), and the session sidebar lists
+them. Routes `/api/v1/chats/subagents*` (`models.use`). Background runs do not
+offer the tool. Regressions: `internal/server/chat-subagents_test.go`,
+`internal/store/postgres/chat-subagents_test.go`,
+`_ui/tests/chat-subagents.test.mjs`.
 
 `agent_run` results carry a `session_id`; passing it back (`session_id`
 argument) continues that subagent's conversation instead of starting fresh

@@ -277,7 +277,9 @@ type Server struct {
 	// Ephemeral background subagents are process-local by design. They create
 	// no durable organization task and disappear after a short terminal TTL.
 	activeSubagents sync.Map
-	subagentMu      sync.Mutex
+	// chatSubagentsLive holds the Chats subagents running on this replica.
+	chatSubagentsLive sync.Map
+	subagentMu        sync.Mutex
 	// subagentSessions keeps finished subagent transcripts for continuation.
 	subagentSessions          map[string]*subagentSession
 	agentRuntimeSettingsStore service.AgentRuntimeSettingsStorer
@@ -726,6 +728,7 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 		s.channelHub.start(ctx, listener)
 	}
 	s.startChannelRunSweeper(ctx)
+	s.startChatSubagentSweeper(ctx)
 	s.startChannelFileSweeper(ctx)
 	s.startChannelPush(ctx)
 

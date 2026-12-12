@@ -40,7 +40,7 @@ export function fixture() {
   const restoreContextTotals = () => {};
   // onDestroy also releases the navbar's panel controls and the scroll indicator.
   const storeNavbar = { chatPanels: {} };
-  let scrollIndicatorTimer = null;
+  let scrollIndicatorTimer = null, searchTimer = null, searchGeneration = 0;
   const isBackgroundConfig = config => config?.background === true, backgroundAvailable = false, detachBackgroundRun = () => {}, attachBackgroundRun = async () => {};
   let settingsSaves = 0, discoveries = 0, resets = 0;
   let storedDefaults = { builtin_tools: ['whoami'] }, storedConversation;
@@ -55,7 +55,7 @@ export function fixture() {
   const listPlaygroundMessages = async () => ({ data: [], meta: {} });
   const joinModel = (provider, model) => model ? provider + '/' + model : provider;
   const settingsSnapshot = () => currentSetup();
-  const mergeConversation = () => {}, scrollToBottom = () => {}, loadParentTitle = () => {}, loadBranches = () => {}, toChatMessage = message => message;
+  const mergeConversation = () => {}, scrollToBottom = () => {}, loadParentTitle = () => {}, loadBranches = () => {}, loadSubagents = () => {}, toChatMessage = message => message;
   let todos = [];
   const latestTodos = () => null;
   const HISTORY_PAGE_SIZE = 50;

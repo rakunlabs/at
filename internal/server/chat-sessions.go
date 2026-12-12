@@ -478,15 +478,23 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 		return fmt.Errorf("agent store not configured")
 	}
 
-	if err := service.CheckExecution(ctx, service.ExecutionAction{Kind: "resource", Name: "agents.run", ResourceID: session.AgentID}); err != nil {
-		return err
-	}
-	agent, err := s.agentStore.GetAgent(ctx, session.AgentID)
-	if err != nil {
-		return fmt.Errorf("get agent: %w", err)
-	}
-	if agent == nil {
-		return fmt.Errorf("agent %q not found", session.AgentID)
+	var agent *service.Agent
+	if transient && transientRuntime.Agent != nil {
+		// A synthetic subagent: its provider, skills, MCP sets and tools are
+		// each admitted below exactly as a stored agent's are.
+		value := *transientRuntime.Agent
+		agent = &value
+	} else {
+		if err := service.CheckExecution(ctx, service.ExecutionAction{Kind: "resource", Name: "agents.run", ResourceID: session.AgentID}); err != nil {
+			return err
+		}
+		agent, err = s.agentStore.GetAgent(ctx, session.AgentID)
+		if err != nil {
+			return fmt.Errorf("get agent: %w", err)
+		}
+		if agent == nil {
+			return fmt.Errorf("agent %q not found", session.AgentID)
+		}
 	}
 	if chatOrg != nil {
 		agent = organizationChatAgent(agent, chatOrg)
@@ -501,13 +509,22 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 	if err := service.CheckExecution(ctx, service.ExecutionAction{Kind: "resource", Name: "providers.use", ResourceID: providerKey}); err != nil {
 		return err
 	}
-	info, lookupErr := s.getExecutionProviderInfo(ctx, providerKey)
-	if lookupErr != nil {
-		return agentSetupError{fmt.Sprintf("provider %q not found", providerKey)}
-	}
-
+	var info ProviderInfo
+	var scopedProvider service.LLMProvider
 	model := agent.Config.Model
-	scopedProvider := service.ScopedExecutionProvider(info.provider, providerKey)
+	if transient && transientRuntime.Provider != nil {
+		resolved, lookupErr := transientRuntime.Provider(ctx, providerKey, model)
+		if lookupErr != nil {
+			return agentSetupError{fmt.Sprintf("provider %q or model %q is not available: %v", providerKey, model, lookupErr)}
+		}
+		info, scopedProvider = resolved, resolved.provider
+	} else {
+		resolved, lookupErr := s.getExecutionProviderInfo(ctx, providerKey)
+		if lookupErr != nil {
+			return agentSetupError{fmt.Sprintf("provider %q not found", providerKey)}
+		}
+		info, scopedProvider = resolved, service.ScopedExecutionProvider(resolved.provider, providerKey)
+	}
 	if model == "" {
 		model = info.defaultModel
 	}
@@ -1419,7 +1436,14 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 				}
 			}
 
-			onEvent(AgenticEvent{Type: "tool_call", ToolName: tc.Name, ToolID: tc.ID})
+			callEvent := AgenticEvent{Type: "tool_call", ToolName: tc.Name, ToolID: tc.ID}
+			if transient {
+				// Watchers of a subagent see what each call was asked to do.
+				if args, marshalErr := json.Marshal(tc.Arguments); marshalErr == nil {
+					callEvent.Arguments = string(args)
+				}
+			}
+			onEvent(callEvent)
 
 			toolStarted := time.Now()
 			var result string
