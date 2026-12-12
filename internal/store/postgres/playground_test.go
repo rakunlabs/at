@@ -3,6 +3,7 @@ package postgres
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -94,9 +95,9 @@ func TestPlaygroundOwnerIsolation(t *testing.T) {
 		},
 		"empty owner":  func() error { _, e := p.GetPlaygroundConversation(ctx, "", a.ID); return e },
 		"unknown id":   func() error { _, e := p.GetPlaygroundConversation(ctx, "user-a", "missing"); return e },
-		"foreign list": func() error { _, e := p.ListPlaygroundConversations(ctx, "", "", 10); return e },
+		"foreign list": func() error { _, e := p.ListPlaygroundConversations(ctx, "", "", "", 10); return e },
 		"foreign cursor": func() error {
-			_, e := p.ListPlaygroundConversations(ctx, "user-b", a.ID, 10)
+			_, e := p.ListPlaygroundConversations(ctx, "user-b", a.ID, "", 10)
 			return e
 		},
 		"foreign message cursor": func() error {
@@ -116,7 +117,7 @@ func TestPlaygroundOwnerIsolation(t *testing.T) {
 	}
 
 	// user-b's own listing must not leak user-a's conversation.
-	items, err := p.ListPlaygroundConversations(ctx, "user-b", "", 50)
+	items, err := p.ListPlaygroundConversations(ctx, "user-b", "", "", 50)
 	if err != nil || len(items) != 1 || items[0].ID != b.ID {
 		t.Fatalf("owner listing leaked: %+v %v", items, err)
 	}
@@ -370,7 +371,7 @@ func TestPlaygroundForkOwnerIsolation(t *testing.T) {
 		t.Fatalf("want ErrPlaygroundNotFound, got %v", err)
 	}
 	// The rejected fork must not have left a conversation behind for user-b.
-	if items, err := p.ListPlaygroundConversations(ctx, "user-b", "", 50); err != nil || len(items) != 0 {
+	if items, err := p.ListPlaygroundConversations(ctx, "user-b", "", "", 50); err != nil || len(items) != 0 {
 		t.Fatalf("foreign fork leaked a conversation: %+v %v", items, err)
 	}
 	if kept, err := p.ListPlaygroundMessages(ctx, "user-a", a.ID, "", 50); err != nil || len(kept) != 2 {
@@ -414,15 +415,77 @@ func TestPlaygroundConversationPagination(t *testing.T) {
 	if _, err := p.AppendPlaygroundMessages(ctx, "user-a", created[0], []service.PlaygroundMessage{{Role: "user"}}); err != nil {
 		t.Fatal(err)
 	}
-	page, err := p.ListPlaygroundConversations(ctx, "user-a", "", 2)
+	page, err := p.ListPlaygroundConversations(ctx, "user-a", "", "", 2)
 	if err != nil || len(page) != 2 || page[0].ID != created[2] || page[1].ID != created[1] {
 		t.Fatalf("creation order: %+v %v", page, err)
 	}
-	rest, err := p.ListPlaygroundConversations(ctx, "user-a", page[1].ID, 2)
+	rest, err := p.ListPlaygroundConversations(ctx, "user-a", page[1].ID, "", 2)
 	if err != nil || len(rest) != 1 || rest[0].ID != created[0] {
 		t.Fatalf("cursor page: %+v %v", rest, err)
 	}
-	if items, err := p.ListPlaygroundConversations(ctx, "user-a", rest[0].ID, 2); err != nil || len(items) != 0 {
+	if items, err := p.ListPlaygroundConversations(ctx, "user-a", rest[0].ID, "", 2); err != nil || len(items) != 0 {
 		t.Fatal(items, err)
+	}
+}
+
+func TestPlaygroundConversationSearch(t *testing.T) {
+	p := newTestStore(t, nil)
+	ctx := t.Context()
+	create := func(owner, title string) string {
+		t.Helper()
+		c, err := p.CreatePlaygroundConversation(ctx, service.PlaygroundConversation{OwnerUserID: owner, Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	oldDeploy := create("user-a", "Deploy notes")
+	create("user-a", "Lunch ideas")
+	discount := create("user-a", "100% discount plan")
+	newDeploy := create("user-a", "deploy ROLLBACK")
+	create("user-b", "Deploy for someone else")
+
+	ids := func(items []service.PlaygroundConversation) []string {
+		out := make([]string, 0, len(items))
+		for _, c := range items {
+			out = append(out, c.ID)
+		}
+		return out
+	}
+	tests := []struct {
+		name   string
+		search string
+		want   []string
+	}{
+		{"case insensitive, owner scoped", "DEPLOY", []string{newDeploy, oldDeploy}},
+		{"percent is literal", "100%", []string{discount}},
+		{"underscore is literal", "deploy_", nil},
+		{"blank lists everything", "  ", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			items, err := p.ListPlaygroundConversations(ctx, "user-a", "", tt.search, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.name == "blank lists everything" {
+				if len(items) != 4 {
+					t.Fatalf("blank search: got %d items", len(items))
+				}
+				return
+			}
+			if got := ids(items); !slices.Equal(got, tt.want) && !(len(got) == 0 && len(tt.want) == 0) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	page, err := p.ListPlaygroundConversations(ctx, "user-a", "", "deploy", 1)
+	if err != nil || len(page) != 1 || page[0].ID != newDeploy {
+		t.Fatalf("first search page: %v %v", ids(page), err)
+	}
+	rest, err := p.ListPlaygroundConversations(ctx, "user-a", page[0].ID, "deploy", 1)
+	if err != nil || len(rest) != 1 || rest[0].ID != oldDeploy {
+		t.Fatalf("second search page: %v %v", ids(rest), err)
 	}
 }

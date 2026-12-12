@@ -9,11 +9,17 @@
     hasMore: boolean;
     /** True while an unsaved scratch buffer holds messages. */
     scratchDirty?: boolean;
+    /** Current search text; owned by the parent so it survives hiding the sidebar. */
+    query?: string;
+    /** True while the list shows server search results rather than the browsing list. */
+    searching?: boolean;
     onSelect: (id: string) => void;
     onNew: () => void;
     onRename: (id: string, title: string) => void;
     onDelete: (id: string) => void;
     onLoadMore: () => void;
+    /** Called on every edit of the search box; the parent searches the server. */
+    onSearch: (query: string) => void;
   }
 
   let {
@@ -22,11 +28,14 @@
     loading,
     hasMore,
     scratchDirty = false,
+    query = $bindable(''),
+    searching = false,
     onSelect,
     onNew,
     onRename,
     onDelete,
     onLoadMore,
+    onSearch,
   }: Props = $props();
 
   let editingId = $state('');
@@ -72,8 +81,6 @@
 
   const titleOf = (c: PlaygroundConversation) => c.title?.trim() || 'Untitled conversation';
 
-  let query = $state('');
-
   function dayGroup(iso: string): string {
     const at = Date.parse(iso);
     if (Number.isNaN(at)) return 'Older';
@@ -87,16 +94,15 @@
     return 'Older';
   }
 
-  // Filters the loaded page only; older conversations appear as they load.
+  // The parent supplies either the browsing list or the server's search
+  // results, so nothing is filtered here.
   // Grouped by created_at, the field the list is sorted by: grouping by
   // updated_at split one label into several runs, and the duplicate each-key
   // aborted rendering with the list stuck on "loading…".
   let groups = $derived.by(() => {
-    const q = query.trim().toLowerCase();
     const out: Array<{ label: string; items: PlaygroundConversation[] }> = [];
     const byLabel = new Map<string, { label: string; items: PlaygroundConversation[] }>();
     for (const c of conversations) {
-      if (q && !titleOf(c).toLowerCase().includes(q)) continue;
       const label = dayGroup(c.created_at);
       let group = byLabel.get(label);
       if (!group) {
@@ -122,10 +128,17 @@
       <span aria-hidden="true">/</span>
       <input
         bind:value={query}
+        oninput={() => onSearch(query)}
+        onkeydown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); query = ''; onSearch(''); } }}
         placeholder="search chats"
         aria-label="Search chats"
         class="min-w-0 flex-1 bg-transparent text-dark-text placeholder:text-dark-text-muted focus:outline-none"
       />
+      {#if query}
+        <button onclick={() => { query = ''; onSearch(''); }} aria-label="Clear search" class="p-0.5 text-dark-text-muted hover:text-dark-text focus-visible:outline-1 focus-visible:outline-accent">
+          <X size={12} />
+        </button>
+      {/if}
     </label>
   </div>
 
@@ -196,16 +209,20 @@
       {/each}
     {/each}
 
-    {#if loading}
-      <p class="px-4 py-3 text-dark-text-muted">loading…</p>
-    {:else if conversations.length === 0}
-      <p class="px-4 py-4 leading-relaxed text-dark-text-muted">No saved conversations yet. Send a message to start one.</p>
-    {:else if groups.length === 0}
-      <p class="px-4 py-4 text-dark-text-muted">no loaded chats match “{query}”</p>
+    {#if conversations.length === 0}
+      {#if loading}
+        <p class="px-4 py-3 text-dark-text-muted">{searching ? 'searching…' : 'loading…'}</p>
+      {:else if searching}
+        <p class="px-4 py-4 text-dark-text-muted">no chats match “{query.trim()}”</p>
+      {:else}
+        <p class="px-4 py-4 leading-relaxed text-dark-text-muted">No saved conversations yet. Send a message to start one.</p>
+      {/if}
+    {:else if loading}
+      <p class="px-4 py-3 text-dark-text-muted">{searching ? 'searching…' : 'loading…'}</p>
     {/if}
     {#if !loading && hasMore}
       <button onclick={onLoadMore} class="w-full px-4 py-2 text-left text-dark-text-muted hover:text-dark-text focus-visible:outline-1 focus-visible:outline-accent">
-        load older conversations
+        {searching ? 'load more results' : 'load older conversations'}
       </button>
     {/if}
   </nav>

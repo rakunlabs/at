@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/doug-martin/goqu/v9"
@@ -229,12 +230,15 @@ func (p *Postgres) CreatePlaygroundConversation(ctx context.Context, c service.P
 // Conversations are ordered newest-created first so opening or updating one
 // never moves it around in the history sidebar. The cursor is the full
 // (created_at, id) keyset because created_at alone is not unique.
-func (p *Postgres) ListPlaygroundConversations(ctx context.Context, owner, before string, limit uint) ([]service.PlaygroundConversation, error) {
+func (p *Postgres) ListPlaygroundConversations(ctx context.Context, owner, before, search string, limit uint) ([]service.PlaygroundConversation, error) {
 	items := []service.PlaygroundConversation{}
 	if owner == "" {
 		return items, service.ErrPlaygroundNotFound
 	}
 	q := p.goqu.From(p.tablePlaygroundChats).Select(playgroundConversationColumns...).Where(goqu.Ex{"owner_user_id": owner}).Order(goqu.I("created_at").Desc(), goqu.I("id").Desc()).Limit(playgroundLimit(limit))
+	if search = strings.TrimSpace(search); search != "" {
+		q = q.Where(goqu.L(`"title" ILIKE ? ESCAPE '\'`, "%"+escapeLike(search)+"%"))
+	}
 	if before != "" {
 		var anchor playgroundConversationRow
 		found, err := p.goqu.From(p.tablePlaygroundChats).Select(playgroundConversationColumns...).Where(goqu.Ex{"id": before, "owner_user_id": owner}).ScanStructContext(ctx, &anchor)

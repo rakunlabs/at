@@ -59,6 +59,8 @@ export interface PlaygroundList<T> {
 export interface PlaygroundPageParams {
   limit?: number;
   before?: string;
+  /** Conversation list only: case-insensitive title search. */
+  q?: string;
 }
 
 /** The five patchable conversation columns. `PATCH {}` is a 400, never send it. */
@@ -135,6 +137,7 @@ const pagePath = (path: string, params?: PlaygroundPageParams) => {
   const query = new URLSearchParams();
   if (params?.limit !== undefined) query.set('limit', String(params.limit));
   if (params?.before) query.set('before', params.before);
+  if (params?.q?.trim()) query.set('q', params.q.trim());
   const suffix = query.toString();
   return suffix ? `${path}?${suffix}` : path;
 };

@@ -92,7 +92,9 @@ func ValidPlaygroundRole(role string) bool {
 // its first scoping argument and must filter on it; a foreign or unknown
 // conversation resolves to ErrPlaygroundNotFound so existence never leaks.
 type PlaygroundStorer interface {
-	ListPlaygroundConversations(ctx context.Context, owner, before string, limit uint) ([]PlaygroundConversation, error)
+	// search, when non-empty, keeps conversations whose title contains it
+	// (case-insensitive, LIKE metacharacters literal); paging is unchanged.
+	ListPlaygroundConversations(ctx context.Context, owner, before, search string, limit uint) ([]PlaygroundConversation, error)
 	CreatePlaygroundConversation(ctx context.Context, c PlaygroundConversation) (*PlaygroundConversation, error)
 	GetPlaygroundConversation(ctx context.Context, owner, id string) (*PlaygroundConversation, error)
 	PatchPlaygroundConversation(ctx context.Context, owner, id string, patch map[string]any) (*PlaygroundConversation, error)

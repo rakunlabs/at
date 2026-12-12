@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/rakunlabs/ada/middleware/auth/identity"
 
@@ -168,7 +169,12 @@ func (s *Server) PlaygroundConversationsAPI(w http.ResponseWriter, r *http.Reque
 			nativeError(w, http.StatusBadRequest, "invalid cursor")
 			return
 		}
-		items, err := store.ListPlaygroundConversations(r.Context(), owner, before, limit)
+		search := strings.TrimSpace(r.URL.Query().Get("q"))
+		if len(search) > 200 {
+			nativeError(w, http.StatusBadRequest, "search is too long")
+			return
+		}
+		items, err := store.ListPlaygroundConversations(r.Context(), owner, before, search, limit)
 		if err != nil {
 			playgroundError(w, err)
 			return

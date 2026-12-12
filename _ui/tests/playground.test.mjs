@@ -72,12 +72,17 @@ test('conversation reads use the creation cursor and preserve the DTO verbatim',
   await api.listPlaygroundConversations({ limit: 200, before: 'c2' });
   await api.listPlaygroundConversations({ before: '' });
   await api.listPlaygroundConversations();
+  // Title search is trimmed, encoded and never sent blank.
+  await api.listPlaygroundConversations({ limit: 50, q: ' 100% deploy ', before: 'c2' });
+  await api.listPlaygroundConversations({ q: '   ' });
   response = conversation();
   assert.deepEqual(await api.getPlaygroundConversation('a/b'), response);
   assert.deepEqual(calls, [
     ['get', '/chats/conversations?limit=50', { timeout: 30000 }],
     ['get', '/chats/conversations?limit=200&before=c2', { timeout: 30000 }],
     ['get', '/chats/conversations', { timeout: 30000 }],
+    ['get', '/chats/conversations', { timeout: 30000 }],
+    ['get', '/chats/conversations?limit=50&before=c2&q=100%25+deploy', { timeout: 30000 }],
     ['get', '/chats/conversations', { timeout: 30000 }],
     ['get', '/chats/conversations/a%2Fb'],
   ]);
