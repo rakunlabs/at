@@ -8,10 +8,10 @@ import (
 )
 
 type ProviderCatalogEntry struct {
-	Key          string   `json:"key"`
-	Reference    string   `json:"reference,omitempty"`
-	Scope        string   `json:"scope,omitempty"`
-	Type         string   `json:"type"`
+	Key       string `json:"key"`
+	Reference string `json:"reference,omitempty"`
+	Scope     string `json:"scope,omitempty"`
+	Type      string `json:"type"`
 	// AuthType is the provider's auth mechanism ("" = API key, "chatgpt",
 	// "copilot", "claude-code"); never a credential.
 	AuthType     string   `json:"auth_type,omitempty"`
@@ -25,6 +25,25 @@ type ProviderCatalogEntry struct {
 	// ModelCapabilities is the resolved per-model view (detection plus
 	// overrides). Models with nothing known are absent.
 	ModelCapabilities map[string]ModelCapabilities `json:"model_capabilities,omitempty"`
+	// ContextWindows is the configured context length (tokens) per model,
+	// from the provider's model_limits. Models without a limit are absent.
+	ContextWindows map[string]int `json:"context_windows,omitempty"`
+}
+
+// CatalogContextWindows returns the configured context length of each listed
+// model, or nil when none is known.
+func CatalogContextWindows(limits map[string]config.ModelLimit, models []string) map[string]int {
+	out := map[string]int{}
+	for _, model := range models {
+		if limit, ok := limits[model]; ok && limit.Context > 0 {
+			out[model] = limit.Context
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+
+	return out
 }
 
 // CatalogReasoningEfforts resolves ReasoningEfforts for a provider's models.

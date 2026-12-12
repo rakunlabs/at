@@ -45,6 +45,7 @@ type infoProvider struct {
 	// ReasoningEfforts / ModelCapabilities: see service.ProviderCatalogEntry.
 	ReasoningEfforts  map[string][]string                  `json:"reasoning_efforts,omitempty"`
 	ModelCapabilities map[string]service.ModelCapabilities `json:"model_capabilities,omitempty"`
+	ContextWindows    map[string]int                       `json:"context_windows,omitempty"`
 }
 
 // InfoAPI handles GET /api/v1/info.
@@ -66,6 +67,7 @@ func (s *Server) InfoAPI(w http.ResponseWriter, r *http.Request) {
 				return info.modelCapabilities[model].ReasoningEfforts
 			}),
 			ModelCapabilities: service.CatalogModelCapabilities(info.capabilityConfig(), models),
+			ContextWindows:    service.CatalogContextWindows(info.modelLimits, models),
 		})
 	}
 	s.providerMu.RUnlock()
@@ -80,7 +82,7 @@ func (s *Server) InfoAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		providerList = make([]infoProvider, 0, len(catalog))
 		for _, entry := range catalog {
-			providerList = append(providerList, infoProvider{Key: entry.Key, Reference: entry.Reference, Scope: entry.Scope, Type: entry.Type, DefaultModel: entry.DefaultModel, Models: entry.Models, Shared: entry.Shared, ReasoningEfforts: entry.ReasoningEfforts, ModelCapabilities: entry.ModelCapabilities})
+			providerList = append(providerList, infoProvider{Key: entry.Key, Reference: entry.Reference, Scope: entry.Scope, Type: entry.Type, DefaultModel: entry.DefaultModel, Models: entry.Models, Shared: entry.Shared, ReasoningEfforts: entry.ReasoningEfforts, ModelCapabilities: entry.ModelCapabilities, ContextWindows: entry.ContextWindows})
 		}
 	}
 

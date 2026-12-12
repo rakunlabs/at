@@ -20,6 +20,8 @@ export interface InfoProvider {
   reasoning_efforts?: Record<string, string[]>;
   /** Resolved per-model capabilities (detection plus provider overrides). */
   model_capabilities?: Record<string, ModelCapabilities>;
+  /** Configured context length (tokens) per model; models without a limit are absent. */
+  context_windows?: Record<string, number>;
 }
 
 export interface ModelCapabilities {
