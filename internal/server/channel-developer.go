@@ -86,7 +86,7 @@ func channelDeveloperPrompt(d *channelDeveloper) string {
 	var b strings.Builder
 	b.WriteString("## Developer Space\n")
 	b.WriteString("You have Developer Space tools (dev_*). They work in the persistent Linux container of the person whose message you are answering, with their SSH keys and Git credentials, currently on " + where + ". ")
-	b.WriteString("Pass project to address another one and use dev_projects to list them. Use dev_clone to bring a Git repository in, dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, and dev_git_commit to commit. ")
+	b.WriteString("Pass project to address another one and use dev_projects to list them. Use dev_clone to bring a Git repository in, dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, dev_lsp to check a change for errors or follow definitions and references, and dev_git_commit to commit. ")
 	b.WriteString("Commits are made as that person. Every dev_bash command shows them an approval card in the channel and waits, so keep commands few and purposeful. ")
 	b.WriteString("Pushing is not a tool: when the work is committed, say which project and branch it is on and ask the person to push it from the Developer Spaces page. ")
 	b.WriteString("If a tool reports that the Developer Space is stopped or not running, ask the person to start it on the Developer Spaces page; do not try to work around it.")

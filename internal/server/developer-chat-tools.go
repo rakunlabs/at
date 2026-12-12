@@ -85,6 +85,7 @@ var developerToolDefs = []service.Tool{
 	{Name: "dev_patch", Description: developerPatchDescription, InputSchema: developerToolSchema(map[string]any{
 		"patch": map[string]any{"type": "string", "description": "The full patch text, from *** Begin Patch to *** End Patch"},
 	}, "patch")},
+	{Name: "dev_lsp", Description: developerLSPDescription, InputSchema: developerLSPSchema()},
 	{Name: "dev_git_status", Description: "Read the project's Git status (porcelain v2 with branch).", InputSchema: developerToolSchema(map[string]any{})},
 	{Name: "dev_git_diff", Description: "Read the project's Git diff.", InputSchema: developerToolSchema(map[string]any{
 		"staged": map[string]any{"type": "boolean"},
@@ -225,6 +226,10 @@ func (s *Server) runDeveloperContainerTool(ctx context.Context, h *developerRunt
 		return s.developerJobOutput(ctx, h, args)
 	case "dev_bash_kill":
 		return s.killDeveloperJob(ctx, h, args)
+	case "dev_lsp":
+		// A language server can need minutes on a large project; the tool
+		// bounds itself instead of using developerToolTimeout.
+		return s.developerLSP(ctx, h, project, args)
 	}
 	ctx, cancel := context.WithTimeout(ctx, developerToolTimeout)
 	defer cancel()
@@ -639,7 +644,7 @@ func developerToolsPrompt(project string, shell bool) string {
 	}
 	return "You have Developer Space tools (dev_*). They work in the user's own persistent Linux container, currently on " + where +
 		"; pass project to address another one, and use dev_projects to list them. Use dev_clone to bring a Git repository in, " +
-		"dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, and dev_git_commit to commit. " +
+		"dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, dev_lsp to check a change for errors or follow definitions and references, and dev_git_commit to commit. " +
 		"Commits are made as the user. " + commands +
 		" Pushing is not a tool: when work is ready, tell the user to push it from the Developer Spaces page."
 }

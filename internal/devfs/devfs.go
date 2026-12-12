@@ -150,6 +150,8 @@ func run(workspace string, argv []string, stdin io.Reader) (any, error) {
 			return nil, err
 		}
 		return o.search(args[0], arg(1), arg(2))
+	case "lsp":
+		return o.lsp(stdin)
 	default:
 		return nil, refuse("unknown operation")
 	}

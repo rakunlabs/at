@@ -76,6 +76,34 @@ func TestDeveloperToolDefinitions(t *testing.T) {
 	}
 }
 
+func TestDeveloperLSPTool(t *testing.T) {
+	var lsp *service.Tool
+	for i := range developerToolDefs {
+		if developerToolDefs[i].Name == "dev_lsp" {
+			lsp = &developerToolDefs[i]
+		}
+	}
+	if lsp == nil {
+		t.Fatal("dev_lsp is not offered")
+	}
+	// It only reads, so it runs without approval and in background runs.
+	if developerToolShell["dev_lsp"] || developerToolEdits["dev_lsp"] {
+		t.Fatal("dev_lsp must not ask for approval or count as an edit")
+	}
+	props, _ := lsp.InputSchema["properties"].(map[string]any)
+	for _, key := range []string{"op", "path", "line", "symbol", "query", "project"} {
+		if props[key] == nil {
+			t.Errorf("dev_lsp schema lacks %s", key)
+		}
+	}
+	if req, _ := lsp.InputSchema["required"].([]string); len(req) != 1 || req[0] != "op" {
+		t.Fatalf("required = %v", lsp.InputSchema["required"])
+	}
+	if !strings.Contains(developerToolsPrompt("x", true), "dev_lsp") {
+		t.Fatal("the prompt should tell the model to check changes with dev_lsp")
+	}
+}
+
 func TestDeveloperToolResultText(t *testing.T) {
 	if got := developerToolResultText(developerToolResult{Error: "boom", Output: "partial"}); got != "Error: boom\npartial" {
 		t.Fatalf("error text = %q", got)
