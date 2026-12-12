@@ -426,6 +426,9 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 	if dev := s.newChannelDeveloper(ctx, agent, channel.ID, threadID); dev != nil {
 		runCtx = contextWithChannelDeveloper(runCtx, dev)
 		prompt += "\n\n" + channelDeveloperPrompt(dev)
+		if in := s.readDeveloperInstructions(ctx, dev.project); in != nil {
+			prompt += "\n\n" + developerInstructionsPrompt(in)
+		}
 		runCtx = contextWithChannelRun(runCtx, channelRunInfo{channelID: channel.ID, prompt: prompt, mayPass: mayPass})
 	}
 	consult = s.newChannelConsultState(ctx, channel, agent.ID)

@@ -141,8 +141,8 @@
   import { X, Check, SquareTerminal, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight } from 'lucide-svelte';
   import { onDestroy, untrack, tick } from 'svelte';
   import { push, router } from 'svelte-spa-router';
-  import { callDeveloperTool, listDeveloperTools, type DeveloperToolDef } from '@/lib/api/developer-spaces';
-  import { DEVELOPER_MODES, developerApprovalFor, developerCallNeedsApproval, developerCommandRisk, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperMode, parseDeveloperResult, type DeveloperMode } from '@/lib/helper/chat-developer';
+  import { callDeveloperTool, listDeveloperTools, type DeveloperInstructions, type DeveloperToolDef } from '@/lib/api/developer-spaces';
+  import { DEVELOPER_MODES, developerApprovalFor, developerCallNeedsApproval, developerCommandRisk, developerInstructionsPrompt, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperMode, parseDeveloperResult, type DeveloperMode } from '@/lib/helper/chat-developer';
   import { developerFileLink } from '@/lib/helper/developer-space';
   import { FEATURE_DEVELOPER_SPACES } from '@/lib/api/features';
   import VoiceInput from '@/lib/components/VoiceInput.svelte';
@@ -577,6 +577,8 @@
   let developerMode = $state<DeveloperMode>('ask');
   let developerToolDefs = $state<DeveloperToolDef[]>([]);
   let developerSpaceStatus = $state<{ status: string; execution_suspended: boolean } | null>(null);
+  /** The project's AGENTS.md/CLAUDE.md the system prompt carries, if any. */
+  let developerInstructions = $state<DeveloperInstructions | null>(null);
   let developerToolsError = $state('');
   let pendingDeveloperApproval = $state<PendingDeveloperApproval | null>(null);
   /** Prompts of the selected MCP sets, offered as /server:name commands. */
@@ -2708,10 +2710,11 @@
       // never take a name from the sources above.
       if (developerTools && developerAvailable) {
         try {
-          const info = await listDeveloperTools();
+          const info = await listDeveloperTools(developerProject);
           if (version !== toolDiscoveryVersion) return;
           developerToolDefs = info.tools;
           developerSpaceStatus = info.space;
+          developerInstructions = info.instructions ?? null;
           developerToolsError = '';
           for (const tool of info.tools) {
             if (newSourceMap[tool.name]) continue;
@@ -2719,8 +2722,11 @@
             newSourceMap[tool.name] = { type: 'developer' };
           }
           newSkillPrompts.push(developerSystemPrompt(developerProject));
+          const instructionsPrompt = developerInstructionsPrompt(info.instructions);
+          if (instructionsPrompt) newSkillPrompts.push(instructionsPrompt);
         } catch (e: any) {
           if (version !== toolDiscoveryVersion) return;
+          developerInstructions = null;
           developerToolsError = e?.response?.data?.message || e?.message || 'Developer Space tools are unavailable';
         }
       }
@@ -5698,6 +5704,10 @@
                 <p role="alert" class="text-xs text-red-400">{developerToolsError}</p>
               {:else if developerSpaceStatus && (developerSpaceStatus.status !== 'ready' || developerSpaceStatus.execution_suspended)}
                 <p role="status" class="text-xs text-[var(--oc-peach)]">Your Developer Space is not running, so these tools will fail until you <a href="#/developer-spaces" class="underline underline-offset-2">start it</a>.</p>
+              {:else if developerInstructions}
+                <p class="text-xs text-dark-text-muted">
+                  The model reads <a href={developerFileLink(developerInstructions.project, developerInstructions.path)} class="text-accent underline-offset-2 hover:underline">{developerInstructions.path}</a> of {developerInstructions.project}{developerInstructions.truncated ? ` (the first ${formatTokens(estimateTokens(developerInstructions.content))} tokens of a longer file)` : ''} with every message.
+                </p>
               {/if}
               <div role="radiogroup" aria-label="Shell command approval" class="text-xs">
                 <p class="text-dark-text-muted">Shell commands in this chat</p>

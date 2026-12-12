@@ -3,7 +3,7 @@
 // test can check without a browser: which calls ask first, what a standing
 // approval covers, and how a stored result carries its diff.
 
-import type { DeveloperToolResult } from '../api/developer-spaces';
+import type { DeveloperInstructions, DeveloperToolResult } from '../api/developer-spaces';
 
 /**
  * A standing approval for one conversation: `<first word> *` for a command
@@ -164,4 +164,19 @@ export function developerSystemPrompt(project: string): string {
     'Use dev_clone to bring a Git repository in, dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, ' +
     'and dev_git_commit to commit. Commits are made as the user. The user approves each dev_bash command. ' +
     'Pushing is not a tool: when work is ready, tell the user to push it from the Developer Spaces page.';
+}
+
+/**
+ * The project's AGENTS.md (or CLAUDE.md) as a system-prompt section, the way
+ * OpenCode and Claude Code load it. Mirrors developerInstructionsPrompt on
+ * the server, which does the same for background runs and channels.
+ */
+export function developerInstructionsPrompt(instructions: DeveloperInstructions | undefined | null): string {
+  if (!instructions?.content && !instructions?.truncated) return '';
+  let text = `## Project instructions (${instructions.project}/${instructions.path})\n` +
+    'The project\'s own guidance for coding agents. Follow it unless the user says otherwise.';
+  if (instructions.truncated) {
+    text += ` The file is ${instructions.size} bytes; only the beginning is shown. Read the rest with dev_search or dev_read_file on ${instructions.path} when a task touches it.`;
+  }
+  return `${text}\n\n<project_instructions>\n${instructions.content}\n</project_instructions>`;
 }

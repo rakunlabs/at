@@ -117,6 +117,16 @@ export interface DeveloperToolDef {
 export interface DeveloperToolsInfo {
   tools: DeveloperToolDef[];
   space: { status: DeveloperSpace['status']; execution_suspended: boolean };
+  /** The project's AGENTS.md (or CLAUDE.md) when a project was asked for and has one. */
+  instructions?: DeveloperInstructions;
+}
+
+export interface DeveloperInstructions {
+  project: string;
+  path: string;
+  content: string;
+  truncated?: boolean;
+  size: number;
 }
 
 export interface DeveloperToolResult {
@@ -124,7 +134,7 @@ export interface DeveloperToolResult {
   changed?: string[]; diff?: string; diff_truncated?: boolean;
 }
 
-export async function listDeveloperTools(signal?: AbortSignal) { return (await api.get<DeveloperToolsInfo>('/developer-space/tools', { signal })).data; }
+export async function listDeveloperTools(project = '', signal?: AbortSignal) { return (await api.get<DeveloperToolsInfo>('/developer-space/tools', { params: project ? { project } : undefined, signal })).data; }
 
 export async function callDeveloperTool(body: { name: string; arguments: Record<string, unknown>; project: string; trace_id?: string; session_id?: string }, signal?: AbortSignal) {
   return (await api.post<DeveloperToolResult>('/developer-space/tools/call', body, { signal })).data;

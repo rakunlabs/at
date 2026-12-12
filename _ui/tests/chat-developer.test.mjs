@@ -73,6 +73,17 @@ test('the system prompt names the project and that pushing is not a tool', () =>
   assert.match(developer.developerSystemPrompt('x'), /Pushing is not a tool/);
 });
 
+test('project instructions become a system-prompt section like the server builds', () => {
+  assert.equal(developer.developerInstructionsPrompt(undefined), '');
+  assert.equal(developer.developerInstructionsPrompt(null), '');
+  const whole = developer.developerInstructionsPrompt({ project: 'at', path: 'AGENTS.md', content: 'Run go test.', size: 12 });
+  assert.match(whole, /^## Project instructions \(at\/AGENTS\.md\)\n/);
+  assert.match(whole, /<project_instructions>\nRun go test\.\n<\/project_instructions>$/);
+  assert.doesNotMatch(whole, /only the beginning/);
+  const cut = developer.developerInstructionsPrompt({ project: 'at', path: 'CLAUDE.md', content: 'x', size: 99999, truncated: true });
+  assert.match(cut, /The file is 99999 bytes; only the beginning is shown\. Read the rest with dev_search or dev_read_file on CLAUDE\.md/);
+});
+
 test('Chats wires the Developer Space source, approval card and diff view', () => {
   assert.match(chatSource, /developer: \(_, args\) => executeDeveloperTool\(tc, args, turn\)/);
   assert.match(chatSource, /newSourceMap\[tool\.name\] = \{ type: 'developer' \}/);

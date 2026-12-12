@@ -765,6 +765,9 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 				}
 			}
 			prompts = append(prompts, developerToolsPrompt(setup.DeveloperProject, false))
+			if in := s.readDeveloperInstructions(ctx, setup.DeveloperProject); in != nil {
+				prompts = append(prompts, developerInstructionsPrompt(in))
+			}
 		}
 	}
 

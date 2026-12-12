@@ -15,6 +15,8 @@ import (
 // DeveloperToolListAPI handles GET /api/v1/developer-space/tools: the tool
 // definitions Chats offers when a conversation enables the Developer Space
 // source, plus the space's state so the page can explain an unusable space.
+// With ?project= it also returns that project's AGENTS.md (or CLAUDE.md) as
+// "instructions", which the page adds to the system prompt.
 func (s *Server) DeveloperToolListAPI(w http.ResponseWriter, r *http.Request) {
 	store := s.developerSpaceStore(w)
 	if store == nil {
@@ -32,10 +34,16 @@ func (s *Server) DeveloperToolListAPI(w http.ResponseWriter, r *http.Request) {
 			"confirm": developerToolShell[tool.Name], "edits": developerToolEdits[tool.Name],
 		})
 	}
-	httpResponseJSON(w, map[string]any{
+	out := map[string]any{
 		"tools": tools,
 		"space": map[string]any{"status": space.Status, "execution_suspended": space.ExecutionSuspended},
-	}, http.StatusOK)
+	}
+	if project := strings.TrimSpace(r.URL.Query().Get("project")); project != "" && space.Status == service.DeveloperSpaceReady && !space.ExecutionSuspended {
+		if in := s.readDeveloperInstructions(r.Context(), project); in != nil {
+			out["instructions"] = in
+		}
+	}
+	httpResponseJSON(w, out, http.StatusOK)
 }
 
 type developerToolCallRequest struct {
