@@ -2331,8 +2331,7 @@
   <div class="flex flex-wrap items-start justify-between gap-3 mb-6">
     <div>
       <h1 class="text-lg font-semibold text-dark-text">Providers</h1>
-      <p class="text-sm text-dark-text-muted mt-0.5">Configure LLM backends for the gateway</p>
-      <span class="text-xs text-dark-text-muted">({total})</span>
+      <p class="text-sm text-dark-text-muted mt-0.5">Configure LLM backends for the gateway <span class="text-xs">({total})</span></p>
     </div>
     <div class="flex flex-wrap gap-2">
       {#if canManageVirtual}

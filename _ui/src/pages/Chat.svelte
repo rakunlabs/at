@@ -4505,13 +4505,6 @@
     workbenchChanged();
   }
 
-  function cycleReasoningEffort() {
-    if (reasoningEffortOptions.length === 0) return;
-    const options = ['', ...reasoningEffortOptions];
-    reasoningEffort = options[(options.indexOf(effectiveReasoningEffort) + 1) % options.length];
-    workbenchChanged();
-  }
-
   function cyclePreset() {
     if (presets.length === 0) return;
     // An unsaved setup is a stop in the cycle, so cycling never loses it.
@@ -4579,7 +4572,7 @@
         label: 'Model',
         items: [
           { label: 'Switch model', hint: 'ctrl+m', disabled: models.length === 0, run: () => (palette = 'models') },
-          { label: 'Reasoning effort', hint: 'ctrl+t', disabled: reasoningEffortOptions.length === 0, run: () => (palette = 'effort') },
+          { label: 'Reasoning effort', disabled: reasoningEffortOptions.length === 0, run: () => (palette = 'effort') },
           { label: 'Apply preset', hint: 'shift+tab', disabled: presets.length === 0, run: () => (palette = 'presets') },
         ],
       },
@@ -4588,7 +4581,7 @@
         items: [
           { label: 'System prompt', run: () => openWorkbench('prompt') },
           { label: 'Skills', run: () => openWorkbench('skills') },
-          { label: 'Server tools & MCP sets', run: () => openWorkbench('tools') },
+          { label: 'Server tools & MCP sets', hint: 'ctrl+t', run: () => openWorkbench('tools') },
           { label: 'Chat tools, local MCP & extensions', run: () => openWorkbench('chat') },
           ...(localProvidersAvailable ? [{ label: 'Local providers', run: () => openWorkbench('providers') }] : []),
         ],
@@ -4622,7 +4615,7 @@
     const key = e.key.toLowerCase();
     if (key === 'p' && !e.altKey) { e.preventDefault(); palette = 'commands'; }
     else if (key === 'm' && !e.altKey && models.length > 0) { e.preventDefault(); palette = 'models'; }
-    else if (key === 't' && !e.altKey && reasoningEffortOptions.length > 0 && document.activeElement === composerInput) { e.preventDefault(); cycleReasoningEffort(); }
+    else if (key === 't' && !e.altKey) { e.preventDefault(); openWorkbench('tools'); }
     else if (key === 'b' && !e.altKey) { e.preventDefault(); showConversations = !showConversations; }
     else if (key === '.' && !e.altKey) { e.preventDefault(); showSessionPanel = !showSessionPanel; }
     else if (key === 'n' && e.altKey) { e.preventDefault(); newConversation(); }
@@ -5534,7 +5527,6 @@
         <p class="text-dark-text">Send a message to start chatting.</p>
         <p class="mt-1 text-dark-text-muted">
           Using <span class="text-dark-text-secondary">{selectedModel}</span>{toolCount > 0 ? ` with ${toolCount} tool${toolCount !== 1 ? 's' : ''}` : ''}.
-          <span class="hidden sm:inline">Press <kbd class="text-dark-text-secondary">ctrl+p</kbd> for commands.</span>
         </p>
       </div>
     {:else}
@@ -5905,7 +5897,7 @@
           <button
             onclick={() => (palette = 'effort')}
             aria-label={`Reasoning effort: ${effectiveReasoningEffort || 'default'}`}
-            title="Reasoning effort — models without reasoning may reject it (ctrl+t cycles)"
+            title="Reasoning effort — models without reasoning may reject it"
             class="shrink-0 text-dark-text-muted hover:text-dark-text hover:underline underline-offset-4 focus-visible:outline-1 focus-visible:outline-accent"
           >{effectiveReasoningEffort || 'default'}</button>
         {/if}
@@ -5971,7 +5963,7 @@
         {/if}
       </div>
       <div class="flex gap-[2ch]">
-        {#if reasoningEffortOptions.length > 0}<span class="hidden lg:inline"><kbd class="text-dark-text">ctrl+t</kbd> effort</span>{/if}
+        <span class="hidden lg:inline"><kbd class="text-dark-text">ctrl+t</kbd> tools</span>
         {#if presets.length > 0}<span class="hidden lg:inline"><kbd class="text-dark-text">shift+tab</kbd> presets</span>{/if}
         <span><kbd class="text-dark-text">ctrl+m</kbd> model</span>
         <span><kbd class="text-dark-text">ctrl+p</kbd> commands</span>
@@ -6097,7 +6089,7 @@
 
   {#if showSessionPanel}
     <!-- Session sidebar: what this conversation runs with and has produced. -->
-    <aside aria-label="Session" class="fixed inset-y-0 right-0 z-40 w-72 shrink-0 overflow-y-auto border-l border-dark-border bg-dark-base pt-3 pl-3 pr-5 pb-3 shadow-[-12px_0_40px_-8px_rgb(0_0_0/0.8)] xl:static xl:z-auto xl:shadow-none">
+    <aside aria-label="Session" class="fixed inset-y-0 right-0 z-40 w-72 shrink-0 overflow-y-auto border-l border-dark-border bg-dark-base pt-1.5 pl-3 pr-3 pb-3 shadow-[-12px_0_40px_-8px_rgb(0_0_0/0.8)] xl:static xl:z-auto xl:shadow-none">
       <div class="mb-4 flex items-baseline justify-between xl:hidden">
         <span class="font-bold text-dark-text">Session</span>
         <button onclick={() => (showSessionPanel = false)} aria-label="Close session sidebar" class="oc-link focus-visible:outline-1 focus-visible:outline-accent">esc</button>
