@@ -689,8 +689,9 @@
         <label class="min-w-64 flex-[2]">Base image
           <input bind:value={settingsForm.image} placeholder={DEFAULT_DEVELOPER_IMAGE} spellcheck="false" autocomplete="off" class="mt-1 block w-full border border-dark-border bg-dark-base px-2 py-1.5 font-mono text-sm text-dark-text" />
         </label>
-        <label class="w-24">CPU cores<input bind:value={settingsForm.cpu} placeholder="2" inputmode="decimal" class="mt-1 block w-full border border-dark-border bg-dark-base px-2 py-1.5 font-mono text-sm text-dark-text" /></label>
-        <label class="w-24">Memory<input bind:value={settingsForm.memory} placeholder="4g" class="mt-1 block w-full border border-dark-border bg-dark-base px-2 py-1.5 font-mono text-sm text-dark-text" /></label>
+        <label class="w-24" title="Cores, e.g. 2 or 0.5. Empty = 2; host = no limit">CPU cores<input bind:value={settingsForm.cpu} placeholder="2" inputmode="text" list="developer-host-limit" class="mt-1 block w-full border border-dark-border bg-dark-base px-2 py-1.5 font-mono text-sm text-dark-text" /></label>
+        <label class="w-24" title="Size, e.g. 512m or 4g. Empty = 4g; host = no limit">Memory<input bind:value={settingsForm.memory} placeholder="4g" list="developer-host-limit" class="mt-1 block w-full border border-dark-border bg-dark-base px-2 py-1.5 font-mono text-sm text-dark-text" /></label>
+        <datalist id="developer-host-limit"><option value="host"></option></datalist>
         <label class="w-24">Disk (GiB)<input bind:value={settingsForm.diskGiB} placeholder="20" inputmode="decimal" class="mt-1 block w-full border border-dark-border bg-dark-base px-2 py-1.5 font-mono text-sm text-dark-text" /></label>
         <label class="flex items-center gap-1.5 py-1.5" title="After a Chats tool edits a file, run gofmt, prettier, ruff, rustfmt, shfmt… when installed in the space"><input type="checkbox" bind:checked={settingsForm.format} />Format after edits</label>
         <button type="submit" disabled={settingsSaving || starting} class="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-dark-base disabled:opacity-50 bg-accent">{#if settingsSaving}<LoaderCircle size={13} class="animate-spin motion-reduce:animate-none" />{/if}{space.status === 'ready' ? 'Save & restart' : 'Save'}</button>
@@ -698,6 +699,7 @@
       </div>
       <p class="mt-1.5 text-dark-text-muted">
         Leave empty for <code class="font-mono">{DEFAULT_DEVELOPER_IMAGE}</code>. AT installs no development tools.
+        Write <code class="font-mono">host</code> for CPU or memory to use the host's without a limit{#if space.runtime?.backend === 'kubernetes'} (Kubernetes keeps the default limit){/if}.
         {#if space.runtime?.backend === 'kubernetes'}
           Use a prepared Linux image for tools you need after a restart. Installed packages are lost when the pod stops or is replaced; workspace and enabled home volumes are kept.
         {:else}

@@ -20,7 +20,7 @@ func TestDockerCreateRejectsFlagImages(t *testing.T) {
 func TestDockerCreateRejectsInvalidCapabilities(t *testing.T) {
 	d := newDockerDriver()
 	for _, capability := range []string{"ALL", "all", "", "SYS_ADMIN --privileged", "--privileged", "cap_chown"} {
-		_, err := d.Create(context.Background(), "scope", Config{Enabled: true, Image: "debian:13.7-slim", CapAdd: []string{capability}})
+		_, err := d.Create(context.Background(), "scope", Config{Enabled: true, Image: "debian:13.8-slim", CapAdd: []string{capability}})
 		if err == nil || !strings.Contains(err.Error(), "invalid capability") {
 			t.Fatalf("capability %q must be refused before docker runs, got %v", capability, err)
 		}
@@ -28,7 +28,7 @@ func TestDockerCreateRejectsInvalidCapabilities(t *testing.T) {
 }
 
 func TestDockerConfigLabelTracksConfiguration(t *testing.T) {
-	base := Config{Enabled: true, Image: "debian:13.7-slim", KeepAlive: true}
+	base := Config{Enabled: true, Image: "debian:13.8-slim", KeepAlive: true}
 	changed := base
 	changed.Memory = "8g"
 	if first, again := dockerConfigLabel(base), dockerConfigLabel(base); first != again || first == dockerConfigLabel(changed) {
@@ -53,13 +53,13 @@ func TestDockerStockImageSandbox(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short mode")
 	}
-	if err := exec.Command("docker", "image", "inspect", "debian:13.7-slim").Run(); err != nil {
-		t.Skip("docker or debian:13.7-slim not available")
+	if err := exec.Command("docker", "image", "inspect", "debian:13.8-slim").Run(); err != nil {
+		t.Skip("docker or debian:13.8-slim not available")
 	}
 	ctx := context.Background()
 	m := New()
 	scope := "test-stock-image-sandbox"
-	cfg := Config{Enabled: true, Image: "debian:13.7-slim", Network: true, KeepAlive: true, RetainWhenIdle: true, PersistentVolume: true, PidsLimit: 128, CapAdd: PackageManagerCapabilities}
+	cfg := Config{Enabled: true, Image: "debian:13.8-slim", Network: true, KeepAlive: true, RetainWhenIdle: true, PersistentVolume: true, PidsLimit: 128, CapAdd: PackageManagerCapabilities}
 	t.Cleanup(func() { _ = m.RemoveScope(context.Background(), scope) })
 
 	// Nothing is installed by AT: the stock image has no git.

@@ -4803,8 +4803,10 @@ AT often runs as a host binary talking to the system daemon. **Reset** deletes
 the space and its volume after an explicit confirmation.
 
 The toolbar's settings button edits the space's base image, CPU, memory and
-disk limit and the formatter switch (`PUT /developer-space`). An empty image means
-`service.DefaultDeveloperImage` (`debian:13.7-slim`). **AT installs nothing
+disk limit and the formatter switch (`PUT /developer-space`). Empty CPU/memory
+means 2 cores / 4g; `host` means no limit (Docker gets no `--cpus`/`--memory`;
+the Kubernetes driver keeps its default). An empty image means
+`service.DefaultDeveloperImage` (`debian:13.8-slim`). **AT installs nothing
 into a space and checks for no tools.** The image and anything added from the
 terminal are the user's responsibility. File explorer and Chats file tools
 need nothing in the image (the embedded `at-devfs` helper is copied in; only a

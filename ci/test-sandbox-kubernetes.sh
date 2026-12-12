@@ -26,7 +26,7 @@ cleanup() {
 trap cleanup EXIT
 
 helper="at-sandbox-helper:kind-test"
-image="${AT_TEST_KUBERNETES_IMAGE:-debian:13.7-slim}"
+image="${AT_TEST_KUBERNETES_IMAGE:-debian:13.8-slim}"
 node="${AT_TEST_KIND_NODE_IMAGE:-kindest/node@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f}"
 docker build -f "$root/ci/Dockerfile.sandbox-helper" -t "$helper" "$root"
 docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"

@@ -28,12 +28,18 @@ func developerContainerConfig(space *service.DeveloperSpace, home developerHome)
 		image = service.DefaultDeveloperImage
 	}
 	cpu := strings.TrimSpace(space.CPULimit)
-	if cpu == "" {
+	switch {
+	case cpu == "":
 		cpu = "2"
+	case service.IsDeveloperHostLimit(cpu):
+		cpu = "" // no --cpus: the host's cores
 	}
 	memory := strings.TrimSpace(space.MemoryLimit)
-	if memory == "" {
+	switch {
+	case memory == "":
 		memory = "4g"
+	case service.IsDeveloperHostLimit(memory):
+		memory = "" // no --memory: the host's memory
 	}
 	diskLimit := space.DiskLimitBytes
 	if diskLimit <= 0 {

@@ -20,8 +20,8 @@ func TestHelperInStockImage(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short mode")
 	}
-	if err := exec.Command("docker", "image", "inspect", "debian:13.7-slim").Run(); err != nil {
-		t.Skip("docker or debian:13.7-slim not available")
+	if err := exec.Command("docker", "image", "inspect", "debian:13.8-slim").Run(); err != nil {
+		t.Skip("docker or debian:13.8-slim not available")
 	}
 	helper := filepath.Join(t.TempDir(), "at-devfs")
 	build := exec.Command("go", "build", "-trimpath", "-o", helper, "github.com/rakunlabs/at/cmd/at-devfs")
@@ -37,7 +37,7 @@ func TestHelperInStockImage(t *testing.T) {
 	ctx := context.Background()
 	m := container.New()
 	scope := "test-devfs-helper"
-	cfg := container.Config{Enabled: true, Image: "debian:13.7-slim", KeepAlive: true, PersistentVolume: true, PidsLimit: 64}
+	cfg := container.Config{Enabled: true, Image: "debian:13.8-slim", KeepAlive: true, PersistentVolume: true, PidsLimit: 64}
 	t.Cleanup(func() { _ = m.RemoveScope(context.Background(), scope) })
 
 	sh := func(script string) string {

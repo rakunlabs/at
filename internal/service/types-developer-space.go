@@ -14,7 +14,7 @@ const (
 	// DefaultDeveloperImage is the base image of a space that has not chosen
 	// one. It is a stock distribution image: the container manager derives a
 	// runtime image from it that adds bash/git/python3/coreutils.
-	DefaultDeveloperImage = "debian:13.7-slim"
+	DefaultDeveloperImage = "debian:13.8-slim"
 
 	DeveloperSpacePending = "pending"
 	DeveloperSpaceReady   = "ready"
@@ -30,7 +30,7 @@ var (
 	containerImagePattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]*$`)
 )
 
-// ValidContainerImage accepts a Docker image reference (`debian:13.7-slim`,
+// ValidContainerImage accepts a Docker image reference (`debian:13.8-slim`,
 // `ghcr.io/org/tool:1.2`, `repo@sha256:…`). It is deliberately strict: the
 // value becomes a Dockerfile FROM line and a docker argument, so whitespace,
 // a leading dash or any other syntax must never get through.
@@ -68,17 +68,25 @@ func (v DeveloperSpace) Validate() error {
 		return errors.New("disk_limit_bytes must not be negative")
 	}
 	if image := strings.TrimSpace(v.Image); image != "" && !ValidContainerImage(image) {
-		return errors.New("image must be a Docker image reference such as debian:13.7-slim")
+		return errors.New("image must be a Docker image reference such as debian:13.8-slim")
 	}
-	if cpu := strings.TrimSpace(v.CPULimit); cpu != "" {
+	if cpu := strings.TrimSpace(v.CPULimit); cpu != "" && !IsDeveloperHostLimit(cpu) {
 		if value, err := strconv.ParseFloat(cpu, 64); err != nil || value <= 0 || value > 256 {
-			return errors.New("cpu_limit must be a positive number of cores, e.g. 2 or 0.5")
+			return errors.New("cpu_limit must be a positive number of cores, e.g. 2 or 0.5, or host")
 		}
 	}
-	if memory := strings.TrimSpace(v.MemoryLimit); memory != "" && !developerMemoryPattern.MatchString(memory) {
-		return errors.New("memory_limit must be a size such as 512m or 4g")
+	if memory := strings.TrimSpace(v.MemoryLimit); memory != "" && !IsDeveloperHostLimit(memory) && !developerMemoryPattern.MatchString(memory) {
+		return errors.New("memory_limit must be a size such as 512m or 4g, or host")
 	}
 	return nil
+}
+
+// DeveloperHostLimit as a CPU or memory limit sets no limit: the sandbox may
+// use as much as the host offers. An empty value keeps the default limit.
+const DeveloperHostLimit = "host"
+
+func IsDeveloperHostLimit(value string) bool {
+	return strings.EqualFold(strings.TrimSpace(value), DeveloperHostLimit)
 }
 
 type DeveloperSpaceStorer interface {

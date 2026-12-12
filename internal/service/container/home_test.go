@@ -60,14 +60,14 @@ func TestDockerPersistentHome(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short mode")
 	}
-	if err := exec.Command("docker", "image", "inspect", "debian:13.7-slim").Run(); err != nil {
-		t.Skip("docker or debian:13.7-slim not available")
+	if err := exec.Command("docker", "image", "inspect", "debian:13.8-slim").Run(); err != nil {
+		t.Skip("docker or debian:13.8-slim not available")
 	}
 	ctx := context.Background()
 	m := New()
 	home := "test-persistent-home"
 	a, b := "test-home-scope-a", "test-home-scope-b"
-	cfg := Config{Enabled: true, Image: "debian:13.7-slim", KeepAlive: true, RetainWhenIdle: true, PersistentVolume: true, PidsLimit: 64, HomeScope: home, HomePath: "/root"}
+	cfg := Config{Enabled: true, Image: "debian:13.8-slim", KeepAlive: true, RetainWhenIdle: true, PersistentVolume: true, PidsLimit: 64, HomeScope: home, HomePath: "/root"}
 	t.Cleanup(func() {
 		_ = m.RemoveHome(context.Background(), home, a, b)
 		_ = m.RemoveScope(context.Background(), a)

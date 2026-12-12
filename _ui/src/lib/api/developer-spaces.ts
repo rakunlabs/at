@@ -5,7 +5,7 @@ const api = axios.create({ baseURL: 'api/v1' });
 
 export interface DeveloperSpaceConfig { disable_formatter?: boolean }
 
-export const DEFAULT_DEVELOPER_IMAGE = 'debian:13.7-slim';
+export const DEFAULT_DEVELOPER_IMAGE = 'debian:13.8-slim';
 
 export interface DeveloperRuntime {
   backend: string; preserves_root_on_stop: boolean; persistent_home: boolean;

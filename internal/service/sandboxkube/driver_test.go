@@ -50,7 +50,7 @@ func testDriver(t *testing.T) (*Driver, *fake.Clientset) {
 }
 
 func testConfig() container.Config {
-	return container.Config{Enabled: true, Image: "debian:13.7-slim", CPU: "2", Memory: "4g", PersistentVolume: true, KeepAlive: true, RetainWhenIdle: true, PidsLimit: 256, DiskLimitBytes: 20 << 30, Network: true, CapAdd: container.PackageManagerCapabilities}
+	return container.Config{Enabled: true, Image: "debian:13.8-slim", CPU: "2", Memory: "4g", PersistentVolume: true, KeepAlive: true, RetainWhenIdle: true, PidsLimit: 256, DiskLimitBytes: 20 << 30, Network: true, CapAdd: container.PackageManagerCapabilities}
 }
 
 func TestKubernetesOptionsFailClosed(t *testing.T) {
