@@ -43,6 +43,17 @@ export function queuedPreview<A extends { name: string }>(item: QueuedChatMessag
 
 export const INTERRUPTED_TOOL_RESULT = 'Interrupted by the user before this tool finished. It may or may not have taken effect; check before repeating it.';
 
+/**
+ * Esc interrupts only when pressed twice within this window (as in OpenCode),
+ * so a stray Esc never cuts a long run short. The first press arms it.
+ */
+export const ESC_CONFIRM_MS = 1500;
+
+/** Whether an Esc at `now` confirms the one armed at `armedAt` (0 = not armed). */
+export function escapeConfirms(armedAt: number, now: number, windowMs = ESC_CONFIRM_MS): boolean {
+  return armedAt > 0 && now >= armedAt && now - armedAt <= windowMs;
+}
+
 interface TranscriptMessage {
   role: string;
   content?: unknown;

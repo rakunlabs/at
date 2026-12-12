@@ -31,7 +31,7 @@
   import { CHAT_DEFAULT_MAX_ITERATIONS, CHAT_MAX_ITERATIONS_CEILING, effectiveMaxIterations, normalizeMaxIterations, isChatTodoTool, initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, workbenchSetupsEqual, type WorkbenchSetup } from '@/lib/helper/chat-tool-selections';
   import { createDebouncedSave } from '@/lib/helper/debounced-save';
   import { createChatTurnLifecycle, runChatIterations, type ChatTurn } from '@/lib/helper/chat-turn';
-  import { INTERRUPTED_TOOL_RESULT, isEmptyAssistant, queuedMessage, queuedPreview, takeQueued, unansweredToolCalls, userMessageContent, type QueuedChatMessage } from '@/lib/helper/chat-queue';
+  import { ESC_CONFIRM_MS, INTERRUPTED_TOOL_RESULT, escapeConfirms, isEmptyAssistant, queuedMessage, queuedPreview, takeQueued, unansweredToolCalls, userMessageContent, type QueuedChatMessage } from '@/lib/helper/chat-queue';
   import { CODE_EXECUTE_TOOL, MCP_FEATURE_TOOLS, codeModeSelection, dispatchChatTool, mcpCodeModePrompt } from '@/lib/helper/chat-tools';
   import { estimateTokens, estimateToolTokens, formatTokens } from '@/lib/helper/tool-tokens';
   import { PastedText } from '@/lib/helper/paste-collapse';
@@ -4389,6 +4389,44 @@
     }
   }
 
+  // Esc while the agent works: the first press only arms, a second one within
+  // ESC_CONFIRM_MS interrupts (as in OpenCode), so a stray key never stops a
+  // long run. With messages queued the interrupt continues with them at once,
+  // like Ctrl+Enter; the composer's unsent text stays where it is.
+  let escArmedAt = $state(0);
+  let escArmTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function disarmEscape() {
+    escArmedAt = 0;
+    clearTimeout(escArmTimer);
+    escArmTimer = undefined;
+  }
+
+  function escapeInterrupt() {
+    const now = Date.now();
+    if (!escapeConfirms(escArmedAt, now)) {
+      escArmedAt = now;
+      clearTimeout(escArmTimer);
+      escArmTimer = setTimeout(disarmEscape, ESC_CONFIRM_MS);
+      return;
+    }
+    disarmEscape();
+    if (queuedMessages.length === 0) { stopStreaming(); return; }
+    if (backgroundRunActive) {
+      backgroundInterrupted = true;
+      if (activeTurn) activeTurn.interrupted = true;
+      void stopBackgroundRun();
+      return;
+    }
+    if (!activeTurn) { stopStreaming(); return; }
+    activeTurn.interrupted = true;
+    activeTurn.controller.abort();
+  }
+
+  // A turn that ends on its own leaves nothing to confirm.
+  $effect(() => { if (!streaming) untrack(disarmEscape); });
+  onDestroy(() => clearTimeout(escArmTimer));
+
   // ─── Background runs ───
 
   let backgroundBlockedBy = $derived(backgroundBlocker({ model: selectedModel, frontend_tools: enabledFrontendTools }, isLocalModelRef));
@@ -4834,7 +4872,7 @@
     }
     if (e.key === 'Escape' && streaming && !e.isComposing) {
       e.preventDefault();
-      stopStreaming();
+      if (!e.repeat) escapeInterrupt();
     }
   }
 
@@ -6505,7 +6543,7 @@
           >queue</button>
           <button
             onclick={stopStreaming}
-            title="Stop (Esc) — queued messages are kept"
+            title="Stop (Esc twice) — queued messages are kept"
             aria-label="Stop response"
             class="shrink-0 text-[var(--oc-red)] hover:underline underline-offset-4 focus-visible:outline-1 focus-visible:outline-accent"
           >■ stop</button>
@@ -6526,7 +6564,11 @@
       <div class="flex gap-[2ch]">
         {#if streaming}
           <span class="text-[var(--oc-peach)]">working…</span>
-          <span><kbd class="text-dark-text">esc</kbd> interrupt</span>
+          {#if escArmedAt}
+            <span role="status" class="text-[var(--oc-peach)]"><kbd class="text-dark-text">esc</kbd> again to {queuedMessages.length ? 'interrupt and send queued' : 'interrupt'}</span>
+          {:else}
+            <span><kbd class="text-dark-text">esc esc</kbd> interrupt</span>
+          {/if}
         {:else}
           <span><kbd class="text-dark-text">enter</kbd> send</span>
           <span class="hidden md:inline"><kbd class="text-dark-text">shift+enter</kbd> newline</span>

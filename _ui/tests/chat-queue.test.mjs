@@ -2,7 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { moduleURL } from './typescript-module.mjs';
 
-const { queuedMessage, takeQueued, userMessageContent, queuedPreview } = await import(await moduleURL(new URL('../src/lib/helper/chat-queue.ts', import.meta.url)));
+const { queuedMessage, takeQueued, userMessageContent, queuedPreview, escapeConfirms, ESC_CONFIRM_MS } = await import(await moduleURL(new URL('../src/lib/helper/chat-queue.ts', import.meta.url)));
+
+test('esc interrupts only on a second press within the window', () => {
+  assert.equal(escapeConfirms(0, 1000), false, 'the first press only arms');
+  assert.equal(escapeConfirms(1000, 1000 + ESC_CONFIRM_MS - 1), true);
+  assert.equal(escapeConfirms(1000, 1000 + ESC_CONFIRM_MS), true);
+  assert.equal(escapeConfirms(1000, 1000 + ESC_CONFIRM_MS + 1), false, 'a late second press arms again');
+  assert.equal(escapeConfirms(5000, 4000), false, 'a clock going back never confirms');
+});
 
 test('queued entries keep order and unique ids', () => {
   const a = queuedMessage('one', []);
