@@ -223,6 +223,10 @@ func detectClaudeCapabilities(caps *ModelCapabilities, id, providerType string) 
 	// ("All active models support PDF processing"). Claude has no audio or
 	// video input and only text output.
 	caps.InputModalities = []string{ModalityText, ModalityImage, ModalityPDF}
+	if strings.HasPrefix(id, "gpt-6.3-astra") {
+		// The first GPT-6 model that takes audio directly ("text, image, audio").
+		caps.InputModalities = append(caps.InputModalities, ModalityAudio)
+	}
 	caps.OutputModalities = []string{ModalityText}
 	if strings.Contains(id, "claude-2") || strings.Contains(id, "claude-instant") {
 		caps.InputModalities = []string{ModalityText}
@@ -351,6 +355,10 @@ func detectOpenAICapabilities(caps *ModelCapabilities, id string) {
 	// out ("Input modalities: text, image"). Chat Completions additionally
 	// accepts PDF as a `file` part on vision models.
 	caps.InputModalities = []string{ModalityText, ModalityImage, ModalityPDF}
+	if strings.HasPrefix(id, "gpt-6.3-astra") {
+		// The first GPT-6 model that takes audio directly ("text, image, audio").
+		caps.InputModalities = append(caps.InputModalities, ModalityAudio)
+	}
 	caps.OutputModalities = []string{ModalityText}
 	caps.Features = map[string]bool{
 		FeatureToolCalling:      true,

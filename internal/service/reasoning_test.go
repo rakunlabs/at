@@ -109,6 +109,7 @@ func TestDetectModelReasoningEfforts(t *testing.T) {
 		{"openai", "gpt-6-sol", []string{"none", "low", "medium", "high", "xhigh", "max"}, true},
 		{"openai", "gpt-6.2-astra", all5, true},
 		{"openai", "gpt-6.2-sol", all5, true},
+		{"openai", "gpt-6.3-astra", all5, true},
 		{"openai", "gpt-5-pro", []string{"high"}, true},
 		{"openai", "gpt-5.2-pro", []string{"medium", "high", "xhigh"}, true},
 		{"openai", "gpt-5.4-pro", []string{"medium", "high", "xhigh"}, true},

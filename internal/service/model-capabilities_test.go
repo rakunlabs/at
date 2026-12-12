@@ -40,6 +40,7 @@ func TestDetectModelCapabilities(t *testing.T) {
 		// OpenAI: text + image (+ PDF via file parts); reasoning models reject temperature.
 		{"openai", "gpt-5", "text,image,pdf", "text", map[string]bool{FeatureTemperature: false, FeatureStructuredOutput: true}},
 		{"openai", "gpt-6-astra", "text,image,pdf", "text", map[string]bool{FeatureTemperature: false}},
+		{"openai", "gpt-6.3-astra", "text,image,pdf,audio", "text", map[string]bool{FeatureTemperature: false}},
 		{"openai", "gpt-4o", "text,image,pdf", "text", map[string]bool{FeatureTemperature: true}},
 		{"openai", "gpt-4.1-mini", "text,image,pdf", "text", map[string]bool{FeatureTemperature: true}},
 		{"openai", "o3", "text,image,pdf", "text", map[string]bool{FeatureTemperature: false}},

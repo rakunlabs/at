@@ -391,6 +391,9 @@ func openAIReasoningEfforts(id string) ([]string, bool) {
 	case major == 6 && minor == 2 && (variant == "astra" || variant == "sol"):
 		// The API rejects none; Codex's catalog lists low..max.
 		return []string{"low", "medium", "high", "xhigh", "max"}, true
+	case major == 6 && minor == 3 && variant == "astra":
+		// Persistent reasoning is a separate mode (effort omitted), not an effort.
+		return []string{"low", "medium", "high", "xhigh", "max"}, true
 	}
 
 	return nil, false
