@@ -23,10 +23,10 @@
   }
   function save(key: string, value: string) { try { localStorage.setItem(key, value); } catch { /* usable without persistence */ } }
   const methods = [
-    { value: 'openai', label: 'OpenAI API (cloud)' },
-    { value: 'browser', label: 'Browser dictation' },
-    { value: 'local', label: 'Local Whisper (server)' },
-    { value: 'faster-whisper', label: 'Faster-Whisper (server)' },
+    { value: 'openai', label: 'OpenAI API', hint: 'Cloud transcription through the configured provider' },
+    { value: 'browser', label: 'Browser dictation', hint: 'Live text from your browser’s speech service' },
+    { value: 'local', label: 'Local Whisper', hint: 'Whisper running on the AT server' },
+    { value: 'faster-whisper', label: 'Faster-Whisper', hint: 'Faster Whisper build on the AT server' },
   ];
   const languages = [
     { value: 'auto', label: 'Browser language' }, { value: 'tr-TR', label: 'Türkçe' },
@@ -47,6 +47,7 @@
   let request: AbortController | null = null;
   let version = 0;
   let settings = $state<HTMLDivElement>();
+  let settingsButton = $state<HTMLButtonElement>();
   let settingsOpen = $state(false);
   let settingsLeft = $state(12);
   let settingsBottom = $state(64);
@@ -146,12 +147,20 @@
     if (speech) { recording = false; transcribing = true; clearTimer(); speech.stop(); }
     else if (recorder?.state === 'recording') { recording = false; transcribing = true; recorder.stop(); clearTimer(); }
   }
-  function toggleSettings(event: MouseEvent) {
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    const width = Math.min(288, window.innerWidth - 24);
+  // The chevron is the popover's declared invoker (popovertarget), so the browser
+  // does not treat a click on it as a light dismiss: a second click closes the panel
+  // instead of dismissing it on pointerdown and reopening it on click.
+  function placeSettings(event: ToggleEvent) {
+    if (event.newState !== 'open' || !settingsButton) return;
+    const rect = settingsButton.getBoundingClientRect();
+    const width = Math.min(304, window.innerWidth - 24);
     settingsLeft = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
     settingsBottom = Math.max(12, window.innerHeight - rect.top + 8);
-    settings?.togglePopover();
+  }
+  function chooseMethod(value: string) {
+    if (value === 'browser' && !browserSupported) return;
+    method = value;
+    save('at-voice-method', value);
   }
 </script>
 
@@ -168,29 +177,59 @@
   {:else}
     <button onclick={start} disabled={disabled || (method === 'browser' && !browserSupported)} class={control} aria-label={`Start voice input (${label})`} title={method === 'browser' && !browserSupported ? 'Browser dictation unavailable — choose another voice method' : `Voice input (${label})`}><Mic size={iconSize} /></button>
   {/if}
-  <button onclick={toggleSettings} class={`${control} !min-w-0 w-7 sm:w-5 border-l! border-dark-border/60`} disabled={recording || transcribing || disabled} aria-label="Voice settings" aria-haspopup="dialog" aria-expanded={settingsOpen} aria-controls={settingsId} title={`Voice settings (${label})`}><ChevronUp size={compact ? 12 : 14} class={settingsOpen ? 'rotate-180' : ''} /></button>
+  <button bind:this={settingsButton} popovertarget={settingsId} class={`${control} !min-w-0 w-7 sm:w-5 border-l! border-dark-border/60 ${settingsOpen ? 'bg-dark-elevated text-dark-text' : ''}`} disabled={recording || transcribing || disabled} aria-label="Voice settings" aria-haspopup="dialog" aria-expanded={settingsOpen} title={`Voice settings (${label})`}><ChevronUp size={compact ? 12 : 14} class={settingsOpen ? 'rotate-180' : ''} /></button>
 </div>
 
-<div bind:this={settings} id={settingsId} popover="auto" role="dialog" aria-label="Voice input settings" ontoggle={event => { settingsOpen = event.newState === 'open'; }}
+<div bind:this={settings} id={settingsId} popover="auto" role="dialog" aria-label="Voice input settings" onbeforetoggle={placeSettings} ontoggle={event => { settingsOpen = event.newState === 'open'; }}
   style:left={`${settingsLeft}px`} style:bottom={`${settingsBottom}px`} style:max-height={`calc(100dvh - ${settingsBottom + 12}px)`}
-  class="fixed top-auto right-auto m-0 w-72 max-w-[calc(100vw-1.5rem)] overflow-y-auto border border-dark-border bg-dark-surface p-3 text-dark-text shadow-lg">
-  <div class="mb-2 flex items-center justify-between gap-2"><h2 class="text-sm font-semibold">Voice input</h2><button onclick={() => settings?.hidePopover()} class="inline-flex size-11 sm:size-8 items-center justify-center hover:bg-dark-elevated focus-visible:outline-2 focus-visible:outline-accent" aria-label="Close voice settings"><X size={16} /></button></div>
-  <label class="block text-sm">Transcription method
-    <select value={method} onchange={event => { method = event.currentTarget.value; save('at-voice-method', method); }} class="mt-1 h-11 w-full border border-dark-border bg-dark-elevated px-2 text-base sm:text-sm">
-      {#each methods as option}<option value={option.value} disabled={option.value === 'browser' && !browserSupported}>{option.label}{option.value === 'browser' && !browserSupported ? ' — unavailable' : ''}</option>{/each}
-    </select>
-  </label>
+  class="fixed top-auto right-auto m-0 w-76 max-w-[calc(100vw-1.5rem)] overflow-y-auto border border-dark-border bg-dark-surface p-0 text-dark-text shadow-lg">
+  <div class="flex items-center justify-between gap-2 border-b border-dark-border px-3 py-2">
+    <div class="flex min-w-0 items-center gap-2"><Mic size={14} class="shrink-0 text-accent" /><h2 class="text-sm font-semibold">Voice input</h2><span class="truncate text-xs text-dark-text-muted">{label}</span></div>
+    <button onclick={() => settings?.hidePopover()} class="inline-flex size-11 sm:size-7 items-center justify-center text-dark-text-muted hover:bg-dark-elevated hover:text-dark-text focus-visible:outline-2 focus-visible:outline-accent" aria-label="Close voice settings"><X size={14} /></button>
+  </div>
+
+  <fieldset class="px-3 pt-3">
+    <legend class="mb-1.5 text-xs text-dark-text-muted">Transcription method</legend>
+    <div class="flex flex-col border border-dark-border" role="radiogroup" aria-label="Transcription method">
+      {#each methods as option, i}
+        {@const unavailable = option.value === 'browser' && !browserSupported}
+        {@const active = method === option.value}
+        <button type="button" role="radio" aria-checked={active} disabled={unavailable} onclick={() => chooseMethod(option.value)}
+          class={['flex min-h-11 sm:min-h-0 items-start gap-2 px-2.5 py-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40',
+            i > 0 ? 'border-t border-dark-border' : '', active ? 'bg-dark-elevated' : 'hover:bg-dark-elevated/60']}>
+          <span class={['mt-0.5 inline-flex size-3.5 shrink-0 items-center justify-center border', active ? 'border-accent' : 'border-dark-text-faint']}>
+            {#if active}<span class="size-1.5 bg-accent"></span>{/if}
+          </span>
+          <span class="min-w-0">
+            <span class={['block text-sm', active ? 'text-dark-text' : 'text-dark-text-secondary']}>{option.label}{unavailable ? ' — unavailable' : ''}</span>
+            <span class="block text-xs leading-4 text-dark-text-muted">{option.hint}</span>
+          </span>
+        </button>
+      {/each}
+    </div>
+  </fieldset>
+
   {#if method === 'browser'}
-    <label class="mt-3 block text-sm">Dictation language
-      <select value={language} onchange={event => { language = event.currentTarget.value; save('at-voice-language', language); }} class="mt-1 h-11 w-full border border-dark-border bg-dark-elevated px-2 text-base sm:text-sm">{#each languages as option}<option value={option.value}>{option.label}</option>{/each}</select>
+    <label class="block px-3 pt-3 text-xs text-dark-text-muted">Dictation language
+      <select value={language} onchange={event => { language = event.currentTarget.value; save('at-voice-language', language); }} class="mt-1.5 h-11 sm:h-8 w-full border border-dark-border bg-dark-elevated px-2 text-base sm:text-sm text-dark-text">{#each languages as option}<option value={option.value}>{option.label}</option>{/each}</select>
     </label>
-    <p class="mt-3 text-xs leading-5 text-dark-text-secondary">Uses your browser’s speech service, not AT’s transcription API. The browser may use an online service; offline processing is not guaranteed.</p>
+    <p class="px-3 pt-2 text-xs leading-5 text-dark-text-muted">Uses your browser’s speech service, not AT’s transcription API. It may send audio to an online service.</p>
   {:else if method !== 'openai'}
-    <label class="mt-3 block text-sm">Whisper model
-      <select value={model} onchange={event => { model = event.currentTarget.value; save('at-voice-model', model); }} class="mt-1 h-11 w-full border border-dark-border bg-dark-elevated px-2 text-base sm:text-sm">{#each ['tiny', 'base', 'small', 'medium'] as value}<option {value}>{value}</option>{/each}</select>
-    </label>
+    <div class="px-3 pt-3">
+      <div class="mb-1.5 text-xs text-dark-text-muted" id={`${settingsId}-model`}>Whisper model</div>
+      <div class="grid grid-cols-4 border border-dark-border" role="radiogroup" aria-labelledby={`${settingsId}-model`}>
+        {#each ['tiny', 'base', 'small', 'medium'] as value, i}
+          <button type="button" role="radio" aria-checked={model === value} onclick={() => { model = value; save('at-voice-model', value); }}
+            class={['h-11 sm:h-8 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent', i > 0 ? 'border-l border-dark-border' : '',
+              model === value ? 'bg-accent text-dark-base' : 'text-dark-text-secondary hover:bg-dark-elevated']}>{value}</button>
+        {/each}
+      </div>
+      <p class="pt-2 text-xs leading-5 text-dark-text-muted">Larger models are more accurate and slower.</p>
+    </div>
   {/if}
-  {#if !browserSupported}<p class="mt-3 text-xs leading-5 text-dark-text-secondary">Browser dictation is unavailable here. Use an API method or your keyboard’s microphone.</p>{/if}
-  <p class="mt-3 text-xs leading-5 text-dark-text-secondary">You can also tap the microphone on your phone’s keyboard or use your system’s dictation shortcut while the message field is focused.</p>
+
+  <p class="mt-3 border-t border-dark-border px-3 py-2 text-xs leading-5 text-dark-text-muted">
+    {#if !browserSupported}Browser dictation is unavailable here. {/if}Tip: your phone keyboard’s microphone or your system’s dictation shortcut also works in the message field.
+  </p>
 </div>
 {/if}
