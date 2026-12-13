@@ -1221,6 +1221,8 @@
   let conversationsCursor = $state('');
   // Below lg the list is an overlay, so it starts closed on narrow screens.
   let showConversations = $state(typeof window === 'undefined' || window.matchMedia('(min-width: 1024px)').matches);
+  // From lg up the list is docked beside the transcript; below it is a drawer.
+  let conversationsDocked = $state(typeof window === 'undefined' || window.matchMedia('(min-width: 1024px)').matches);
   let historyLoading = $state(false);
   let historyTruncated = $state(false);
   let historyCursor = $state('');
@@ -4996,7 +4998,7 @@
   $effect(() => {
     const lg = window.matchMedia('(min-width: 1024px)');
     const xl = window.matchMedia('(min-width: 1280px)');
-    const onLg = () => { if (!lg.matches) showConversations = false; };
+    const onLg = () => { conversationsDocked = lg.matches; if (!lg.matches) showConversations = false; };
     const onXl = () => { if (!xl.matches) showSessionPanel = false; };
     lg.addEventListener('change', onLg);
     xl.addEventListener('change', onXl);
@@ -5300,9 +5302,7 @@
 <svelte:window onkeydown={handleGlobalKeydown} />
 
 <div class="oc-theme flex h-full min-h-0 text-sm leading-relaxed">
-  {#if showConversations}
-    <!-- Below lg the list overlays the transcript instead of squeezing it. -->
-    <div class="fixed inset-y-0 left-0 z-40 shadow-[12px_0_40px_-8px_rgb(0_0_0/0.8)] lg:static lg:z-auto lg:shadow-none">
+  {#snippet conversationList()}
       <ConversationList
         conversations={searchQuery ? searchResults : conversations}
         activeId={conversationId}
@@ -5312,14 +5312,31 @@
         searching={!!searchQuery}
         onSearch={searchConversations}
         scratchDirty={!conversationId && messages.length > 0}
-        onSelect={id => { selectConversation(id); if (!window.matchMedia('(min-width: 1024px)').matches) showConversations = false; }}
-        onNew={newConversation}
+        onSelect={id => { selectConversation(id); if (!conversationsDocked) showConversations = false; }}
+        onNew={() => { newConversation(); if (!conversationsDocked) showConversations = false; }}
         onRename={renameConversation}
         onDelete={removeConversation}
         onLoadMore={() => (searchQuery ? fetchSearchPage(searchGeneration, true) : loadConversations(true))}
       />
-    </div>
-    <button class="fixed inset-0 z-30 bg-black/50 lg:hidden" aria-label="Close chats sidebar" onclick={() => (showConversations = false)}></button>
+  {/snippet}
+  {#if showConversations}
+    {#if conversationsDocked}
+      {@render conversationList()}
+    {:else}
+      <!-- Below lg the list is a modal drawer in the top layer, like the main
+           navigation. A fixed overlay inside the scrolling page let mobile
+           Safari deliver taps on chat titles to the page and the navigation
+           underneath; the modal makes everything behind it inert instead. -->
+      <dialog
+        class="chats-drawer"
+        aria-label="Chats"
+        {@attach node => { if (!node.open) node.showModal(); return () => node.close(); }}
+        onclose={() => (showConversations = false)}
+        onclick={e => { if (e.target === e.currentTarget) showConversations = false; }}
+      >
+        {@render conversationList()}
+      </dialog>
+    {/if}
   {/if}
 
 <div

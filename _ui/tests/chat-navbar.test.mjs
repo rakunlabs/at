@@ -17,6 +17,13 @@ test('chat panel toggles live in the shell navbar, not the scrolling title', () 
   assert.match(title, /conversationTitle/);
 });
 
+test('below lg the chats list is a modal drawer that closes after a pick', () => {
+  assert.match(chat, /\{#if conversationsDocked\}\s*\{@render conversationList\(\)\}\s*\{:else\}/);
+  assert.match(chat, /<dialog\s+class="chats-drawer"[\s\S]*?node\.showModal\(\)[\s\S]*?onclose=\{\(\) => \(showConversations = false\)\}/);
+  assert.match(chat, /onSelect=\{id => \{ selectConversation\(id\); if \(!conversationsDocked\) showConversations = false; \}\}/);
+  assert.doesNotMatch(chat, /aria-label="Close chats sidebar"/);
+});
+
 test('chat publishes reactive panel state and removes controls on destruction', () => {
   assert.match(chat, /\$effect\(\(\) => \{\s*storeNavbar\.chatPanels = \{\s*conversationsOpen: showConversations,\s*sessionOpen: showSessionPanel,/);
   assert.match(chat, /onDestroy\(\(\) => \{\s*storeNavbar\.chatPanels = null;/);
