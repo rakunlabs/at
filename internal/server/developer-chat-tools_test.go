@@ -13,6 +13,34 @@ import (
 	"github.com/rakunlabs/at/internal/service/container"
 )
 
+func TestDeveloperIgnoredList(t *testing.T) {
+	raw := "dist/\x00internal/server/dist/index.html\x00bad\nname\x00../up\x00\x00at.db\x00"
+	if got := developerIgnoredList(raw); got != "dist\ninternal/server/dist/index.html\nat.db\n" {
+		t.Fatalf("list = %q", got)
+	}
+	big := strings.Repeat(strings.Repeat("x", 1000)+"\x00", 200)
+	if got := developerIgnoredList(big); len(got) > developerIgnoredMaxBytes || !strings.HasSuffix(got, "x\n") {
+		t.Fatalf("capped list: %d bytes", len(got))
+	}
+}
+
+// TestDeveloperShellPath runs the PATH prefix through sh: the per-user tool
+// folders come first and the inherited PATH is kept.
+func TestDeveloperShellPath(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	cmd := exec.Command("sh", "-c", developerShellPath+`printf %s "$PATH"`)
+	cmd.Env = []string{"HOME=/home/dev", "PATH=/usr/bin:/bin"}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "/home/dev/.local/bin:/home/dev/go/bin:/usr/local/go/bin:/home/dev/.cargo/bin:/usr/bin:/bin"; string(out) != want {
+		t.Fatalf("PATH = %q, want %q", out, want)
+	}
+}
+
 func TestDeveloperToolProject(t *testing.T) {
 	tests := []struct {
 		name     string

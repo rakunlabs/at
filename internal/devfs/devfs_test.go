@@ -3,6 +3,7 @@ package devfs
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,6 +127,27 @@ func TestContainment(t *testing.T) {
 	}
 }
 
+// TestWalkSkip checks that walk and search leave out the skip list (the
+// project's Git-ignored paths) but still enter a skipped folder named as the
+// start path.
+func TestWalkSkip(t *testing.T) {
+	workspace, _ := fixture(t)
+	_, walk := runGo(t, workspace, "", "walk", "proj", "", "Zdir/\nsrc/a.txt")
+	files := fmt.Sprint(walk["files"])
+	if strings.Contains(files, "Zdir/") || strings.Contains(files, "src/a.txt") || !strings.Contains(files, "src/main.go") {
+		t.Fatalf("walk with skip: %s", files)
+	}
+	_, search := runGo(t, workspace, "", "search", "proj", "needle", "", "", "Zdir\nsrc/a.txt")
+	hits := fmt.Sprint(search["matches"])
+	if strings.Contains(hits, "deep.txt") || strings.Contains(hits, "a.txt") || !strings.Contains(hits, "B.txt") {
+		t.Fatalf("search with skip: %s", hits)
+	}
+	_, inside := runGo(t, workspace, "", "search", "proj", "needle", "Zdir", "", "Zdir")
+	if !strings.Contains(fmt.Sprint(inside["matches"]), "deep.txt") {
+		t.Fatalf("searching inside a skipped start folder: %v", inside)
+	}
+}
+
 func TestWriteVersioning(t *testing.T) {
 	workspace, _ := fixture(t)
 	code, read := runGo(t, workspace, "", "read", "proj", "README.md")
@@ -181,6 +203,10 @@ func TestPythonParity(t *testing.T) {
 		{"", []string{"search", "proj", "needle", "", "*.md"}},
 		{"", []string{"search", "proj", "needle", "", "*.txt\n*.go"}},
 		{"", []string{"search", "proj", "(unclosed", ""}},
+		{"", []string{"walk", "proj", "", "Zdir\nsrc/a.txt\n"}},
+		{"", []string{"walk", "proj", "Zdir", "Zdir"}},
+		{"", []string{"search", "proj", "needle", "", "", "Zdir/\nsrc/a.txt"}},
+		{"", []string{"search", "proj", "needle", "Zdir", "", "Zdir"}},
 		{"new\n", []string{"write", "proj", "src/new.txt", ""}},
 		{"x", []string{"write", "proj", "src", ""}},
 		{"x", []string{"write", "proj", "README.md", "stale"}},

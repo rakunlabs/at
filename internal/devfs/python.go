@@ -47,6 +47,9 @@ def relpath(p):
     r = str(p.relative_to(root))
     return "" if r == "." else r
 
+def skip_set(raw):
+    return {i.strip().strip("/") for i in raw.split("\n") if i.strip().strip("/")}
+
 def entry(p):
     st = p.lstat()
     kind = "dir" if stat.S_ISDIR(st.st_mode) else "symlink" if stat.S_ISLNK(st.st_mode) else "file"
@@ -142,13 +145,14 @@ elif op == "delete":
 
 elif op == "walk":
     target = resolve(args[0] if args else "", allow_root=True)
+    skip = skip_set(args[1] if len(args) > 1 else "")
     limit = 10000
     out = []
     for base, dirs, files in os.walk(target, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules", ".at-snapshots") and not (pathlib.Path(base) / d).is_symlink())
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules", ".at-snapshots") and not (pathlib.Path(base) / d).is_symlink() and relpath(pathlib.Path(base) / d) not in skip)
         for name in sorted(files):
             p = pathlib.Path(base) / name
-            if p.is_symlink():
+            if p.is_symlink() or relpath(p) in skip:
                 continue
             out.append(relpath(p))
             if len(out) >= limit:
@@ -160,6 +164,7 @@ elif op == "walk":
 elif op == "search":
     pattern, start_rel = args[0], (args[1] if len(args) > 1 else "")
     includes = [i.strip() for i in (args[2] if len(args) > 2 else "").split("\n") if i.strip()]
+    skip = skip_set(args[3] if len(args) > 3 else "")
     try:
         rx = re.compile(pattern)
     except re.error as e:
@@ -170,9 +175,10 @@ elif op == "search":
             yield target
             return
         for base, dirs, files in os.walk(target, followlinks=False):
-            dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules", ".at-snapshots"))
+            dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules", ".at-snapshots") and relpath(pathlib.Path(base) / d) not in skip)
             for name in sorted(files):
-                yield pathlib.Path(base) / name
+                if relpath(pathlib.Path(base) / name) not in skip:
+                    yield pathlib.Path(base) / name
     paths = candidates()
     hits = []
     for p in paths:

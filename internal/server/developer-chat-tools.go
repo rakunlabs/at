@@ -63,14 +63,16 @@ var developerToolDefs = []service.Tool{
 		"offset": map[string]any{"type": "integer", "description": "1-based line to start at (default 1)"},
 		"limit":  map[string]any{"type": "integer", "description": "Number of lines (default 2000)"},
 	}, "path")},
-	{Name: "dev_glob", Description: "Find files by name pattern, e.g. `**/*.md` or `docs/*.go`. A pattern without a slash matches the file name at any depth. .git and node_modules are skipped.", InputSchema: developerToolSchema(map[string]any{
+	{Name: "dev_glob", Description: "Find files by name pattern, e.g. `**/*.md` or `docs/*.go`. A pattern without a slash matches the file name at any depth. .git, node_modules and files the project's .gitignore excludes (build output, caches) are skipped unless ignored is true.", InputSchema: developerToolSchema(map[string]any{
 		"pattern": map[string]any{"type": "string"},
 		"path":    map[string]any{"type": "string", "description": "Optional sub-folder"},
+		"ignored": map[string]any{"type": "boolean", "description": "Also list Git-ignored files"},
 	}, "pattern")},
-	{Name: "dev_search", Description: "Search file contents with a regular expression (RE2). Returns path:line:text. Use it to look things up across a knowledge base or code base.", InputSchema: developerToolSchema(map[string]any{
+	{Name: "dev_search", Description: "Search file contents with a regular expression (RE2). Returns path:line:text. Use it to look things up across a knowledge base or code base. Git-ignored files are skipped unless ignored is true or path points into them.", InputSchema: developerToolSchema(map[string]any{
 		"pattern": map[string]any{"type": "string"},
 		"path":    map[string]any{"type": "string", "description": "Optional sub-folder or file"},
 		"include": map[string]any{"type": "string", "description": "Optional file-name pattern(s), comma separated, e.g. `*.md`"},
+		"ignored": map[string]any{"type": "boolean", "description": "Also search Git-ignored files"},
 	}, "pattern")},
 	{Name: "dev_write_file", Description: "Create or replace a UTF-8 file in the project with the full new content.", InputSchema: developerToolSchema(map[string]any{
 		"path":    map[string]any{"type": "string"},
@@ -383,7 +385,7 @@ func (s *Server) developerGlob(ctx context.Context, h *developerRuntimeHandle, p
 	if err != nil {
 		return "", err
 	}
-	raw, err := s.runDeveloperFS(ctx, h, nil, "walk", project, start)
+	raw, err := s.runDeveloperFS(ctx, h, nil, "walk", project, start, s.developerIgnoredPaths(ctx, h, project, args))
 	if err != nil {
 		return "", err
 	}
@@ -438,7 +440,7 @@ func (s *Server) developerSearch(ctx context.Context, h *developerRuntimeHandle,
 			includes = append(includes, item[strings.LastIndex(item, "/")+1:])
 		}
 	}
-	raw, err := s.runDeveloperFS(ctx, h, nil, "search", project, pattern, start, strings.Join(includes, "\n"))
+	raw, err := s.runDeveloperFS(ctx, h, nil, "search", project, pattern, start, strings.Join(includes, "\n"), s.developerIgnoredPaths(ctx, h, project, args))
 	if err != nil {
 		return "", err
 	}
@@ -464,6 +466,47 @@ func (s *Server) developerSearch(ctx context.Context, h *developerRuntimeHandle,
 		return "no matches", nil
 	}
 	return b.String(), nil
+}
+
+// developerIgnoredMaxBytes bounds the skip list handed to at-devfs: Linux
+// caps one argv string at 128 KiB. A longer list is cut at an entry boundary,
+// which only means some ignored files are walked after all.
+const developerIgnoredMaxBytes = 100 << 10
+
+// developerIgnoredPaths lists the project's Git-ignored, untracked paths
+// (ignored folders as one entry) for walk/search to skip, so dev_glob and
+// dev_search do not wade through build output, caches and vendored assets.
+// It returns "" when ignored is true, the project is not a repository, or git
+// is missing: filtering is an optimisation and never fails the tool.
+func (s *Server) developerIgnoredPaths(ctx context.Context, h *developerRuntimeHandle, project string, args map[string]any) string {
+	if boolArg(args, "ignored") {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, _, code, err := h.exec(ctx, s, service.DeveloperAbsolutePath(project), "git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+	if err != nil || code != 0 {
+		return ""
+	}
+	return developerIgnoredList(out)
+}
+
+// developerIgnoredList turns `git ls-files -z` output into the newline list
+// at-devfs takes, dropping names it cannot carry and capping the size.
+func developerIgnoredList(raw string) string {
+	var b strings.Builder
+	for _, item := range strings.Split(raw, "\x00") {
+		item = strings.TrimSuffix(item, "/")
+		if item == "" || strings.ContainsAny(item, "\n\r") || strings.HasPrefix(item, "../") {
+			continue
+		}
+		if b.Len()+len(item)+1 > developerIgnoredMaxBytes {
+			break
+		}
+		b.WriteString(item)
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 func (s *Server) developerEdit(ctx context.Context, h *developerRuntimeHandle, project string, args map[string]any) (string, error) {

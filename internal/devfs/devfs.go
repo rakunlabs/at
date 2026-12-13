@@ -144,12 +144,12 @@ func run(workspace string, argv []string, stdin io.Reader) (any, error) {
 		}
 		return o.remove(args[0])
 	case "walk":
-		return o.walk(arg(0))
+		return o.walk(arg(0), arg(1))
 	case "search":
 		if err := need(1); err != nil {
 			return nil, err
 		}
-		return o.search(args[0], arg(1), arg(2))
+		return o.search(args[0], arg(1), arg(2), arg(3))
 	case "lsp":
 		return o.lsp(stdin)
 	default:
@@ -484,10 +484,29 @@ func skippedDir(name string) bool {
 	return name == ".git" || name == "node_modules" || name == SnapshotDir
 }
 
+// skipSet parses walk/search's optional skip argument: newline-separated
+// paths relative to the root (the project's Git-ignored files and folders,
+// a trailing slash allowed). Matching is exact on the relative path, so the
+// start folder itself is never skipped: pointing path into an ignored
+// folder still searches it.
+func (o *fsOp) skipSet(raw string) func(p string) bool {
+	set := map[string]bool{}
+	for _, item := range strings.Split(raw, "\n") {
+		if item = strings.Trim(strings.TrimSpace(item), "/"); item != "" {
+			set[item] = true
+		}
+	}
+	if len(set) == 0 {
+		return func(string) bool { return false }
+	}
+	return func(p string) bool { return set[o.relpath(p)] }
+}
+
 // walkTree visits directories depth-first in sorted order, reporting each
 // directory's files before descending (os.walk, top-down). Symlinked
-// directories are never followed. visit returns false to stop.
-func walkTree(dir string, visit func(path string, isLink bool) bool) bool {
+// directories are never followed, and entries below dir for which skip
+// reports true are left out. visit returns false to stop.
+func walkTree(dir string, skip func(string) bool, visit func(path string, isLink bool) bool) bool {
 	children, err := os.ReadDir(dir)
 	if err != nil {
 		return true
@@ -505,30 +524,33 @@ func walkTree(dir string, visit func(path string, isLink bool) bool) bool {
 	sort.Strings(files)
 	for _, name := range files {
 		p := filepath.Join(dir, name)
+		if skip(p) {
+			continue
+		}
 		if !visit(p, isSymlink(p)) {
 			return false
 		}
 	}
 	for _, name := range dirs {
 		p := filepath.Join(dir, name)
-		if skippedDir(name) || isSymlink(p) {
+		if skippedDir(name) || isSymlink(p) || skip(p) {
 			continue
 		}
-		if !walkTree(p, visit) {
+		if !walkTree(p, skip, visit) {
 			return false
 		}
 	}
 	return true
 }
 
-func (o *fsOp) walk(rel string) (any, error) {
+func (o *fsOp) walk(rel, skip string) (any, error) {
 	target, err := o.resolve(rel, true, true)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]string, 0)
 	if isDir(target) {
-		walkTree(target, func(p string, isLink bool) bool {
+		walkTree(target, o.skipSet(skip), func(p string, isLink bool) bool {
 			if isLink {
 				return true
 			}
@@ -547,8 +569,8 @@ type hit struct {
 
 // search matches pattern line by line. include is an optional newline-separated
 // list of file-name patterns (path.Match syntax, matched against the base
-// name); a file matching none of them is skipped.
-func (o *fsOp) search(pattern, startRel, include string) (any, error) {
+// name); a file matching none of them is skipped. skip is as for walk.
+func (o *fsOp) search(pattern, startRel, include, skip string) (any, error) {
 	rx, err := regexp.Compile(pattern)
 	if err != nil {
 		return nil, refuse("invalid pattern: " + err.Error())
@@ -604,7 +626,7 @@ func (o *fsOp) search(pattern, startRel, include string) (any, error) {
 	if isFile(target) {
 		scan(target)
 	} else {
-		walkTree(target, func(p string, _ bool) bool { return scan(p) })
+		walkTree(target, o.skipSet(skip), func(p string, _ bool) bool { return scan(p) })
 	}
 	return map[string]any{"matches": hits, "truncated": len(hits) >= maxSearchHits}, nil
 }

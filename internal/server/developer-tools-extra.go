@@ -135,7 +135,7 @@ var developerJobIDPattern = regexp.MustCompile(`^[0-9a-z]{26}$`)
 
 func (s *Server) startDeveloperBackgroundJob(ctx context.Context, h *developerRuntimeHandle, project, command string) (string, error) {
 	id := strings.ToLower(ulid.Make().String())
-	script := `set -e
+	script := developerShellPath + `set -e
 mkdir -p "$AT_JOB_DIR"
 if command -v bash >/dev/null 2>&1; then sh=bash; else sh=sh; fi
 log="$AT_JOB_DIR/$AT_JOB_ID.log"
@@ -301,7 +301,7 @@ func (s *Server) formatDeveloperFiles(ctx context.Context, h *developerRuntimeHa
 				continue
 			}
 			fctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			script := `before=$(cksum < "$FILE" 2>/dev/null); ` + f.command + `; rc=$?; [ $rc -eq 0 ] || exit $rc; after=$(cksum < "$FILE" 2>/dev/null); [ "$before" = "$after" ] && exit 0 || exit 10`
+			script := developerShellPath + `before=$(cksum < "$FILE" 2>/dev/null); ` + f.command + `; rc=$?; [ $rc -eq 0 ] || exit $rc; after=$(cksum < "$FILE" 2>/dev/null); [ "$before" = "$after" ] && exit 0 || exit 10`
 			_, _, code, err := s.containerManager.ExecArgs(fctx, h.scope, h.cfg, service.DeveloperAbsolutePath(project), map[string]string{"FILE": service.DeveloperAbsolutePath(developerJoin(project, rel))}, "sh", "-c", script)
 			cancel()
 			if err != nil || code == 127 {

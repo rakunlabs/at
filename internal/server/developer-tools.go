@@ -23,9 +23,17 @@ const (
 
 const developerBashDescription = "Run a shell command in the project folder with `bash -c` (falls back to `sh` when bash is missing). " +
 	"Pipes, redirection, `&&`, environment variables and globbing work. Each call is a fresh shell: `cd` and exported variables do not carry over, so chain them in one command. " +
+	"PATH already includes ~/.local/bin, ~/go/bin, /usr/local/go/bin and ~/.cargo/bin, where tools installed into the persistent home survive a restart. " +
 	"The default timeout is 2 minutes (pass timeout in milliseconds, up to 10 minutes); a command that runs longer is killed. stdout and stderr are combined, and long output is truncated in the middle. " +
 	"Do not use it for reading, searching or editing files: use dev_read_file, dev_glob, dev_search and dev_edit_file instead. " +
 	"For servers, watchers or anything that runs long, pass background: true: the command keeps running after the call, and dev_bash_output / dev_bash_kill read and stop it."
+
+// developerShellPath puts the usual per-user tool directories in front of the
+// exec's PATH. `docker exec` starts with the image's minimal PATH and no login
+// shell, so Go, `go install`-ed tools, pip --user / npm prefix installs and
+// cargo binaries are otherwise missing from every command and formatter.
+// Directories that do not exist are harmless in PATH.
+const developerShellPath = `h="${HOME:-/root}"; export PATH="$h/.local/bin:$h/go/bin:/usr/local/go/bin:$h/.cargo/bin:${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"; unset h` + "\n"
 
 // developerNumberedLines renders content like `cat -n`: a right-aligned line
 // number, a tab, then the line. offset is 1-based.
@@ -159,7 +167,7 @@ func (s *Server) runDeveloperBash(ctx context.Context, h *developerRuntimeHandle
 	seconds := max(1, int(timeout/time.Second))
 	// `exec 2>&1` interleaves stderr with stdout in the order it was written.
 	// timeout(1) is coreutils/busybox; without it the outer deadline applies.
-	script := `if command -v bash >/dev/null 2>&1; then sh=bash; else sh=sh; fi
+	script := developerShellPath + `if command -v bash >/dev/null 2>&1; then sh=bash; else sh=sh; fi
 exec 2>&1
 if command -v timeout >/dev/null 2>&1; then exec timeout -s KILL "$AT_TIMEOUT" "$sh" -c "$AT_COMMAND"; fi
 exec "$sh" -c "$AT_COMMAND"`
