@@ -224,8 +224,16 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 		// Not a Stop: another run took the conversation over (after this
 		// one stopped renewing) or it was deleted. This run may write no more.
 		events.send(map[string]any{"type": "error", "error": "This run lost the conversation to another run and stopped. Completed steps are saved."})
+	case stopped && s.ctx != nil && s.ctx.Err() != nil:
+		// Not the reader's Stop: the server is shutting down (a deploy or
+		// restart). Reported as an error so the page says so instead of
+		// treating it as a deliberate stop.
+		events.send(map[string]any{"type": "error", "error": "The server restarted and this run stopped. Completed steps are saved; send a message to continue."})
 	case stopped:
 		events.send(map[string]any{"type": "error", "error": "Stopped. Completed steps are saved.", "cancelled": true})
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		slog.Warn("chats background run hit its time limit", "conversation", conversationID, "limit", chatRunMaxDuration)
+		events.send(map[string]any{"type": "error", "error": fmt.Sprintf("The run reached its %s time limit and stopped. Completed steps are saved; send a message to continue.", chatRunMaxDuration)})
 	default:
 		slog.Warn("chats background run failed", "conversation", conversationID, "error", err)
 		events.send(map[string]any{"type": "error", "error": err.Error()})

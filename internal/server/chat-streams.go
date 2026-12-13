@@ -21,6 +21,22 @@ import (
 const chatStreamMaxBytes = 8 << 20
 const chatStreamTTL = 10 * time.Minute
 
+// replayStreamCeiling is how long one replay stream may run. A browser
+// completion is one model call (with its tools) and keeps 30 minutes. A
+// background run answers a whole turn: a coding task with many steps easily
+// takes longer, and it is already bounded by its receipt (Stop, lost
+// ownership), its step budget and server shutdown, so its ceiling is only a
+// backstop against a run that never ends.
+func replayStreamCeiling(kind replayKind) time.Duration {
+	if kind == replayChatRun {
+		return chatRunMaxDuration
+	}
+	return 30 * time.Minute
+}
+
+// chatRunMaxDuration is the backstop for one background run.
+const chatRunMaxDuration = 6 * time.Hour
+
 var errReplayTruncated = errors.New("live replay limit reached; the run continues and saves its results")
 
 // replayTruncatedEvent is the last event a full durable-run replay carries.
@@ -141,7 +157,7 @@ func (s *Server) startReplayStream(w http.ResponseWriter, r *http.Request, handl
 }
 
 // launchReplayStream registers a replay stream and runs it detached: bound to
-// server shutdown and a 30-minute ceiling, not to the caller. A refusal
+// server shutdown and replayStreamCeiling, not to the caller. A refusal
 // returns a nil stream with the HTTP status and message to report.
 func (s *Server) launchReplayStream(parent context.Context, owner, workspace, id, session string, kind replayKind, run func(ctx context.Context, w http.ResponseWriter)) (*chatStream, int, string) {
 	s.chatStreams.mu.Lock()
@@ -199,7 +215,7 @@ func (s *Server) launchReplayStream(parent context.Context, owner, workspace, id
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), replayStreamCeiling(kind))
 	stopShutdown := func() bool { return false }
 	if s.ctx != nil {
 		stopShutdown = context.AfterFunc(s.ctx, cancel)

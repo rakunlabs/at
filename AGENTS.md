@@ -1778,6 +1778,16 @@ fenced by run ID. Add a new durable surface by supplying a `runReceipt` and a
 `replayKind`, not by copying a loop. Regressions: `internal/server/agent-runs_test.go`,
 `_ui/tests/run-events.test.mjs`.
 
+A background run's ceiling is `chatRunMaxDuration` (6 h,
+`replayStreamCeiling`); a browser completion keeps 30 minutes. A whole coding
+turn regularly outlasts 30 minutes, and the old shared ceiling stopped such
+runs mid-turn with "context deadline exceeded". Hitting the ceiling, and a
+server shutdown (deploy), are reported as such rather than as a raw error or a
+Stop. When the page loses the event stream (network, proxy, reconnect budget)
+while the receipt is still live, it keeps the run shown as running and polls
+saved steps (`runStillLive`, `waitForRunToEnd`) instead of looking stopped.
+Regressions: `TestChatBackgroundRunCeiling`, `TestChatBackgroundRunServerShutdown`.
+
 **Agent-bound skills in Chats.** A selected skill with `context: fork` is not
 pasted into the prompt: Chats exposes the same `load_skill` (`skill_name`,
 `task`, `context`, `run_mode`) and `agent_run_status` tools as the Sessions

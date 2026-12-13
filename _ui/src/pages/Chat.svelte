@@ -4684,8 +4684,13 @@
       });
     } catch (e) {
       // A full live replay ends the stream, not the run: follow its receipt.
-      if (!truncated) throw e;
-      await waitForRunToEnd(id, follow.signal);
+      // So does a lost connection (network drop, proxy timeout, reconnect
+      // budget spent): the run goes on on the server, so the page keeps
+      // showing it as running and reloads saved steps instead of looking
+      // stopped. Only the run's own error or Stop ends the follow.
+      const runEnded = e instanceof ChatRunError && !e.message.startsWith('The run stream ended early');
+      if (!truncated && (runEnded || follow.signal.aborted || !(await runStillLive(id)))) throw e;
+      await waitForRunToEnd(id, follow.signal, truncated ? undefined : 'still running — reconnecting, showing saved steps');
     } finally {
       if (backgroundFollow === follow) {
         backgroundFollow = null;
@@ -4698,10 +4703,20 @@
     }
   }
 
+  /** Whether a live (not stale) run still holds the conversation. */
+  async function runStillLive(id: string): Promise<boolean> {
+    try {
+      const status = await getChatRun(id);
+      return !!status.run && !status.run.stale;
+    } catch {
+      return false;
+    }
+  }
+
   /** Poll the receipt until no live run holds the conversation. */
-  async function waitForRunToEnd(id: string, signal: AbortSignal) {
+  async function waitForRunToEnd(id: string, signal: AbortSignal, progress = 'still running — the live view is full, showing saved steps') {
     backgroundDraft = '';
-    backgroundProgress = 'still running — the live view is full, showing saved steps';
+    backgroundProgress = progress;
     while (!signal.aborted && conversationId === id) {
       await new Promise(resolve => setTimeout(resolve, 3000));
       if (signal.aborted || conversationId !== id) return;

@@ -243,6 +243,37 @@ func TestChatBackgroundRunStop(t *testing.T) {
 	}
 }
 
+// TestChatBackgroundRunCeiling keeps a background run alive past the
+// 30 minutes a browser completion gets: a whole coding turn routinely takes
+// longer, and its receipt, step budget and Stop already bound it.
+func TestChatBackgroundRunCeiling(t *testing.T) {
+	if got := replayStreamCeiling(replayChatRun); got < 2*time.Hour {
+		t.Fatalf("background run ceiling = %s", got)
+	}
+	if got := replayStreamCeiling(replayChat); got != 30*time.Minute {
+		t.Fatalf("browser completion ceiling = %s", got)
+	}
+}
+
+// TestChatBackgroundRunServerShutdown reports a run cut short by a deploy as
+// a restart, not as the reader's Stop.
+func TestChatBackgroundRunServerShutdown(t *testing.T) {
+	p := &chatRunProvider{gate: make(chan struct{}), entered: make(chan struct{})}
+	s, tokens, c := chatRunFixture(t, p)
+	shutdown, stop := context.WithCancel(context.Background())
+	s.ctx = shutdown
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		result <- chatRunRequest(s, tokens[0], "POST", "/"+c.ID+"/run", `{}`, map[string]string{"X-AT-Stream-ID": "chat-run-stream-0099"})
+	}()
+	<-p.entered
+	stop()
+	w := <-result
+	if body := w.Body.String(); !strings.Contains(body, "server restarted") || strings.Contains(body, `"cancelled":true`) {
+		t.Fatalf("shutdown reported as: %s", body)
+	}
+}
+
 func TestChatBackgroundRunFeatureRoute(t *testing.T) {
 	for _, path := range []string{"/at/api/v1/chats/conversations/c1/run", "/at/api/v1/chats/conversations/c1/streams/s1"} {
 		if got := featureKeyForRoute(path, "GET", "/at"); got != service.FeatureChatBackgroundRuns {
