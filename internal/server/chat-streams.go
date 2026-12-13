@@ -127,6 +127,23 @@ func (s *Server) startReplayStream(w http.ResponseWriter, r *http.Request, handl
 		nativeError(w, http.StatusRequestEntityTooLarge, "stream request exceeds 16 MiB")
 		return
 	}
+	stream, status, message := s.launchReplayStream(r.Context(), principal.UserID, principal.WorkspaceID, id, r.PathValue("id"), kind, func(ctx context.Context, w http.ResponseWriter) {
+		request := r.Clone(ctx)
+		request.Header.Del("X-AT-Stream-ID")
+		request.Body = io.NopCloser(bytes.NewReader(body))
+		handler(w, request)
+	})
+	if stream == nil {
+		nativeError(w, status, message)
+		return
+	}
+	s.replayChatStream(w, r, stream, 0)
+}
+
+// launchReplayStream registers a replay stream and runs it detached: bound to
+// server shutdown and a 30-minute ceiling, not to the caller. A refusal
+// returns a nil stream with the HTTP status and message to report.
+func (s *Server) launchReplayStream(parent context.Context, owner, workspace, id, session string, kind replayKind, run func(ctx context.Context, w http.ResponseWriter)) (*chatStream, int, string) {
 	s.chatStreams.mu.Lock()
 	if s.chatStreams.streams == nil {
 		s.chatStreams.streams = make(map[string]*chatStream)
@@ -145,8 +162,7 @@ func (s *Server) startReplayStream(w http.ResponseWriter, r *http.Request, handl
 	}
 	if _, exists := s.chatStreams.streams[id]; exists {
 		s.chatStreams.mu.Unlock()
-		nativeError(w, http.StatusConflict, "stream already started; reconnect with GET")
-		return
+		return nil, http.StatusConflict, "stream already started; reconnect with GET"
 	}
 	if len(s.chatStreams.streams) >= 32 {
 		// Prefer eviction of the oldest completed replay over refusing the
@@ -162,8 +178,7 @@ func (s *Server) startReplayStream(w http.ResponseWriter, r *http.Request, handl
 		}
 		if oldestID == "" {
 			s.chatStreams.mu.Unlock()
-			nativeError(w, http.StatusServiceUnavailable, "stream replay capacity reached; retry later")
-			return
+			return nil, http.StatusServiceUnavailable, "stream replay capacity reached; retry later"
 		}
 		evicted := s.chatStreams.streams[oldestID]
 		evicted.mu.Lock()
@@ -173,31 +188,26 @@ func (s *Server) startReplayStream(w http.ResponseWriter, r *http.Request, handl
 		evicted.mu.Unlock()
 		delete(s.chatStreams.streams, oldestID)
 	}
-	session := r.PathValue("id")
 	if session != "" {
 		for _, active := range s.chatStreams.streams {
 			active.mu.Lock()
-			busy := !active.done && active.kind == kind && active.session == session && active.workspace == principal.WorkspaceID
+			busy := !active.done && active.kind == kind && active.session == session && active.workspace == workspace
 			active.mu.Unlock()
 			if busy {
 				s.chatStreams.mu.Unlock()
-				nativeError(w, http.StatusConflict, "session already has an active turn")
-				return
+				return nil, http.StatusConflict, "session already has an active turn"
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 30*time.Minute)
 	stopShutdown := func() bool { return false }
 	if s.ctx != nil {
 		stopShutdown = context.AfterFunc(s.ctx, cancel)
 	}
-	stream := &chatStream{header: make(http.Header), notify: make(chan struct{}), owner: principal.UserID, workspace: principal.WorkspaceID, session: session, cancel: cancel,
+	stream := &chatStream{header: make(http.Header), notify: make(chan struct{}), owner: owner, workspace: workspace, session: session, cancel: cancel,
 		kind: kind}
 	s.chatStreams.streams[id] = stream
 	s.chatStreams.mu.Unlock()
-	request := r.Clone(ctx)
-	request.Header.Del("X-AT-Stream-ID")
-	request.Body = io.NopCloser(bytes.NewReader(body))
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -222,9 +232,9 @@ func (s *Server) startReplayStream(w http.ResponseWriter, r *http.Request, handl
 			stream.signal()
 			stream.mu.Unlock()
 		}()
-		handler(stream, request)
+		run(ctx, stream)
 	}()
-	s.replayChatStream(w, r, stream, 0)
+	return stream, 0, ""
 }
 
 func (s *Server) ChatStreamAPI(w http.ResponseWriter, r *http.Request) {

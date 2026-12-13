@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+	"time"
+
+	"github.com/oklog/ulid/v2"
 
 	"github.com/rakunlabs/at/internal/service"
 )
@@ -68,7 +72,9 @@ func chatRunIntArg(args map[string]any, key string) int {
 }
 
 // callSubagent starts a child the way the page does; foreground waits for
-// its final reply, background returns at once and is reported later.
+// its final reply, background returns at once. The run does not wait for a
+// background child: its report starts a new run when it finishes
+// (watchChatSubagentReports), as OpenCode notifies the session.
 func (c *chatRun) callSubagent(ctx context.Context, call service.ToolCall, args map[string]any) (string, error) {
 	s := c.server
 	prompt := strings.TrimSpace(stringArg(args, "prompt"))
@@ -106,7 +112,7 @@ func (c *chatRun) callSubagent(ctx context.Context, call service.ToolCall, args 
 		return "", err
 	}
 	if args["background"] == true {
-		c.turnSubagents = append(c.turnSubagents, run.ID)
+		c.server.watchChatSubagentReport(c.base, c.subagentStore, c.owner, c.workspaceID, c.conversationID, run.ID)
 		return chatSubagentStartedResult(run), nil
 	}
 	final, err := c.waitSubagent(ctx, run.ID, call.ID)
@@ -136,82 +142,136 @@ func (c *chatRun) waitSubagent(ctx context.Context, id, callID string) (*service
 	return run, err
 }
 
-// awaitSubagentReport waits for the next background child of this run to
-// finish and builds the report the model continues from.
-func (c *chatRun) awaitSubagentReport(ctx context.Context) (string, error) {
-	c.events.send(map[string]any{"type": "tool_progress", "content": "waiting for background subagents to finish"})
-	type outcome struct {
-		run *service.ChatSubagentRun
-		err error
+// claimSubagentReport takes the conversation's finished, unreported children
+// (on any replica, exactly once) and builds the report the model continues
+// from, listing the ones still running. "" when none finished.
+func (c *chatRun) claimSubagentReport(ctx context.Context) (string, error) {
+	if c.subagentStore == nil {
+		return "", nil
 	}
-	waitCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	results := make(chan outcome, len(c.turnSubagents))
-	for _, id := range c.turnSubagents {
-		go func(id string) {
-			run, err := c.server.waitChatSubagent(waitCtx, c.subagentStore, c.owner, c.workspaceID, id, nil)
-			results <- outcome{run, err}
-		}(id)
+	finished, err := c.subagentStore.ClaimChatSubagentReports(context.WithoutCancel(ctx), c.owner, c.workspaceID, c.conversationID, nil)
+	if err != nil || len(finished) == 0 {
+		return "", err
 	}
-	var first outcome
-	select {
-	case first = <-results:
-	case <-ctx.Done():
-		for _, id := range c.turnSubagents {
-			c.server.stopChatSubagent(context.WithoutCancel(ctx), c.subagentStore, c.owner, c.workspaceID, id)
-		}
-		return "", ctx.Err()
+	running := c.server.openChatSubagents(ctx, c.subagentStore, c.owner, c.workspaceID, c.conversationID)
+	finishedRuns := make([]*service.ChatSubagentRun, 0, len(finished))
+	for i := range finished {
+		c.noteSubagentArtifacts(&finished[i])
+		finishedRuns = append(finishedRuns, &finished[i])
 	}
-	if first.err != nil {
-		return "", first.err
-	}
-	cancel()
-	// Others that are already final join the same report.
-	finished := []*service.ChatSubagentRun{first.run}
-	var running []*service.ChatSubagentRun
-	for _, id := range c.turnSubagents {
-		if id == first.run.ID {
-			continue
-		}
-		run, err := c.subagentStore.GetChatSubagentRun(ctx, c.owner, c.workspaceID, id)
-		if err != nil {
-			return "", err
-		}
-		if service.ChatSubagentTerminal(run.Status) {
-			finished = append(finished, run)
-		} else {
-			running = append(running, run)
-		}
-	}
-	ids := make([]string, 0, len(finished))
-	for _, run := range finished {
-		ids = append(ids, run.ID)
-		c.noteSubagentArtifacts(run)
-	}
-	c.turnSubagents = c.turnSubagents[:0]
-	for _, run := range running {
-		c.turnSubagents = append(c.turnSubagents, run.ID)
-	}
-	_ = c.subagentStore.MarkChatSubagentRunsReported(context.WithoutCancel(ctx), c.owner, c.workspaceID, ids)
-	return chatSubagentBackgroundReport(finished, running), nil
+	return chatSubagentBackgroundReport(finishedRuns, running), nil
 }
 
-// adoptOpenSubagents picks up background children of the turn this run
-// continues (after a question or a command approval ended the previous run),
-// so their reports still reach the model.
-func (c *chatRun) adoptOpenSubagents(ctx context.Context) {
-	if c.subagentStore == nil || len(c.history) == 0 || c.history[len(c.history)-1].Role != "tool" {
-		return
-	}
-	runs, err := c.subagentStore.ListChatSubagentRuns(ctx, c.owner, c.workspaceID, c.conversationID, nil)
+// openChatSubagents lists the conversation's children that are still
+// running and not reported.
+func (s *Server) openChatSubagents(ctx context.Context, store service.ChatSubagentStorer, owner, workspaceID, conversationID string) []*service.ChatSubagentRun {
+	runs, err := store.ListChatSubagentRuns(ctx, owner, workspaceID, conversationID, nil)
 	if err != nil {
-		return
+		return nil
 	}
-	for _, run := range runs {
-		if !run.Reported {
-			c.turnSubagents = append(c.turnSubagents, run.ID)
+	var open []*service.ChatSubagentRun
+	for i := range runs {
+		if !runs[i].Reported && !service.ChatSubagentTerminal(runs[i].Status) {
+			open = append(open, &runs[i])
 		}
 	}
+	return open
+}
+
+// chatSubagentResumeAttempts × chatSubagentResumeRetry bounds how long a
+// finished child waits for the conversation's current run to end before its
+// report is left for the next turn.
+const (
+	chatSubagentResumeAttempts = 100
+	chatSubagentResumeRetry    = 3 * time.Second
+)
+
+// watchChatSubagentReport waits for a background child of a background-run
+// conversation and, when it finishes, starts a run that delivers its report
+// (OpenCode resumes the session the same way). The turn that started it has
+// usually ended by then; a run still answering the conversation claims the
+// report itself at its next step, so this only waits for it to end. Process
+// local: after a restart the report is delivered by the next turn.
+func (s *Server) watchChatSubagentReport(base context.Context, store service.ChatSubagentStorer, owner, workspaceID, conversationID, id string) {
+	if base == nil || store == nil || conversationID == "" {
+		return
+	}
+	go func() {
+		ctx := context.Background()
+		if s.ctx != nil {
+			ctx = s.ctx
+		}
+		if _, err := s.waitChatSubagent(ctx, store, owner, workspaceID, id, nil); err != nil {
+			return
+		}
+		s.resumeChatForSubagents(ctx, base, store, owner, workspaceID, conversationID)
+	}()
+}
+
+// resumeChatForSubagents starts a report run once nothing answers the
+// conversation, while it is in background mode and reports are unclaimed.
+func (s *Server) resumeChatForSubagents(ctx context.Context, base context.Context, store service.ChatSubagentStorer, owner, workspaceID, conversationID string) {
+	playground, ok := s.store.(service.PlaygroundStorer)
+	runs, ok2 := s.store.(service.PlaygroundRunStorer)
+	if !ok || !ok2 {
+		return
+	}
+	for attempt := 0; attempt < chatSubagentResumeAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(chatSubagentResumeRetry):
+			}
+		}
+		pending, err := store.ListChatSubagentRuns(ctx, owner, workspaceID, conversationID, nil)
+		if err != nil {
+			continue
+		}
+		unreported := false
+		for _, run := range pending {
+			if !run.Reported && service.ChatSubagentTerminal(run.Status) {
+				unreported = true
+				break
+			}
+		}
+		if !unreported {
+			return
+		}
+		conversation, err := playground.GetPlaygroundConversation(ctx, owner, conversationID)
+		if err != nil {
+			return
+		}
+		if background, _ := conversation.Config["background"].(bool); !background {
+			// The page answers this conversation; it reports when it is open,
+			// otherwise the next turn does.
+			return
+		}
+		if active, err := runs.GetPlaygroundRun(ctx, owner, conversationID); err != nil || (active != nil && !active.Stale) {
+			continue
+		}
+		if s.startSubagentReportRun(base, owner, workspaceID, conversationID) {
+			return
+		}
+	}
+}
+
+// startSubagentReportRun runs the conversation like POST …/run with trigger
+// "subagent", as the person who started the turn: their identity is admitted
+// again from scratch. Its events are replayable like any run's.
+func (s *Server) startSubagentReportRun(base context.Context, owner, workspaceID, conversationID string) bool {
+	body := `{"trigger":"` + chatRunTriggerSubagent + `"}`
+	request, err := http.NewRequestWithContext(base, http.MethodPost, "/", strings.NewReader(body))
+	if err != nil {
+		return false
+	}
+	request.SetPathValue("id", conversationID)
+	request.Header.Set("Content-Type", "application/json")
+	request.ContentLength = int64(len(body))
+	stream, _, _ := s.launchReplayStream(base, owner, workspaceID, ulid.Make().String(), conversationID, replayChatRun, func(ctx context.Context, w http.ResponseWriter) {
+		s.runChatConversation(w, request.WithContext(ctx))
+	})
+	return stream != nil
 }
 
 func (c *chatRun) noteSubagentArtifacts(run *service.ChatSubagentRun) {

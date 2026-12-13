@@ -498,13 +498,16 @@ func codeModeBuiltins(tools []service.Tool, isBuiltin func(string) bool) []servi
 type codeModeSelection struct {
 	BuiltinTools []string `json:"builtin_tools,omitempty"`
 	MCPSets      []string `json:"mcp_sets,omitempty"`
+	// Developer is set when the conversation has the Developer Space tools:
+	// the script may call dev_* under the conversation's approval mode.
+	Developer *codeModeDeveloper `json:"developer,omitempty"`
 }
 
 // codeModeSelectionProvider serves a browser-selected setup. It runs under the
 // bound context of the code_execute call, so set admission applies as in the
 // agent loops.
 func (s *Server) codeModeSelectionProvider(selection codeModeSelection) service.CodeModeProvider {
-	return func(ctx context.Context) (*service.CodeModeToolset, func(), error) {
+	return withDeveloperCodeMode(func(ctx context.Context) (*service.CodeModeToolset, func(), error) {
 		var builtins []service.Tool
 		for _, name := range selection.BuiltinTools {
 			if service.CheckExecution(ctx, service.ExecutionAction{Kind: "tool", Name: name}) != nil || s.checkBuiltinToolFeatures(ctx, name) != nil {
@@ -520,7 +523,7 @@ func (s *Server) codeModeSelectionProvider(selection codeModeSelection) service.
 		}
 		toolset, _, err := s.codeModeProvider(mcp, builtins, codeModeExcludedByName(), 0)(ctx)
 		return toolset, mcp.Close, err
-	}
+	}, selection.Developer, s.executeDeveloperTool)
 }
 
 // mcpCodeModeCatalogLimit bounds the tool list written into the system prompt;

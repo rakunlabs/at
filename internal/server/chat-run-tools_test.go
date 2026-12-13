@@ -7,7 +7,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/rakunlabs/at/internal/gateway/wire"
 	"github.com/rakunlabs/at/internal/service"
 )
 
@@ -227,43 +229,54 @@ func TestDeveloperCommandRiskMatchesThePage(t *testing.T) {
 }
 
 func TestChatBackgroundRunSubagents(t *testing.T) {
-	// The parent starts one background child, which answers; the parent's
-	// first answer waits for the report and continues from it.
+	// The parent starts one background child and answers at once: the run
+	// does not wait for the child. When the child finishes, the server starts
+	// a run that delivers its report and the parent continues from it.
 	p := &chatRunProvider{}
 	p.responses = []*service.LLMResponse{
 		{ToolCalls: []service.ToolCall{{ID: "s1", Name: "subagent", Arguments: map[string]any{"agent": "general", "description": "look up", "prompt": "find it", "background": true}}}, FinishReason: "tool_calls"},
 	}
 	s, tokens, _ := chatRunFixture(t, p)
 	c := chatRunConversation(t, s, tokens[0], `{"background":true,"frontend_tools":["subagent"]}`, "delegate")
-	// Requests after the first go to whoever asks next: the child or the
-	// parent. Answer by inspecting the request.
+	childGate := make(chan struct{})
 	child := &chatRunProvider{responses: []*service.LLMResponse{{Content: "child found it", FinishReason: "stop", Finished: true}}}
 	parent := &chatRunProvider{responses: []*service.LLMResponse{
 		{Content: "Started it.", FinishReason: "stop", Finished: true},
 		{Content: "The child says: found.", FinishReason: "stop", Finished: true},
 	}}
-	router := &chatRunRouter{first: p, child: child, parent: parent}
+	router := &chatRunRouter{first: p, child: child, parent: parent, childGate: childGate}
 	s.providerMu.Lock()
 	s.providers = map[string]ProviderInfo{"runprov": {provider: router, providerType: "openai", models: []string{"model"}}}
 	s.providerMu.Unlock()
 
+	// The child is held, so the turn ends while it still runs.
 	w := chatRunRequest(s, tokens[0], "POST", "/"+c.ID+"/run", `{}`, map[string]string{"X-AT-Stream-ID": "chat-run-sub-0001"})
 	if !strings.Contains(w.Body.String(), `"type":"done"`) {
 		t.Fatalf("run: %s", w.Body)
 	}
 	stored := playgroundMessages(t, playgroundRequest(s, tokens[0], "GET", "/"+c.ID+"/messages", ""))
+	if last := stored[len(stored)-1]; last.Role != "assistant" || last.Data["content"] != "Started it." {
+		t.Fatalf("turn did not end after starting the child: %+v", stored)
+	}
+
+	close(childGate)
 	var report, final string
-	for _, m := range stored {
-		content, _ := m.Data["content"].(string)
-		if m.Role == "user" && strings.HasPrefix(content, "<subagent-report") {
-			report = content
-		}
-		if m.Role == "assistant" {
-			final = content
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && final != "The child says: found." {
+		time.Sleep(50 * time.Millisecond)
+		report, final = "", ""
+		for _, m := range playgroundMessages(t, playgroundRequest(s, tokens[0], "GET", "/"+c.ID+"/messages", "")) {
+			content, _ := m.Data["content"].(string)
+			if m.Role == "user" && strings.HasPrefix(content, "<subagent-report") {
+				report = content
+			}
+			if m.Role == "assistant" {
+				final = content
+			}
 		}
 	}
 	if !strings.Contains(report, `status="completed"`) || !strings.Contains(report, "child found it") {
-		t.Fatalf("report: %q in %+v", report, stored)
+		t.Fatalf("report: %q", report)
 	}
 	if final != "The child says: found." {
 		t.Fatalf("final: %q", final)
@@ -274,12 +287,29 @@ func TestChatBackgroundRunSubagents(t *testing.T) {
 	}
 }
 
+func TestChatRunWaitsForReader(t *testing.T) {
+	call := wire.OpenAIToolCall{ID: "q1", Function: wire.OpenAIFunctionCall{Name: "question"}}
+	open := []wire.OpenAIMessage{{Role: "user"}, {Role: "assistant", ToolCalls: []wire.OpenAIToolCall{call}}}
+	if !chatRunWaitsForReader(open) {
+		t.Fatal("open question not seen")
+	}
+	answered := append(open, wire.OpenAIMessage{Role: "tool", ToolCallID: "q1"})
+	if chatRunWaitsForReader(answered) {
+		t.Fatal("answered question seen as open")
+	}
+	if chatRunWaitsForReader([]wire.OpenAIMessage{{Role: "user"}, {Role: "assistant"}}) {
+		t.Fatal("plain answer seen as open")
+	}
+}
+
 // chatRunRouter answers the first call from first, then sends calls whose
 // system prompt is the subagent's to child and the rest to parent.
 type chatRunRouter struct {
 	mu                   sync.Mutex
 	calls                int
 	first, child, parent *chatRunProvider
+	// childGate, when set, holds the child's call until it is closed.
+	childGate chan struct{}
 }
 
 func (r *chatRunRouter) Chat(ctx context.Context, model string, messages []service.Message, tools []service.Tool, opts *service.ChatOptions) (*service.LLMResponse, error) {
@@ -292,6 +322,13 @@ func (r *chatRunRouter) Chat(ctx context.Context, model string, messages []servi
 	}
 	encoded, _ := json.Marshal(messages)
 	if strings.Contains(string(encoded), "You are a subagent") {
+		if r.childGate != nil {
+			select {
+			case <-r.childGate:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 		return r.child.Chat(ctx, model, messages, tools, opts)
 	}
 	return r.parent.Chat(ctx, model, messages, tools, opts)

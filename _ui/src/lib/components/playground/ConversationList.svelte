@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Check, GitBranch, Pencil, Trash2, X } from 'lucide-svelte';
   import type { PlaygroundConversation } from '@/lib/api/playground';
+  import type { ChatActivity } from '@/lib/api/chat-agents';
 
   interface Props {
     conversations: PlaygroundConversation[];
@@ -13,6 +14,8 @@
     query?: string;
     /** True while the list shows server search results rather than the browsing list. */
     searching?: boolean;
+    /** Running / finished-unread conversations and agent inboxes. */
+    activity?: ChatActivity;
     onSelect: (id: string) => void;
     onNew: () => void;
     onRename: (id: string, title: string) => void;
@@ -30,6 +33,7 @@
     scratchDirty = false,
     query = $bindable(''),
     searching = false,
+    activity = { running: [], unread: [], inbox: {} },
     onSelect,
     onNew,
     onRename,
@@ -80,6 +84,31 @@
   }
 
   const titleOf = (c: PlaygroundConversation) => c.title?.trim() || 'Untitled conversation';
+
+  let running = $derived(new Set(activity.running));
+  let unread = $derived(new Set(activity.unread));
+
+  /** Row state beside the title: a run answers it, or one finished unseen. */
+  function rowState(c: PlaygroundConversation): 'running' | 'done' | '' {
+    if (running.has(c.id)) return 'running';
+    if (unread.has(c.id) && activeId !== c.id) return 'done';
+    return '';
+  }
+
+  function rowClass(c: PlaygroundConversation): string {
+    const state = rowState(c);
+    if (activeId === c.id) return 'border-accent bg-dark-surface text-dark-text';
+    if (state === 'done') return 'border-[var(--oc-green)] bg-[color-mix(in_srgb,var(--oc-green)_12%,transparent)] text-dark-text hover:bg-[color-mix(in_srgb,var(--oc-green)_18%,transparent)]';
+    if (state === 'running') return 'border-[var(--oc-peach)] text-dark-text hover:bg-dark-surface';
+    return 'border-transparent text-dark-text-muted hover:bg-dark-surface hover:text-dark-text';
+  }
+
+  function rowTitle(c: PlaygroundConversation): string {
+    const state = rowState(c);
+    const suffix = state === 'running' ? ' · running' : state === 'done' ? ' · finished, not seen yet' : '';
+    const inbox = activity.inbox[c.id] ? ` · ${activity.inbox[c.id]} agent message(s) waiting` : '';
+    return `${titleOf(c)} · ${relativeTime(c.updated_at)}${suffix}${inbox}`;
+  }
 
   function dayGroup(iso: string): string {
     const at = Date.parse(iso);
@@ -186,15 +215,22 @@
             <button
               onclick={() => onSelect(c.id)}
               aria-current={activeId === c.id ? 'page' : undefined}
-              title={`${titleOf(c)} · ${relativeTime(c.updated_at)}`}
-              class={['flex w-full items-center gap-[1ch] border-l-2 py-1 pl-3.5 pr-12 text-left focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-accent', activeId === c.id ? 'border-accent bg-dark-surface text-dark-text' : 'border-transparent text-dark-text-muted hover:bg-dark-surface hover:text-dark-text']}
+              title={rowTitle(c)}
+              class={['flex w-full items-center gap-[1ch] border-l-2 py-1 pl-3.5 pr-12 text-left focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-accent', rowClass(c)]}
             >
-              {#if c.forked_from_sequence}
+              {#if rowState(c) === 'running'}
+                <span class="chat-running shrink-0 text-[var(--oc-peach)]" role="img" aria-label="running"></span>
+              {:else if rowState(c) === 'done'}
+                <span class="shrink-0 text-[var(--oc-green)]" role="img" aria-label="finished, not seen yet">●</span>
+              {:else if c.forked_from_sequence}
                 <GitBranch size={11} class="shrink-0 text-[var(--oc-violet)]" />
               {:else}
                 <span class="shrink-0 text-dark-text-faint" aria-hidden="true">#</span>
               {/if}
-              <span class="truncate">{titleOf(c)}</span>
+              <span class={['truncate', rowState(c) === 'done' && 'font-medium']}>{titleOf(c)}</span>
+              {#if activity.inbox[c.id]}
+                <span class="ml-auto shrink-0 rounded-sm bg-[var(--oc-violet)] px-1 text-[10px] leading-4 text-dark-base" aria-label={`${activity.inbox[c.id]} agent messages waiting`}>✉ {activity.inbox[c.id]}</span>
+              {/if}
             </button>
             <div class="absolute right-2 top-1/2 flex -translate-y-1/2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
               <button onclick={() => startRename(c)} aria-label={`Rename ${titleOf(c)}`} class="p-1 text-dark-text-muted hover:text-dark-text focus-visible:opacity-100 focus-visible:outline-1 focus-visible:outline-accent">
@@ -227,3 +263,26 @@
     {/if}
   </nav>
 </aside>
+
+<style>
+  /* A braille spinner like OpenCode's session list; still under reduced motion. */
+  .chat-running::before {
+    content: '⠋';
+    display: inline-block;
+    width: 1ch;
+    animation: chat-running 0.8s steps(1) infinite;
+  }
+  @keyframes chat-running {
+    0% { content: '⠋'; }
+    12.5% { content: '⠙'; }
+    25% { content: '⠹'; }
+    37.5% { content: '⠸'; }
+    50% { content: '⠼'; }
+    62.5% { content: '⠴'; }
+    75% { content: '⠦'; }
+    87.5% { content: '⠧'; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .chat-running::before { animation: none; content: '◌'; }
+  }
+</style>

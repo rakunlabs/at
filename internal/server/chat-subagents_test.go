@@ -102,6 +102,17 @@ func TestChatSubagentGeneralRunsAndRecordsSteps(t *testing.T) {
 			t.Fatalf("list: %d %s", w.Code, w.Body)
 		}
 
+		// Its report is claimed once; another account claims nothing.
+		if w := chatSubagentCall(s, tokens[1], "POST", "/claim", `{"conversation_id":"`+c.ID+`"}`); w.Code != 200 || strings.Contains(w.Body.String(), run.ID) {
+			t.Fatalf("foreign claim: %d %s", w.Code, w.Body)
+		}
+		if w := chatSubagentCall(s, tokens[0], "POST", "/claim", `{"conversation_id":"`+c.ID+`"}`); w.Code != 200 || !strings.Contains(w.Body.String(), run.ID) {
+			t.Fatalf("claim: %d %s", w.Code, w.Body)
+		}
+		if w := chatSubagentCall(s, tokens[0], "POST", "/claim", `{"conversation_id":"`+c.ID+`"}`); w.Code != 200 || strings.Contains(w.Body.String(), run.ID) {
+			t.Fatalf("claimed twice: %d %s", w.Code, w.Body)
+		}
+
 		// Continuing it replays its transcript.
 		w = chatSubagentCall(s, tokens[0], "POST", "", `{"prompt":"and now?","session_id":"`+run.ID+`","model":"runprov/model"}`)
 		if w.Code != 200 {

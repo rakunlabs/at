@@ -76,8 +76,10 @@ export function fixture() {
   // Background runs are off by default; these tests cover the browser loop.
   const backgroundRunsOn = false, backgroundRunActive = false, detachBackgroundRun = () => {}, runBackgroundTurn = async () => {}, stopBackgroundRun = async () => {};
   let backgroundInterrupted = false, storedQuestionCallId = '';
-  let subagents = [], turnSubagents = [], focusedSubagentId = '', subagentPickerOpen = false;
-  const awaitSubagentReport = async () => '', executeSubagentTool = async () => '', SUBAGENT_TOOL = 'subagent';
+  let subagents = [], focusedSubagentId = '', subagentPickerOpen = false;
+  const deliverSubagentReportsIntoTurn = async () => {}, deliverSubagentReports = async () => {}, subagentTerminal = status => ['completed', 'failed', 'cancelled'].includes(status), executeSubagentTool = async () => '', SUBAGENT_TOOL = 'subagent';
+  // Agent messages between chats are covered by the server tests.
+  const deliverAgentMessages = async () => {};
   const QUESTION_TOOL = 'question';
   const isLocalModelRef = ref => ref.startsWith('local:');
   const localProviderFor = ref => ({ provider: { id: 'lp', name: ref.slice(6).split('/')[0], base_url: 'http://127.0.0.1:11434/v1' }, model: ref.slice(6).split('/').slice(1).join('/') });
@@ -441,4 +443,12 @@ test('/btw answers from the current context without touching the transcript', as
   assert.equal(chat.side().busy, false);
   assert.equal(JSON.stringify(s.messages), transcript);
   assert.equal(s.appends.length, appends);
+});
+
+test('a background subagent does not hold the turn open', () => {
+  // The browser turn used to wait for background children before it could
+  // end; reports now arrive by claim, at a step or as a turn of their own.
+  assert.doesNotMatch(source, /awaitSubagentReport|turnSubagents/);
+  assert.match(source, /if \(background\) return backgroundStartedResult\(run\);/);
+  assert.match(source, /claimChatSubagentReports\(/);
 });

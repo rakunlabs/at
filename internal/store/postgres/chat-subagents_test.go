@@ -114,6 +114,21 @@ func TestChatSubagentRuns(t *testing.T) {
 	if got, _ := p.GetChatSubagentRun(ctx, owner.ID, w.ID, run.ID); !got.Reported {
 		t.Fatal("not marked reported")
 	}
+	// Claiming takes finished, unreported runs once; running ones stay.
+	if _, err := p.goqu.Update(p.chatSubagentRuns()).Set(goqu.Record{"status": service.ChatSubagentCompleted, "reported": false}).
+		Where(goqu.Ex{"id": run.ID}).Executor().ExecContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := p.ClaimChatSubagentReports(ctx, owner.ID, w.ID, conversation.ID, nil)
+	if err != nil || len(claimed) != 1 || claimed[0].ID != run.ID || !claimed[0].Reported {
+		t.Fatalf("claim: %+v %v", claimed, err)
+	}
+	if again, err := p.ClaimChatSubagentReports(ctx, owner.ID, w.ID, conversation.ID, nil); err != nil || len(again) != 0 {
+		t.Fatalf("second claim: %+v %v", again, err)
+	}
+	if foreign, _ := p.ClaimChatSubagentReports(ctx, "someone-else", w.ID, conversation.ID, nil); len(foreign) != 0 {
+		t.Fatalf("foreign claim: %+v", foreign)
+	}
 
 	// A running row without a heartbeat is failed by the sweep.
 	if _, err := p.goqu.Update(p.chatSubagentRuns()).Set(goqu.Record{"status": service.ChatSubagentRunning, "heartbeat_at": goqu.L("clock_timestamp() - interval '10 minutes'")}).

@@ -115,6 +115,10 @@ type ChatSubagentStorer interface {
 	// cancellation was requested.
 	HeartbeatChatSubagentRun(ctx context.Context, id string) (cancelRequested bool, err error)
 	MarkChatSubagentRunsReported(ctx context.Context, owner, workspaceID string, ids []string) error
+	// ClaimChatSubagentReports marks the finished, unreported runs of a
+	// conversation (or of ids) reported and returns them; a run is claimed
+	// by exactly one caller.
+	ClaimChatSubagentReports(ctx context.Context, owner, workspaceID, conversationID string, ids []string) ([]ChatSubagentRun, error)
 	// LinkChatSubagentRuns attaches runs started from an unsaved chat to the
 	// conversation it became.
 	LinkChatSubagentRuns(ctx context.Context, owner, workspaceID, conversationID string, ids []string) error

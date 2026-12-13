@@ -1,7 +1,7 @@
 <script lang="ts">
   import ToolActivity from '@/lib/components/ToolActivity.svelte';
   import SubagentView from '@/lib/components/playground/SubagentView.svelte';
-  import { getChatSubagent, linkChatSubagents, listChatSubagentAgents, listChatSubagents, markChatSubagentsReported, startChatSubagent, stopChatSubagent, type ChatSubagentAgent, type ChatSubagentRun } from '@/lib/api/chat-subagents';
+  import { claimChatSubagentReports, getChatSubagent, linkChatSubagents, listChatSubagentAgents, listChatSubagents, markChatSubagentsReported, startChatSubagent, stopChatSubagent, type ChatSubagentAgent, type ChatSubagentRun } from '@/lib/api/chat-subagents';
   import { GENERAL_SUBAGENT, SUBAGENT_TOOL, SUBAGENT_TOOL_PLACEHOLDER, backgroundReport, backgroundStartedResult, foregroundResult, orderSubagents, parseBackgroundReport, subagentElapsed, subagentIdFrom, subagentStatusLabel, subagentTerminal, subagentTitle, subagentToolDefinition } from '@/lib/helper/chat-subagents';
   import BindingApproval from '@/lib/components/BindingApproval.svelte';
   import { bindingRequestFromResult } from '@/lib/helper/binding-approval';
@@ -25,7 +25,7 @@
   import { attachableFile } from '@/lib/helper/image-resize';
   import { createCacheWarmer, WARM_PROMPT } from '@/lib/helper/cache-warmer';
   import { acceptAttribute, attachmentModality, attachmentPart, attachmentRefusal, contentModalities, type InputModality, type PendingAttachment } from '@/lib/helper/attachments';
-  import { listBuiltinTools, callBuiltinTool, runSkill, waitSkillRun, type BuiltinToolDef, type SkillRunStatus, type SkillRunArtifact } from '@/lib/api/mcp';
+  import { listBuiltinTools, callBuiltinTool, runSkill, waitSkillRun, type BuiltinToolDef, type CodeModeSelection, type SkillRunStatus, type SkillRunArtifact } from '@/lib/api/mcp';
   import BuiltinToolPicker from '@/lib/components/BuiltinToolPicker.svelte';
   import { builtinDisabledBy } from '@/lib/helper/builtin-tools';
   import { CHAT_DEFAULT_MAX_ITERATIONS, CHAT_MAX_ITERATIONS_CEILING, effectiveMaxIterations, normalizeMaxIterations, isChatTodoTool, initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, workbenchSetupsEqual, type WorkbenchSetup } from '@/lib/helper/chat-tool-selections';
@@ -33,6 +33,7 @@
   import { createChatTurnLifecycle, runChatIterations, type ChatTurn } from '@/lib/helper/chat-turn';
   import { ESC_CONFIRM_MS, INTERRUPTED_TOOL_RESULT, escapeConfirms, isEmptyAssistant, queuedMessage, queuedPreview, takeQueued, unansweredToolCalls, userMessageContent, type QueuedChatMessage } from '@/lib/helper/chat-queue';
   import { CODE_EXECUTE_TOOL, MCP_FEATURE_TOOLS, codeModeSelection, dispatchChatTool, mcpCodeModePrompt } from '@/lib/helper/chat-tools';
+  import { CHAT_AGENTS_PROMPT, EMPTY_ACTIVITY, callChatAgentTool, chatAgentToolDefinitions, claimChatInbox, getChatActivity, markChatSeen, type ChatActivity } from '@/lib/api/chat-agents';
   import { estimateTokens, estimateToolTokens, formatTokens } from '@/lib/helper/tool-tokens';
   import { PastedText } from '@/lib/helper/paste-collapse';
   import { createTranscriptWriter } from '@/lib/helper/chat-persistence';
@@ -167,7 +168,7 @@
 
   /** Maps a tool name to its source for dispatch. */
   interface ToolSource {
-    type: 'mcp' | 'builtin' | 'frontend' | 'mcpset' | 'local' | 'extension' | 'skill' | 'developer';
+    type: 'mcp' | 'builtin' | 'frontend' | 'mcpset' | 'local' | 'extension' | 'skill' | 'developer' | 'agent';
     /** MCP server URL (when type === 'mcp') */
     serverUrl?: string;
     /** MCP Set name (when type === 'mcpset') */
@@ -389,7 +390,7 @@
     },
   ];
 
-  // The subagent tool is offered among the Chat tools; its definition (the
+  // The subagent tool is offered among the Assistant tools; its definition (the
   // agent list) is filled in at discovery.
   FRONTEND_TOOLS.push(SUBAGENT_TOOL_PLACEHOLDER);
 
@@ -423,11 +424,10 @@
   const INLINE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
   /**
    * Subagents of this conversation (or of the unsaved chat), newest state
-   * from the server. turnSubagents are the ones the current turn started and
-   * has not yet reported to the model.
+   * from the server. Finished children not yet `reported` still owe the
+   * model their report (claimSubagentReport).
    */
   let subagents = $state<ChatSubagentRun[]>([]);
-  let turnSubagents = $state<string[]>([]);
   /** The child shown in place of the transcript; '' = the conversation. */
   let focusedSubagentId = $state('');
   /** The ↓ picker over the composer. */
@@ -531,7 +531,7 @@
     { id: 'prompt', label: 'System prompt' },
     { id: 'skills', label: 'Skills' },
     { id: 'tools', label: 'Server tools' },
-    { id: 'chat', label: 'Chat tools' },
+    { id: 'chat', label: 'Assistant tools' },
     { id: 'developer', label: 'Developer Space' },
     { id: 'providers', label: 'Local providers' },
     { id: 'commands', label: 'Commands' },
@@ -1219,6 +1219,35 @@
   let conversations = $state<PlaygroundConversation[]>([]);
   let conversationsLoading = $state(false);
   let conversationsCursor = $state('');
+  /**
+   * Which conversations a run is answering, which finished unseen, and their
+   * agent inboxes. Polled while the page is visible: every 4 s when anything
+   * runs, every 20 s otherwise.
+   */
+  let chatActivity = $state<ChatActivity>(EMPTY_ACTIVITY);
+  let activityTimer: ReturnType<typeof setTimeout> | undefined;
+  async function pollActivity() {
+    clearTimeout(activityTimer);
+    if (disposed) return;
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      try {
+        const next = await getChatActivity();
+        // The open conversation is being read: a run finishing there is seen.
+        if (conversationId && next.unread.includes(conversationId)) {
+          next.unread = next.unread.filter(id => id !== conversationId);
+          void markChatSeen(conversationId).catch(() => {});
+        }
+        chatActivity = next;
+      } catch { /* keep the last state; the next poll retries */ }
+    }
+    if (disposed) return;
+    activityTimer = setTimeout(pollActivity, chatActivity.running.length > 0 ? 4000 : 20000);
+  }
+  function seeConversation(id: string) {
+    if (!id) return;
+    if (chatActivity.unread.includes(id)) chatActivity = { ...chatActivity, unread: chatActivity.unread.filter(x => x !== id) };
+    void markChatSeen(id).catch(() => {});
+  }
   // Below lg the list is an overlay, so it starts closed on narrow screens.
   let showConversations = $state(typeof window === 'undefined' || window.matchMedia('(min-width: 1024px)').matches);
   // From lg up the list is docked beside the transcript; below it is a drawer.
@@ -1559,7 +1588,6 @@
     developerMode = 'ask';
     storedQuestionCallId = '';
     subagents = [];
-    turnSubagents = [];
     focusedSubagentId = '';
     subagentPickerOpen = false;
     contextTokens = 0;
@@ -1662,6 +1690,7 @@
       if (c.forked_from_id) void loadParentTitle(c.forked_from_id);
       void loadBranches(id);
       void loadSubagents(id, generation);
+      seeConversation(id);
       void discoverTools();
       scrollToBottom(true);
       if (backgroundAvailable) void attachBackgroundRun(id, generation);
@@ -1907,6 +1936,7 @@
 
   onDestroy(() => {
     storeNavbar.chatPanels = null;
+    clearTimeout(activityTimer);
     detachBackgroundRun();
     if (scrollIndicatorTimer) clearTimeout(scrollIndicatorTimer);
     clearTimeout(searchTimer);
@@ -2237,6 +2267,7 @@
   // The history list goes first: the catalog requests below may wait on slow
   // MCP upstreams and must not hold the browser's connections ahead of it.
   loadConversations();
+  void pollActivity();
   const initialSetupRevision = setupRevision;
   loadInfo().then(() => loadDefaults(initialSetupRevision));
   loadLocalProviders();
@@ -2729,6 +2760,13 @@
           newSkillPrompts.push(developerSystemPrompt(developerProject));
           const instructionsPrompt = developerInstructionsPrompt(info.instructions);
           if (instructionsPrompt) newSkillPrompts.push(instructionsPrompt);
+          // Chats on the same project can message each other.
+          for (const def of chatAgentToolDefinitions) {
+            if (newSourceMap[def.function.name]) continue;
+            newTools.push(def);
+            newSourceMap[def.function.name] = { type: 'agent' };
+          }
+          newSkillPrompts.push(CHAT_AGENTS_PROMPT);
         } catch (e: any) {
           if (version !== toolDiscoveryVersion) return;
           developerInstructions = null;
@@ -2824,7 +2862,12 @@
         return text || 'Tool executed successfully (no output)';
       },
       builtin: async (_, args) => {
-        const codeMode = tc.function.name === 'code_execute' ? codeModeSelection(turn.sources) : undefined;
+        let codeMode: CodeModeSelection | undefined = tc.function.name === 'code_execute' ? codeModeSelection(turn.sources) : undefined;
+        // dev_* tools are reachable from the script under this conversation's
+        // approval mode; commands that would ask are refused there.
+        if (codeMode && Object.values(turn.sources).some(s => s.type === 'developer')) {
+          codeMode = { ...codeMode, developer: { project: developerProject, mode: developerMode, approvals: [...developerApprovals] } };
+        }
         const res = await callBuiltinTool(tc.function.name, args, '', turn.traceId, turn.sessionId, turn.controller.signal, codeMode);
         turnLifecycle.assert(turn);
         if (res.error) return `Error: ${res.error}`;
@@ -2835,6 +2878,12 @@
       extension: (source, args) => executeExtensionTool(source, tc.function.name, args, turn),
       frontend: (_, args) => tc.function.name === SUBAGENT_TOOL ? executeSubagentTool(tc, args, turn) : executeFrontendTool(tc.function.name, args),
       developer: (_, args) => executeDeveloperTool(tc, args, turn),
+      agent: async (_, args) => {
+        if (!conversationId) return 'Error: this chat is not saved yet; agent messages need a saved conversation';
+        const result = await callChatAgentTool(conversationId, tc.function.name, args, turn.controller.signal);
+        turnLifecycle.assert(turn);
+        return result;
+      },
     });
   }
 
@@ -2981,6 +3030,7 @@
       if (disposed || generation !== turnLifecycle.generation() || conversationId !== id) return;
       subagents = runs;
       for (const run of runs) if (!subagentTerminal(run.status)) void followSubagent(run.id, generation);
+      if (runs.some(r => subagentTerminal(r.status) && !r.reported)) void deliverSubagentReports(generation);
     } catch { /* The transcript works without the list. */ }
   }
 
@@ -3002,7 +3052,10 @@
           failures = 0;
           upsertSubagent(run);
           after = run.event_count;
-          if (subagentTerminal(run.status)) return;
+          if (subagentTerminal(run.status)) {
+            if (!run.reported) void deliverSubagentReports(generation);
+            return;
+          }
         } catch {
           failures++;
           await new Promise(resolve => setTimeout(resolve, 2000));
@@ -3015,8 +3068,9 @@
 
   /**
    * The subagent tool. Foreground waits for the child's final reply; with
-   * background the call returns at once and the turn is told when it
-   * finishes (awaitSubagentReport), so a result never arrives into nothing.
+   * background the call returns at once and the turn goes on and may end.
+   * When the child finishes its report joins the running turn at the next
+   * step, or starts a new turn when nothing is running (deliverSubagentReports).
    */
   async function executeSubagentTool(tc: ToolCall, args: Record<string, any>, turn: TurnContext): Promise<string> {
     const signal = turn.controller.signal;
@@ -3046,10 +3100,7 @@
     upsertSubagent(run);
     subagentCalls = { ...subagentCalls, [tc.id]: run.id };
     void followSubagent(run.id, turn.generation);
-    if (background) {
-      turnSubagents = [...turnSubagents, run.id];
-      return backgroundStartedResult(run);
-    }
+    if (background) return backgroundStartedResult(run);
     skillRunProgress = { ...skillRunProgress, [tc.id]: `${subagentTitle(run)} is working…` };
     const final = await waitForSubagents([run.id], turn, () => {
       const current = subagents.find(r => r.id === run.id);
@@ -3088,23 +3139,104 @@
   }
 
   /**
-   * Before the turn can end: wait for the next background child to finish
-   * and build the report the model continues from (finished children plus
-   * the ones still running, as OpenCode reports them).
+   * Finished background children report as a user message the model
+   * continues from (OpenCode's session notification). Claiming marks them
+   * reported, so a report arrives once whoever asks first: this page or a
+   * server-side run. '' when none finished.
    */
-  async function awaitSubagentReport(turn: TurnContext): Promise<string> {
-    const waitKey = `wait-${turn.traceId}`;
-    const pending = () => turnSubagents.map(id => subagents.find(r => r.id === id)).filter((r): r is ChatSubagentRun => !!r);
-    skillRunProgress = { ...skillRunProgress, [waitKey]: `waiting for ${pending().map(r => r.description || subagentTitle(r)).join(', ')}` };
+  async function claimSubagentReport(signal?: AbortSignal): Promise<string> {
+    const params = conversationId ? { conversation_id: conversationId } : { ids: subagents.map(r => r.id) };
+    const finished = await claimChatSubagentReports(params, signal);
+    if (finished.length === 0) return '';
+    for (const run of finished) {
+      upsertSubagent(run);
+      if (run.artifacts?.length) turnArtifacts = [...turnArtifacts, ...run.artifacts];
+    }
+    const ids = new Set(finished.map(r => r.id));
+    const running = subagents.filter(r => !ids.has(r.id) && !r.reported && !subagentTerminal(r.status));
+    return backgroundReport(finished, running);
+  }
+
+  /**
+   * At a step of a running turn: the reports of children that finished since
+   * the last step join before the next model call. A failed claim leaves
+   * them for the next step.
+   */
+  async function deliverSubagentReportsIntoTurn(turn: TurnContext) {
+    if (!subagents.some(r => !r.reported && subagentTerminal(r.status))) return;
+    let report = '';
+    try { report = await claimSubagentReport(turn.controller.signal); } catch { return; }
+    turnLifecycle.assert(turn);
+    if (!report) return;
+    const pair = splitModel(turn.model);
+    messages = [...messages, { role: 'user', content: report }];
+    meta = [...meta, { sequence: null, provider_key: pair.provider_key, model: pair.model, created_at: new Date().toISOString(), imageNames: [] }];
+    scrollToBottom();
+    await persistPending();
+    turnLifecycle.assert(turn);
+  }
+
+  /**
+   * A child finished while no turn runs here: its report starts one, so the
+   * model continues with the result without the reader asking. A running
+   * turn takes it at its next step instead; a background conversation is
+   * resumed by the server.
+   */
+  let deliveringReports = false;
+  async function deliverSubagentReports(generation: number) {
+    if (backgroundRunsOn) { void followSubagentReportRun(generation); return; }
+    if (deliveringReports || streaming || disposed) return;
+    if (generation !== turnLifecycle.generation() || !selectedModel || !setupReady()) return;
+    deliveringReports = true;
+    let report = '';
     try {
-      const finished = await waitForSubagents([...turnSubagents], turn, undefined, true);
-      const ids = finished.map(r => r.id);
-      turnSubagents = turnSubagents.filter(id => !ids.includes(id));
-      for (const run of finished) if (run.artifacts?.length) turnArtifacts = [...turnArtifacts, ...run.artifacts];
-      void markChatSubagentsReported(ids).catch(() => {});
-      return finished.length ? backgroundReport(finished, pending()) : '';
+      report = await claimSubagentReport();
+    } catch {
+      return;
     } finally {
-      skillRunProgress = Object.fromEntries(Object.entries(skillRunProgress).filter(([k]) => k !== waitKey));
+      deliveringReports = false;
+    }
+    if (!report || disposed || generation !== turnLifecycle.generation()) return;
+    const item = queuedMessage(report, []);
+    // A turn that began meanwhile takes it at its next step.
+    if (streaming) { queuedMessages = [item, ...queuedMessages]; return; }
+    void runUserTurn([item]);
+  }
+
+  /**
+   * Background mode: the server starts a run for a finished child's report.
+   * Attach to it so it shows live; if none comes (the server that watched
+   * the child restarted), start it from here.
+   */
+  let followingReportRun = false;
+  async function followSubagentReportRun(generation: number) {
+    const id = conversationId;
+    if (!id || followingReportRun) return;
+    followingReportRun = true;
+    try {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        if (disposed || conversationId !== id || generation !== turnLifecycle.generation()) return;
+        if (streaming) return;
+        if (!subagents.some(r => !r.reported && subagentTerminal(r.status))) {
+          void refreshAfterRun(id);
+          return;
+        }
+        let status;
+        try { status = await getChatRun(id); } catch { continue; }
+        if (status.run && !status.run.stale) {
+          await attachBackgroundRun(id, generation);
+          void loadSubagents(id, generation);
+          return;
+        }
+      }
+      if (disposed || conversationId !== id || generation !== turnLifecycle.generation() || streaming) return;
+      // The reader's answer to an open question or approval reports instead.
+      if (storedQuestionCallId || storedApprovals.length) return;
+      await runBackgroundTurn([], {}, 'subagent');
+      void loadSubagents(id, turnLifecycle.generation());
+    } finally {
+      followingReportRun = false;
     }
   }
 
@@ -3843,6 +3975,11 @@
   function continueWithQueue(turn: TurnContext) {
     if ((turn.controller.signal.aborted && !turn.interrupted) || turn.failed || disposed) return;
     if (turnLifecycle.generation() !== turn.generation) return;
+    // A child that finished as the turn ended reports in a turn of its own.
+    if (queuedMessages.length === 0 && !streaming && subagents.some(r => !r.reported && subagentTerminal(r.status))) {
+      void deliverSubagentReports(turn.generation);
+      return;
+    }
     if (queuedMessages.length === 0 || streaming) return;
     const items = queuedMessages;
     queuedMessages = [];
@@ -4035,7 +4172,6 @@
     });
     turnTraceId = turn.traceId;
     turnSkillRuns = []; skillRunProgress = {}; turnArtifacts = [];
-    turnSubagents = [];
     streaming = true;
     abortController = turn.controller;
     activeTurn = turn;
@@ -4087,7 +4223,7 @@
       const complete = await runChatIterations(budget, () => runCompletionStep(turn), () => turnLifecycle.assert(turn));
       if (!complete) {
         const pair = splitModel(turn.model);
-        messages = [...messages, { role: 'assistant', content: `Stopped after ${budget} tool call iterations to prevent infinite loops. Raise "Max tool steps" in the workbench (Chat tools) to allow more.` }];
+        messages = [...messages, { role: 'assistant', content: `Stopped after ${budget} tool call iterations to prevent infinite loops. Raise "Max tool steps" in the workbench (Assistant tools) to allow more.` }];
         meta = [...meta, { sequence: null, provider_key: pair.provider_key, model: pair.model, created_at: new Date().toISOString(), imageNames: [] }];
       }
     } catch (e) {
@@ -4195,8 +4331,29 @@
     return { reqMessages, contextStart, needsPrefix: boundary < 0 };
   }
 
+  /**
+   * Agent messages other chats on this project left for this one join the
+   * transcript as a user message before the next model call, as in a
+   * background run. A failed claim leaves them for the next step.
+   */
+  async function deliverAgentMessages(turn: TurnContext) {
+    if (!conversationId || !Object.values(turn.sources).some(s => s.type === 'agent')) return;
+    let text = '';
+    try { text = await claimChatInbox(conversationId, turn.controller.signal); } catch { return; }
+    turnLifecycle.assert(turn);
+    if (!text) return;
+    const pair = splitModel(turn.model);
+    messages = [...messages, { role: 'user', content: text }];
+    meta = [...meta, { sequence: null, provider_key: pair.provider_key, model: pair.model, created_at: new Date().toISOString(), imageNames: [] }];
+    scrollToBottom();
+    await persistPending();
+    turnLifecycle.assert(turn);
+  }
+
   async function runCompletionStep(turn: TurnContext): Promise<boolean> {
     turnLifecycle.assert(turn);
+    await deliverAgentMessages(turn);
+    await deliverSubagentReportsIntoTurn(turn);
     const turnPair = splitModel(turn.model);
     const history = messages.slice();
     const sessionId = turn.sessionId;
@@ -4312,16 +4469,12 @@
         return true;
       }
 
-      // Background subagents report when they finish: the turn waits for the
-      // first of them and lets the model continue with what it produced.
-      if (turnSubagents.length > 0) {
-        streaming = true;
-        const report = await awaitSubagentReport(turn);
-        turnLifecycle.assert(turn);
-        if (report) {
-          messages = [...messages, { role: 'user', content: report }];
-          meta = [...meta, { sequence: null, provider_key: turnPair.provider_key, model: turnPair.model, created_at: new Date().toISOString(), imageNames: [] }];
-          scrollToBottom();
+      // Background subagents that finished during this step report now and
+      // the model continues; the others start a new turn when they finish.
+      if (subagents.some(r => !r.reported && subagentTerminal(r.status))) {
+        const before = messages.length;
+        await deliverSubagentReportsIntoTurn(turn);
+        if (messages.length > before) {
           await drainQueue(turn);
           return true;
         }
@@ -4463,15 +4616,18 @@
    * Save the question, then hand the turn to the server. The page follows the
    * run but does not own it: leaving detaches, only Stop cancels.
    */
-  async function runBackgroundTurn(items: QueuedChatMessage<PendingAttachment>[], approvals: Record<string, 'once' | 'always' | 'deny'> = {}) {
+  async function runBackgroundTurn(items: QueuedChatMessage<PendingAttachment>[], approvals: Record<string, 'once' | 'always' | 'deny'> = {}, trigger?: 'subagent') {
     if (backgroundBlockedBy) { queuedMessages = [...items, ...queuedMessages]; addToast(backgroundBlockedBy, 'warn'); return; }
     const turn = beginTurn();
     if (!turn) { queuedMessages = [...items, ...queuedMessages]; return; }
-    clearStoredQuestion();
-    clearStoredApprovals();
+    // A report run leaves an open question or approval to the reader.
+    if (!trigger) {
+      clearStoredQuestion();
+      clearStoredApprovals();
+    }
     let started = false;
     try {
-      repairInterruptedTail(turn.model, new Set(Object.keys(approvals)), true);
+      if (!trigger) repairInterruptedTail(turn.model, new Set(Object.keys(approvals)), true);
       appendUserMessages(items, turn.model);
       confirmClear = false;
       scrollToBottom(true);
@@ -4485,7 +4641,7 @@
       turnLifecycle.assert(turn);
       if (meta.some(m => m.sequence === null)) throw new Error('Messages could not be saved, so the background run was not started. Retry from the toolbar.');
       started = true;
-      await followBackgroundRun(conversationId, { traceId: turn.traceId, approvals });
+      await followBackgroundRun(conversationId, { traceId: turn.traceId, approvals, trigger });
     } catch (e) {
       const cancelled = e instanceof ChatRunError && e.cancelled;
       if (turnLifecycle.current(turn) && !(e instanceof DOMException && e.name === 'AbortError') && !(cancelled && turn.interrupted)) {
@@ -4504,7 +4660,7 @@
    * Follow a run: start it, or reattach by stream ID. Saved rows are merged by
    * ID, so replayed events and already-loaded history are never doubled.
    */
-  async function followBackgroundRun(id: string, options: { traceId?: string; streamId?: string; approvals?: Record<string, 'once' | 'always' | 'deny'> } = {}) {
+  async function followBackgroundRun(id: string, options: { traceId?: string; streamId?: string; approvals?: Record<string, 'once' | 'always' | 'deny'>; trigger?: 'subagent' } = {}) {
     detachBackgroundRun();
     const follow = new AbortController();
     backgroundFollow = follow;
@@ -4518,10 +4674,11 @@
         resume: !!options.streamId,
         traceId: options.traceId,
         approvals: options.approvals,
+        trigger: options.trigger,
         signal: follow.signal,
       }, event => {
         if (follow.signal.aborted || conversationId !== id) return;
-        if (event.type === 'status') backgroundRunId = event.run_id;
+        if (event.type === 'status') { backgroundRunId = event.run_id; void pollActivity(); }
         if (event.type === 'truncated') truncated = true;
         applyRunEvent(event);
       });
@@ -4536,6 +4693,7 @@
         backgroundDraft = '';
         backgroundProgress = '';
         backgroundRunId = '';
+        void pollActivity();
       }
     }
   }
@@ -5104,7 +5262,7 @@
           { label: 'System prompt', run: () => openWorkbench('prompt') },
           { label: 'Skills', run: () => openWorkbench('skills') },
           { label: 'Server tools & MCP sets', hint: 'ctrl+,', run: () => openWorkbench('tools') },
-          { label: 'Chat tools, local MCP & extensions', run: () => openWorkbench('chat') },
+          { label: 'Assistant tools, local MCP & extensions', run: () => openWorkbench('chat') },
           ...(localProvidersAvailable ? [{ label: 'Local providers', run: () => openWorkbench('providers') }] : []),
         ],
       },
@@ -5310,6 +5468,7 @@
         hasMore={searchQuery ? !!searchCursor : !!conversationsCursor}
         bind:query={searchInput}
         searching={!!searchQuery}
+        activity={chatActivity}
         onSearch={searchConversations}
         scratchDirty={!conversationId && messages.length > 0}
         onSelect={id => { selectConversation(id); if (!conversationsDocked) showConversations = false; }}
@@ -5856,10 +6015,10 @@
           </div>
           {/if}
 
-          <!-- Chat Tools (frontend-only) -->
+          <!-- Assistant tools: built into Chats, offered in the page and in background runs -->
           {#if workbenchTab === 'chat'}
-          <div role="group" aria-label="Chat Tools" class="block">
-            <span class="text-xs font-medium text-dark-text-muted mb-1 block">Chat Tools</span>
+          <div role="group" aria-label="Assistant tools" class="block">
+            <span class="text-xs font-medium text-dark-text-muted mb-1 block">Assistant tools</span>
             <div class="flex flex-wrap gap-1.5">
               {#each FRONTEND_TOOLS as tool}
                 <button
@@ -5875,7 +6034,7 @@
                 </button>
               {/each}
             </div>
-            <p class="mt-2 text-xs text-dark-text-muted">These tools run in this chat interface and help the model manage the conversation while you are here.</p>
+            <p class="mt-2 text-xs text-dark-text-muted">Built into Chats: artifacts, the todo list, questions and subagents. They work in this page and in background runs alike. A background subagent does not hold the answer open: the answer can end, and the subagent's result arrives as a new message that the model continues from when it finishes.</p>
           </div>
 
           <div role="group" aria-label="Max tool steps" class="block">

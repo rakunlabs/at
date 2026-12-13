@@ -39,6 +39,13 @@ func (s *Server) registerChatWorkbenchRoutes(api *ada.Mux) {
 	api.GET("/v1/chats/conversations/{id}/branches", s.PlaygroundBranchesAPI)
 	api.POST("/v1/chats/conversations/{id}/branches/{branch}/activate", s.PlaygroundBranchActivateAPI)
 
+	// List activity (running / finished unread) and agent messages between
+	// chats working on the same Developer Space project.
+	api.GET("/v1/chats/activity", s.PlaygroundActivityAPI)
+	api.POST("/v1/chats/conversations/{id}/seen", s.PlaygroundSeenAPI)
+	api.POST("/v1/chats/conversations/{id}/inbox", s.ChatAgentInboxAPI)
+	api.POST("/v1/chats/conversations/{id}/agent-tool", s.ChatAgentToolAPI)
+
 	// Server-side runs that keep answering after the page is closed.
 	api.POST("/v1/chats/conversations/{id}/run", s.ChatRunAPI)
 	api.GET("/v1/chats/conversations/{id}/run", s.ChatRunStatusAPI)
@@ -93,6 +100,7 @@ func (s *Server) registerChatWorkbenchRoutes(api *ada.Mux) {
 	api.GET("/v1/chats/subagents/agents", s.ChatSubagentAgentsAPI)
 	api.POST("/v1/chats/subagents/link", s.ChatSubagentLinkAPI)
 	api.POST("/v1/chats/subagents/reported", s.ChatSubagentReportedAPI)
+	api.POST("/v1/chats/subagents/claim", s.ChatSubagentClaimAPI)
 	api.GET("/v1/chats/subagents/{id}", s.ChatSubagentGetAPI)
 	api.DELETE("/v1/chats/subagents/{id}", s.ChatSubagentCancelAPI)
 }

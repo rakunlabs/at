@@ -719,6 +719,31 @@ func (s *Server) ChatSubagentReportedAPI(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// ChatSubagentClaimAPI handles POST /api/v1/chats/subagents/claim
+// ({conversation_id} or {ids}): marks the finished, unreported runs reported
+// and returns them, so a report reaches the conversation exactly once
+// whichever page or run asks first.
+func (s *Server) ChatSubagentClaimAPI(w http.ResponseWriter, r *http.Request) {
+	store, owner, workspaceID, ok := s.chatSubagentScope(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		IDs            []string `json:"ids"`
+		ConversationID string   `json:"conversation_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || len(req.ConversationID) > 128 {
+		nativeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	runs, err := store.ClaimChatSubagentReports(r.Context(), owner, workspaceID, req.ConversationID, limitStrings(req.IDs, 200))
+	if err != nil {
+		chatSubagentError(w, err)
+		return
+	}
+	httpResponseJSON(w, map[string]any{"runs": runs}, http.StatusOK)
+}
+
 // ChatSubagentLinkAPI handles POST /api/v1/chats/subagents/link
 // ({conversation_id, ids}): runs started before the chat was saved.
 func (s *Server) ChatSubagentLinkAPI(w http.ResponseWriter, r *http.Request) {

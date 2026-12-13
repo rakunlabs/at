@@ -11,7 +11,7 @@ import type { ToolCall, ToolDefinition } from './chat';
 export const SUBAGENT_TOOL = 'subagent';
 export const GENERAL_SUBAGENT = 'general';
 
-/** Placeholder shown in the Chat tools list before the agent list loads. */
+/** Placeholder shown in the tools list before the agent list loads (Assistant tools). */
 export const SUBAGENT_TOOL_PLACEHOLDER: ToolDefinition = subagentToolDefinition([]);
 
 export function subagentToolDefinition(agents: ChatSubagentAgent[]): ToolDefinition {

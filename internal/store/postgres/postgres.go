@@ -110,6 +110,7 @@ type Postgres struct {
 	tablePlaygroundMessages         exp.IdentifierExpression
 	tablePlaygroundBranches         exp.IdentifierExpression
 	tablePlaygroundBranchMessages   exp.IdentifierExpression
+	tableChatAgentMessages          exp.IdentifierExpression
 	tableStorageSettings            exp.IdentifierExpression
 	tableTaskBoard                  exp.IdentifierExpression
 	tableMediaObjects               exp.IdentifierExpression
@@ -225,6 +226,7 @@ func New(ctx context.Context, cfg *config.StorePostgres, encKey []byte) (*Postgr
 		tablePlaygroundMessages:         goqu.T(tablePrefix + "playground_messages"),
 		tablePlaygroundBranches:         goqu.T(tablePrefix + "playground_branches"),
 		tablePlaygroundBranchMessages:   goqu.T(tablePrefix + "playground_branch_messages"),
+		tableChatAgentMessages:          goqu.T(tablePrefix + "chat_agent_messages"),
 		tableStorageSettings:            goqu.T(tablePrefix + "storage_settings"),
 		tableTaskBoard:                  goqu.T(tablePrefix + "task_board_settings"),
 		tableMediaObjects:               goqu.T(tablePrefix + "storage_objects"),

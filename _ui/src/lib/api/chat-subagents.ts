@@ -114,6 +114,20 @@ export async function markChatSubagentsReported(ids: string[]): Promise<void> {
   await api.post('/chats/subagents/reported', { ids });
 }
 
+/**
+ * Take the finished, unreported runs of a conversation (or of ids, for an
+ * unsaved chat) and mark them reported. A run is returned to exactly one
+ * caller, so a report never reaches the conversation twice.
+ */
+export async function claimChatSubagentReports(params: { conversation_id?: string; ids?: string[] }, signal?: AbortSignal): Promise<ChatSubagentRun[]> {
+  if (!params.conversation_id && !params.ids?.length) return [];
+  const res = await api.post<{ runs: ChatSubagentRun[] }>('/chats/subagents/claim', {
+    conversation_id: params.conversation_id || undefined,
+    ids: params.ids?.length ? params.ids : undefined,
+  }, { signal });
+  return res.data.runs ?? [];
+}
+
 export async function linkChatSubagents(conversationId: string, ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   await api.post('/chats/subagents/link', { conversation_id: conversationId, ids });

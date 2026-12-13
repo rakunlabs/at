@@ -56,7 +56,7 @@ export function fixture() {
   const listPlaygroundMessages = async () => ({ data: [], meta: {} });
   const joinModel = (provider, model) => model ? provider + '/' + model : provider;
   const settingsSnapshot = () => currentSetup();
-  const mergeConversation = () => {}, scrollToBottom = () => {}, loadParentTitle = () => {}, loadBranches = () => {}, loadSubagents = () => {}, toChatMessage = message => message;
+  const mergeConversation = () => {}, scrollToBottom = () => {}, loadParentTitle = () => {}, loadBranches = () => {}, loadSubagents = () => {}, seeConversation = () => {}, activityTimer = undefined, toChatMessage = message => message;
   let todos = [];
   const latestTodos = () => null;
   const HISTORY_PAGE_SIZE = 50;

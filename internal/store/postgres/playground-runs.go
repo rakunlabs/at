@@ -67,6 +67,7 @@ func (p *Postgres) HeartbeatPlaygroundRun(ctx context.Context, owner, id, runID 
 func (p *Postgres) ReleasePlaygroundRun(ctx context.Context, owner, id, runID string) error {
 	_, err := p.goqu.Update(p.tablePlaygroundChats).Set(goqu.Record{
 		"active_run_id": "", "active_run_workspace_id": "", "active_run_heartbeat_at": nil, "active_run_cancel_requested": false,
+		"last_run_finished_at": goqu.L("clock_timestamp()"),
 	}).Where(goqu.Ex{"id": id, "owner_user_id": owner, "active_run_id": runID}).Executor().ExecContext(ctx)
 	if err != nil {
 		return fmt.Errorf("release playground run: %w", err)

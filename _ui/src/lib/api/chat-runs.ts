@@ -57,7 +57,7 @@ export async function stopChatRun(conversationId: string, runId = ''): Promise<v
  */
 export async function followChatRun(
   conversationId: string,
-  options: { streamId: string; resume?: boolean; traceId?: string; approvals?: Record<string, 'once' | 'always' | 'deny'>; signal: AbortSignal; fetcher?: typeof fetch },
+  options: { streamId: string; resume?: boolean; traceId?: string; approvals?: Record<string, 'once' | 'always' | 'deny'>; trigger?: 'subagent'; signal: AbortSignal; fetcher?: typeof fetch },
   onEvent: (event: ChatRunEvent) => void,
 ): Promise<void> {
   const base = `api/v1/chats/conversations/${encodeURIComponent(conversationId)}`;
@@ -65,7 +65,9 @@ export async function followChatRun(
     fetcher: options.fetcher ?? fetch,
     start: `${base}/run`,
     replay: `${base}/streams`,
-    body: { trace_id: options.traceId || undefined, approvals: options.approvals && Object.keys(options.approvals).length ? options.approvals : undefined },
+    // trigger 'subagent' only delivers finished subagent reports; the run
+    // ends at once when there are none.
+    body: { trace_id: options.traceId || undefined, approvals: options.approvals && Object.keys(options.approvals).length ? options.approvals : undefined, trigger: options.trigger },
     streamId: options.streamId,
     resume: options.resume,
     signal: options.signal,

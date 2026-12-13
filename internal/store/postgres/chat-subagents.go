@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/doug-martin/goqu/v9"
@@ -294,6 +295,47 @@ func (p *Postgres) MarkChatSubagentRunsReported(ctx context.Context, owner, work
 		return fmt.Errorf("mark subagent runs reported: %w", err)
 	}
 	return nil
+}
+
+// ClaimChatSubagentReports marks the finished, unreported runs of a
+// conversation (or of ids, for an unsaved chat) reported and returns them,
+// oldest first. The update is the claim: two callers never get the same run.
+func (p *Postgres) ClaimChatSubagentReports(ctx context.Context, owner, workspaceID, conversationID string, ids []string) ([]service.ChatSubagentRun, error) {
+	where := goqu.Ex{
+		"owner_user_id": owner, "workspace_id": workspaceID, "reported": false,
+		"status": []string{service.ChatSubagentCompleted, service.ChatSubagentFailed, service.ChatSubagentCancelled},
+	}
+	switch {
+	case len(ids) > 0:
+		if len(ids) > 200 {
+			ids = ids[:200]
+		}
+		where["id"] = ids
+	case conversationID != "":
+		where["conversation_id"] = conversationID
+	default:
+		return []service.ChatSubagentRun{}, nil
+	}
+	var rows []chatSubagentRunRow
+	if err := p.goqu.Update(p.chatSubagentRuns()).Set(goqu.Record{"reported": true}).Where(where).
+		Returning(chatSubagentRunColumns...).Executor().ScanStructsContext(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("claim subagent reports: %w", err)
+	}
+	out := make([]service.ChatSubagentRun, 0, len(rows))
+	for _, row := range rows {
+		run, err := chatSubagentRunFromRow(row, false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *run)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
 }
 
 func (p *Postgres) LinkChatSubagentRuns(ctx context.Context, owner, workspaceID, conversationID string, ids []string) error {

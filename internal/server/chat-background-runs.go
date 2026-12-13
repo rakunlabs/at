@@ -113,6 +113,10 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 		// Approvals are the reader's decisions on Developer Space commands
 		// the previous run left open: call ID → once | always | deny.
 		Approvals map[string]string `json:"approvals"`
+		// Trigger "subagent" is a run the server starts when a background
+		// subagent finished while nothing answered the conversation: it only
+		// delivers finished reports and ends at once when there are none.
+		Trigger string `json:"trigger"`
 	}
 	if r.ContentLength != 0 {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
@@ -124,6 +128,13 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 		nativeError(w, http.StatusBadRequest, "trace_id exceeds 128 bytes")
 		return
 	}
+	if req.Trigger != "" && req.Trigger != chatRunTriggerSubagent {
+		nativeError(w, http.StatusBadRequest, "unknown trigger")
+		return
+	}
+	// Later runs started for this conversation's subagents reuse the caller's
+	// identity, admitted again from scratch.
+	base := context.WithoutCancel(r.Context())
 	if len(req.Approvals) > 64 {
 		nativeError(w, http.StatusBadRequest, "too many approvals")
 		return
@@ -197,7 +208,8 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 		traceID = "chats-run-" + ulid.Make().String()
 	}
 	events.send(map[string]any{"type": "status", "run_id": runID, "trace_id": traceID})
-	run := &chatRun{server: s, store: store, owner: owner, conversationID: conversationID, traceID: traceID, events: events, approvals: req.Approvals}
+	run := &chatRun{server: s, store: store, owner: owner, conversationID: conversationID, traceID: traceID, events: events, approvals: req.Approvals,
+		base: base, trigger: req.Trigger}
 	err = run.execute(ctx)
 	stopped := errors.Is(ctx.Err(), context.Canceled)
 	release()
@@ -221,6 +233,33 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 }
 
 var errChatRunWaiting = errors.New("background run is waiting for an answer")
+
+const chatRunTriggerSubagent = "subagent"
+
+// chatRunWaitsForReader reports whether the transcript ends at tool calls
+// nobody answered yet (a question or a command approval).
+func chatRunWaitsForReader(history []wire.OpenAIMessage) bool {
+	for i := len(history) - 1; i >= 0; i-- {
+		m := history[i]
+		switch {
+		case m.Role == "tool":
+			continue
+		case m.Role != "assistant" || len(m.ToolCalls) == 0:
+			return false
+		}
+		answered := map[string]bool{}
+		for _, later := range history[i+1:] {
+			answered[later.ToolCallID] = true
+		}
+		for _, call := range m.ToolCalls {
+			if !answered[call.ID] {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
 
 type chatRunTool struct {
 	kind    string // mcp, builtin, skill, todo, question, developer
@@ -250,14 +289,17 @@ type chatRun struct {
 	developerApprovals []string
 	// canvas is the conversation's artifacts, rebuilt from the transcript.
 	canvas *chatArtifactState
-	// subagent state: the parent setup children are built from, the
-	// background children this run started and is still to report.
+	// subagent state: the parent setup children are built from.
 	setup         chatRunSetup
 	subagentStore service.ChatSubagentStorer
 	workspaceID   string
-	turnSubagents []string
 	// approvals are the reader's decisions on commands left open.
 	approvals map[string]string
+	// base is the request context without its cancellation: background
+	// children started here resume the conversation with it when they finish.
+	base context.Context
+	// trigger is set for a run the server started to deliver subagent reports.
+	trigger string
 }
 
 func (c *chatRun) execute(ctx context.Context) error {
@@ -297,6 +339,11 @@ func (c *chatRun) execute(ctx context.Context) error {
 		}
 		c.history = append(c.history, msg)
 	}
+	// A report run never answers a question or command approval the reader
+	// still has to decide on; the run their answer starts reports instead.
+	if c.trigger != "" && chatRunWaitsForReader(c.history) {
+		return nil
+	}
 	c.closeInterruptedCalls(ctx)
 	c.artifacts = c.pendingArtifactsFromHistory()
 	c.canvas = chatArtifactsFromHistory(c.history)
@@ -308,7 +355,18 @@ func (c *chatRun) execute(ctx context.Context) error {
 	if err := c.resolveOpenApprovals(ctx); err != nil {
 		return err
 	}
-	c.adoptOpenSubagents(ctx)
+	// Subagents that finished since the last run report first.
+	report, err := c.claimSubagentReport(ctx)
+	if err != nil {
+		return err
+	}
+	if report != "" {
+		if err := c.appendUser(ctx, report); err != nil {
+			return err
+		}
+	} else if c.trigger != "" {
+		return nil
+	}
 
 	recordObservation := s.recordObservationFunc()
 	observation := agentloop.ObservationContext{
@@ -328,6 +386,11 @@ func (c *chatRun) execute(ctx context.Context) error {
 	maxIterations := service.EffectiveChatMaxIterations(setup.MaxIterations)
 	for iteration := 0; iteration < maxIterations; iteration++ {
 		if err := ctx.Err(); err != nil {
+			runErr = err
+			return err
+		}
+		// Messages other chats left for this one join before the model call.
+		if err := c.deliverAgentMessages(ctx); err != nil {
 			runErr = err
 			return err
 		}
@@ -421,23 +484,20 @@ func (c *chatRun) execute(ctx context.Context) error {
 			continue
 		}
 
-		// Background subagents report when they finish: wait for the next one
-		// and let the model continue with what it produced, as the page does.
-		if len(c.turnSubagents) > 0 {
+		// Background subagents do not hold the turn open: the ones already
+		// finished report now and the model continues; the others start a
+		// new run when they finish (resumeChatForSubagent).
+		if report, err := c.claimSubagentReport(ctx); err != nil {
+			runErr = err
+			return err
+		} else if report != "" {
 			if err := c.appendAssistant(ctx, map[string]any{"content": content}, usage); err != nil {
 				runErr = err
 				return err
 			}
-			report, err := c.awaitSubagentReport(ctx)
-			if err != nil {
+			if err := c.appendUser(ctx, report); err != nil {
 				runErr = err
 				return err
-			}
-			if report != "" {
-				if err := c.appendUser(ctx, report); err != nil {
-					runErr = err
-					return err
-				}
 			}
 			continue
 		}
@@ -944,6 +1004,12 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 			if in := s.readDeveloperInstructions(ctx, setup.DeveloperProject); in != nil {
 				prompts = append(prompts, developerInstructionsPrompt(in))
 			}
+			if _, ok := s.chatAgentStore(); ok {
+				for _, tool := range chatAgentToolDefs {
+					add(tool, chatRunTool{kind: "agent"})
+				}
+				prompts = append(prompts, chatAgentsPrompt())
+			}
 		}
 	}
 
@@ -1135,7 +1201,15 @@ func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, 
 		}
 		defer cancel()
 		if call.Name == codeModeToolName {
-			toolCtx = service.ContextWithCodeModeTools(toolCtx, s.codeModeProvider(c.mcp, codeModeBuiltins(c.tools, func(name string) bool { return c.sources[name].kind == "builtin" }), codeModeExcludedByName(), chatRunToolTimeout))
+			provider := s.codeModeProvider(c.mcp, codeModeBuiltins(c.tools, func(name string) bool { return c.sources[name].kind == "builtin" }), codeModeExcludedByName(), chatRunToolTimeout)
+			if c.sources["dev_read_file"].kind == "developer" {
+				exec := s.executeDeveloperTool
+				if s.channelDeveloperExec != nil {
+					exec = s.channelDeveloperExec
+				}
+				provider = withDeveloperCodeMode(provider, &codeModeDeveloper{Project: c.developerProject, Mode: c.developerMode, Approvals: c.developerApprovals}, exec)
+			}
+			toolCtx = service.ContextWithCodeModeTools(toolCtx, provider)
 		}
 		return s.dispatchBuiltinTool(service.ContextWithBuiltinToolScope(toolCtx, func(name string) bool { return c.sources[name].kind == "builtin" }), call.Name, args)
 	case "skill":
@@ -1180,6 +1254,8 @@ func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, 
 		return developerResultStoredText(result), nil
 	case "artifact":
 		return c.canvas.apply(call.Name, args), nil
+	case "agent":
+		return s.execChatAgentTool(ctx, c.owner, c.conversationID, c.developerProject, call.Name, args)
 	case "subagent":
 		return c.callSubagent(ctx, call, args)
 	case "todo":

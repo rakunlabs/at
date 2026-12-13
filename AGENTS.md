@@ -2463,23 +2463,61 @@ limit (shared with `agent_run`, default 16, up to 128). Stop
 (`DELETE /chats/subagents/{id}`) sets `cancel_requested`, seen by the run's
 5 s heartbeat on any replica; rows without a heartbeat for 90 s are failed
 by a sweeper. Foreground calls wait for the final reply; background calls
-return at once and the browser turn, before ending, waits for the next one
-to finish and continues with a `<subagent-report …>` user message (shown as
-a compact "Agent finished" line), listing children still running. Reported
-runs are marked so a reload does not report twice. The page shows each
+return at once and do not hold the turn open: the turn may end. When a child
+finishes, its report is a `<subagent-report …>` user message (shown as a
+compact "Agent finished" line, listing children still running) that the model
+continues from (OpenCode's session notification). Reports are taken with
+`POST /chats/subagents/claim` / `ClaimChatSubagentReports`, one UPDATE …
+RETURNING that marks finished, unreported runs reported, so each report
+reaches the conversation exactly once whoever asks first. The page claims at
+every step of a running turn and, when no turn runs, starts a turn with the
+report (its follower sees the child finish; a reload claims leftovers). The page shows each
 child as a row that opens it in place of the transcript (breadcrumb, live
 steps, Stop, ←/→ between children, Esc back); ↓ on an empty prompt opens
 the subagent picker (Enter open, Ctrl+D stop), and the session sidebar lists
 them. Routes `/api/v1/chats/subagents*` (`models.use`). Background runs offer
 the tool as well (`chat-run-subagents.go`): children are the same rows
 (`startChatSubagent`, built from the stored setup), foreground calls wait
-(`waitChatSubagent`; Stop stops the child), background children are reported
-with the same `<subagent-report>` message before the run's final answer, and a
-run continuing a turn after a question/approval adopts unreported children.
+(`waitChatSubagent`; Stop stops the child), and background children are
+watched (`watchChatSubagentReport`, process-local): when one finishes and no
+run holds the conversation (still in background mode), the server starts a run
+with `trigger: "subagent"` as the person who started the turn
+(`launchReplayStream`, admitted again from scratch). That run only claims and
+delivers reports, ends at once when there are none, and never answers an open
+question or command approval. Every run also claims finished reports at start
+and before its final answer. The page attaches to that run, or starts it after
+a server restart lost the watcher. The workbench tab is "Assistant tools"
+(formerly "Chat tools"): these tools work in the page and in background runs.
 Result texts mirror `helper/chat-subagents.ts`. Regressions:
-`TestChatBackgroundRunSubagents`, `internal/server/chat-subagents_test.go`,
+`TestChatBackgroundRunSubagents` (the turn ends while the child runs; the
+report run follows), `TestChatRunWaitsForReader`, `internal/server/chat-subagents_test.go`,
 `internal/store/postgres/chat-subagents_test.go`,
 `_ui/tests/chat-subagents.test.mjs`.
+
+Chats list activity and agent messages (`internal/server/chat-agents.go`,
+`internal/store/postgres/chat-agents.go`, migration 132). The list polls
+`GET /chats/activity` (4 s while anything runs, 20 s otherwise, only while the
+page is visible): `running` are conversations a live background run holds
+(spinner, peach edge), `unread` are ones whose run finished
+(`ReleasePlaygroundRun` sets `last_run_finished_at`) after the person last
+opened them (`POST /chats/conversations/{id}/seen` sets `last_seen_at`;
+green tint), `inbox` counts undelivered agent messages. Conversations with the
+Developer Space tools get `chat_agents` (other chats of the same owner with
+`developer_tools` on and the same `developer_project`) and `chat_send`; a
+message is claimed (`ClaimChatAgentMessages`, one UPDATE … RETURNING, SKIP
+LOCKED) as one `[message from chat "…" (id)]` user message before the
+recipient's next model call, in the page (`POST …/inbox`) and in background
+runs (`deliverAgentMessages`). It does not wake an idle chat. Limits: 20
+undelivered per recipient, 30 sent per sender in 10 minutes, 16 KiB each.
+Regressions: `TestChatAgentMessages`, `TestPlaygroundActivity`,
+`TestChatAgentMessagesText`.
+
+`code_execute` reaches the dev_* tools when the conversation has them
+(`developer-code-mode.go`, `codeModeSelection.developer` from the page, the
+run's setup in background runs). The conversation's approval mode applies:
+`ask` offers no shell, and a command that would ask is refused in the script
+(the model calls dev_bash directly to get the approval). Regression:
+`TestDeveloperCodeMode`.
 
 `agent_run` results carry a `session_id`; passing it back (`session_id`
 argument) continues that subagent's conversation instead of starting fresh
