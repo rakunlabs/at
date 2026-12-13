@@ -393,6 +393,83 @@ func TestChatBackgroundRunResumesAfterRestart(t *testing.T) {
 	}
 }
 
+// TestChatBackgroundRunResumesMidToolCall: the restart cut the run off while
+// a tool call was open (the very command that deployed). The resumed run
+// must not take that open call for a question waiting for the person: it
+// closes it as interrupted by the restart and continues.
+func TestChatBackgroundRunResumesMidToolCall(t *testing.T) {
+	p := &chatRunProvider{responses: []*service.LLMResponse{
+		{Content: "deploy done, all checks passed", FinishReason: "stop", Finished: true},
+	}}
+	s, tokens, c := chatRunFixture(t, p)
+	agents, ok := s.chatAgentStore()
+	if !ok || s.authSettings == nil {
+		t.Skip("resume needs the postgres store and native auth settings")
+	}
+	// What the cut-off run had saved: a tool call with no result.
+	if w := playgroundRequest(s, tokens[0], "POST", "/"+c.ID+"/messages", `{"messages":[{"role":"assistant","data":{"content":"Swapping now.","tool_calls":[{"id":"swap-1","type":"function","function":{"name":"current_time","arguments":"{}"}}]}}]}`); w.Code != 201 {
+		t.Fatalf("append: %d %s", w.Code, w.Body)
+	}
+	// A real run would have recorded this when it started.
+	runID := startedRunProvenance(t, s, tokens[0], c.ID)
+	if err := agents.MarkPlaygroundRunResume(t.Context(), c.OwnerUserID, c.ID, runID); err != nil {
+		t.Fatal(err)
+	}
+	resumes, _ := agents.TakePlaygroundRunResumes(t.Context(), time.Hour, 0)
+	if len(resumes) != 1 {
+		t.Fatalf("resume request: %+v", resumes)
+	}
+	if err := s.resumeChatRun(t.Context(), resumes[0]); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		stored := playgroundMessages(t, playgroundRequest(s, tokens[0], "GET", "/"+c.ID+"/messages", ""))
+		if stored[len(stored)-1].Data["content"] == "deploy done, all checks passed" {
+			var closed bool
+			for _, m := range stored {
+				if m.Role == "tool" && m.Data["tool_call_id"] == "swap-1" && strings.Contains(fmt.Sprint(m.Data["content"]), "server restarted") {
+					closed = true
+				}
+			}
+			if !closed {
+				t.Fatalf("cut-off call not closed as a restart interruption: %+v", stored)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("resumed run did not continue past the open call: %+v", stored)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// startedRunProvenance runs the conversation once so a real execution
+// provenance (with the person's session) exists, and returns its run ID.
+func startedRunProvenance(t *testing.T, s *Server, token, conversationID string) string {
+	t.Helper()
+	agents, _ := s.chatAgentStore()
+	// The run records its resume request at start; read it before it ends.
+	var runID string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 500 && runID == ""; i++ {
+			if got, _ := agents.TakePlaygroundRunResumes(t.Context(), time.Hour, 0); len(got) == 1 {
+				runID = got[0].RunID
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	chatRunRequest(s, token, "POST", "/"+conversationID+"/run", `{"trigger":"queued"}`, map[string]string{"X-AT-Stream-ID": "chat-run-stream-0096"})
+	<-done
+	if runID == "" {
+		t.Fatal("no provenance recorded")
+	}
+	return runID
+}
+
 // TestChatBackgroundRunStopIsNotResumed: Stop is the person's decision.
 func TestChatBackgroundRunStopIsNotResumed(t *testing.T) {
 	p := &chatRunProvider{gate: make(chan struct{}), entered: make(chan struct{})}

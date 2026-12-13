@@ -1802,9 +1802,13 @@ session does not resume), installs the auth runtime
 (`Settings.WithRuntimeContext`) and identity, and starts the run with
 `trigger: "resume"` as that person; admission runs again from scratch. The
 resumed run appends `chatRunResumeNote` and continues from the saved
-transcript; a tool call that was cut off is answered as interrupted. A page
+transcript. A tool call still open when the restart hit (typically the very
+command that ran the deploy) is closed with `chatRunRestartInterruptedResult`
+— a resumed run never takes it for a question waiting for the person, since a
+run that stops to wait ends normally and leaves no resume request (this was
+the bug that made the deploying chat go silent after the swap). A page
 left open re-attaches to it (`followResumedRun`). Regressions:
-`TestChatBackgroundRunResumesAfterRestart`, `TestChatBackgroundRunStopIsNotResumed`,
+`TestChatBackgroundRunResumesAfterRestart`, `TestChatBackgroundRunResumesMidToolCall`, `TestChatBackgroundRunStopIsNotResumed`,
 `TestPlaygroundRunResume`.
 
 Messages written while a background run works are queued on the server

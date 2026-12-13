@@ -38,6 +38,8 @@ const (
 	// chatRunResumeNote is added to the transcript so the model knows why it
 	// continues without a new message.
 	chatRunResumeNote = "[The server restarted while you were working on this. Continue the task from where you left off; tool calls that were cut off are marked as interrupted — check their effect before repeating them.]"
+	// chatRunRestartInterruptedResult answers a tool call the restart cut off.
+	chatRunRestartInterruptedResult = "Interrupted: the server restarted while this tool was running (possibly because of this very command, e.g. a deploy). It may or may not have taken effect; check before repeating it."
 )
 
 // resumeInterruptedChatRuns starts the runs a previous shutdown cut short.

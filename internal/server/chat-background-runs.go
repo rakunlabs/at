@@ -374,7 +374,10 @@ func (c *chatRun) execute(ctx context.Context) error {
 	}
 	// A report run never answers a question or command approval the reader
 	// still has to decide on; the run their answer starts reports instead.
-	if c.trigger != "" && chatRunWaitsForReader(c.history) {
+	// A resumed run is different: a run that stopped to wait for the reader
+	// ends normally and leaves no resume request, so unanswered calls here
+	// are tools the restart cut off, not questions — they are closed below.
+	if c.trigger != "" && c.trigger != chatRunTriggerResume && chatRunWaitsForReader(c.history) {
 		return nil
 	}
 	c.closeInterruptedCalls(ctx)
@@ -405,7 +408,7 @@ func (c *chatRun) execute(ctx context.Context) error {
 	}
 	// A run resumed after a restart tells the model why it continues.
 	resumed := false
-	if c.trigger == chatRunTriggerResume && !chatRunWaitsForReader(c.history) {
+	if c.trigger == chatRunTriggerResume {
 		if err := c.appendUser(ctx, chatRunResumeNote); err != nil {
 			return err
 		}
@@ -711,7 +714,12 @@ func (c *chatRun) closeInterruptedCalls(ctx context.Context) {
 	}
 	c.history = repaired
 	for _, call := range trailing {
-		_ = c.appendTool(ctx, call.ID, chatRunUnfinishedResult(call.Function.Name))
+		result := chatRunUnfinishedResult(call.Function.Name)
+		if c.trigger == chatRunTriggerResume {
+			// Cut off by the restart, not refused by the person.
+			result = chatRunRestartInterruptedResult
+		}
+		_ = c.appendTool(ctx, call.ID, result)
 	}
 }
 
