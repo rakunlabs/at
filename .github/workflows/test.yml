@@ -58,6 +58,13 @@ jobs:
               print("::group::FAIL %s %s" % (key[0], key[1] or ""))
               print("".join(out[key]), end="")
               print("::endgroup::")
+          # Also as annotations: they are readable through the public API
+          # (check-runs/{id}/annotations) without admin access to the logs.
+          for key in [k for k in failed if k[1]][:9]:
+              lines = [l for l in "".join(out[key]).splitlines() if "_test.go:" in l or l.startswith("panic")]
+              msg = "\n".join(lines[-15:]) or "".join(out[key])[-1500:]
+              msg = msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print("::error title=FAIL %s %s::%s" % (key[0].rsplit("/", 1)[-1], key[1], msg))
           EOF
             exit 1
           fi
