@@ -2,8 +2,10 @@ package server
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/rakunlabs/at/internal/nativeauth"
@@ -25,6 +27,16 @@ func TestMain(m *testing.M) {
 	// all the time a slow -race run needs. TestChannelPostDoesNotWaitForJudge
 	// lowers it again.
 	channelPostDecisionWait = 30 * time.Second
+	// CI runs go test without building the UI; serve a stand-in so the SPA
+	// routing tests check routing, not whether `make build-ui` ran.
+	if _, err := fs.Stat(uiFS, "dist/index.html"); err != nil {
+		uiFiles = func() (fs.FS, error) {
+			return fstest.MapFS{
+				"index.html":           {Data: []byte("<!doctype html><title>AT test UI</title>")},
+				"manifest.webmanifest": {Data: []byte(`{"icons":[]}`)},
+			}, nil
+		}
+	}
 	code := m.Run()
 	postgrestest.Release()
 	os.Exit(code)

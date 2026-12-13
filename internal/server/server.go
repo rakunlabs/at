@@ -39,6 +39,11 @@ import (
 //go:embed dist/*
 var uiFS embed.FS
 
+// uiFiles returns the built UI the server serves. Tests replace it with a
+// stand-in when the UI was never built (CI runs go test without
+// `make build-ui`), so routing tests do not depend on a build step.
+var uiFiles = func() (fs.FS, error) { return fs.Sub(uiFS, "dist") }
+
 // ProviderInfo holds a provider instance along with its metadata.
 type ProviderInfo struct {
 	provider          service.LLMProvider
@@ -1537,7 +1542,7 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 
 	// ////////////////////////////////////////////
 
-	f, err := fs.Sub(uiFS, "dist")
+	f, err := uiFiles()
 	if err != nil {
 		return nil, err
 	}
