@@ -114,6 +114,14 @@ var (
 )
 
 func main() {
+	// `at --version` prints the build and exits before anything else runs:
+	// no logger, no config, no store, no listener. Deploys use it to check
+	// the binary without starting a second server next to the service.
+	if versionRequested(os.Args[1:]) {
+		fmt.Println(versionString())
+		return
+	}
+
 	config.Service = name + "/" + version
 
 	into.Init(run,
@@ -123,6 +131,25 @@ func main() {
 }
 
 // ///////////////////////////////////////////////////////////////////
+
+// versionRequested reports whether the first argument asks for the version.
+// Only the first one counts, so a subcommand's own flags are never taken.
+func versionRequested(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "--version", "-version", "-v", "version":
+		return true
+	}
+	return false
+}
+
+// versionString is the one line `at --version` prints, with the same build
+// stamps (goreleaser ldflags) as the "starting at" log line.
+func versionString() string {
+	return fmt.Sprintf("%s %s commit=%s date=%s", name, version, commit, date)
+}
 
 func newProvider(cfg config.LLMConfig) (service.LLMProvider, error) {
 	// Build the per-provider rate limiter once. It's safe to share with
