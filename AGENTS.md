@@ -1601,7 +1601,7 @@ setup, so it is saved in the conversation config, presets and account
 defaults. `0` (an empty field) means `service.ChatDefaultMaxIterations` (60).
 Entering `0` in the field stores `-1` (`ChatUnlimitedMaxIterations`): no step
 limit, for set-ups meant to run overnight; the turn ends when the model
-answers, on Stop, or (background runs) at `chatRunMaxDuration`. Subagents of
+answers or on Stop (background runs have no time limit). Subagents of
 an unlimited turn still get the 240 ceiling (`ChatSubagentMaxIterations`).
 Values above
 `ChatMaxIterationsCeiling` (240, the loopgov ceiling) are refused on save and
@@ -1783,15 +1783,29 @@ fenced by run ID. Add a new durable surface by supplying a `runReceipt` and a
 `replayKind`, not by copying a loop. Regressions: `internal/server/agent-runs_test.go`,
 `_ui/tests/run-events.test.mjs`.
 
-A background run's ceiling is `chatRunMaxDuration` (6 h,
-`replayStreamCeiling`); a browser completion keeps 30 minutes. A whole coding
-turn regularly outlasts 30 minutes, and the old shared ceiling stopped such
-runs mid-turn with "context deadline exceeded". Hitting the ceiling, and a
-server shutdown (deploy), are reported as such rather than as a raw error or a
-Stop. When the page loses the event stream (network, proxy, reconnect budget)
+A background run has no time limit (`replayStreamCeiling` is 0 for
+`replayChatRun`; a browser completion keeps 30 minutes): it may be meant to
+work through the night, and ends when the model answers, on Stop, at the step
+budget (unless 0 = unlimited), on lost ownership or at shutdown. A server
+shutdown (deploy) is reported as such rather than as a Stop.
+
+Messages written while a background run works are queued on the server
+(`chat_queued_messages`, migration 133, `POST/GET/DELETE
+/chats/conversations/{id}/queue`, `internal/server/chat-queued.go`). The run
+claims them (`ClaimChatQueuedMessages`, exactly once) at start, before every
+model call and before ending, so a message written while the model was
+finishing continues the same run. One that arrives after the run's last look
+(or with no run) makes the server start a run with `trigger: "queued"`
+(`resumeChatForQueued` after every run that was not stopped, and on every
+queue POST) as the person, admitted again; the page may be closed. Stop and
+shutdown leave the queue waiting. The page shows the server queue
+("queued on the server") and can take a message back until a run took it.
+Messages with attachments still wait in the page. Limit: 50 per conversation.
+When the page loses the event stream (network, proxy, reconnect budget)
 while the receipt is still live, it keeps the run shown as running and polls
 saved steps (`runStillLive`, `waitForRunToEnd`) instead of looking stopped.
-Regressions: `TestChatBackgroundRunCeiling`, `TestChatBackgroundRunServerShutdown`.
+Regressions: `TestChatBackgroundRunCeiling`, `TestChatBackgroundRunServerShutdown`,
+`TestChatBackgroundRunQueuedMessages`, `TestChatQueuedMessages`.
 
 **Agent-bound skills in Chats.** A selected skill with `context: fork` is not
 pasted into the prompt: Chats exposes the same `load_skill` (`skill_name`,

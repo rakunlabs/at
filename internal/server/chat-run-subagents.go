@@ -5,11 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
-
-	"github.com/oklog/ulid/v2"
 
 	"github.com/rakunlabs/at/internal/service"
 )
@@ -260,18 +257,7 @@ func (s *Server) resumeChatForSubagents(ctx context.Context, base context.Contex
 // "subagent", as the person who started the turn: their identity is admitted
 // again from scratch. Its events are replayable like any run's.
 func (s *Server) startSubagentReportRun(base context.Context, owner, workspaceID, conversationID string) bool {
-	body := `{"trigger":"` + chatRunTriggerSubagent + `"}`
-	request, err := http.NewRequestWithContext(base, http.MethodPost, "/", strings.NewReader(body))
-	if err != nil {
-		return false
-	}
-	request.SetPathValue("id", conversationID)
-	request.Header.Set("Content-Type", "application/json")
-	request.ContentLength = int64(len(body))
-	stream, _, _ := s.launchReplayStream(base, owner, workspaceID, ulid.Make().String(), conversationID, replayChatRun, func(ctx context.Context, w http.ResponseWriter) {
-		s.runChatConversation(w, request.WithContext(ctx))
-	})
-	return stream != nil
+	return s.startTriggeredRun(base, owner, workspaceID, conversationID, chatRunTriggerSubagent)
 }
 
 func (c *chatRun) noteSubagentArtifacts(run *service.ChatSubagentRun) {

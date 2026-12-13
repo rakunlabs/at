@@ -80,6 +80,9 @@ export function fixture() {
   const deliverSubagentReportsIntoTurn = async () => {}, deliverSubagentReports = async () => {}, subagentTerminal = status => ['completed', 'failed', 'cancelled'].includes(status), executeSubagentTool = async () => '', SUBAGENT_TOOL = 'subagent';
   // Agent messages between chats are covered by the server tests.
   const deliverAgentMessages = async () => {};
+  // The server queue is used only while a background run is followed.
+  let serverQueue = [];
+  const queueChatMessage = async () => ({}), refreshServerQueue = async () => {};
   const QUESTION_TOOL = 'question';
   const isLocalModelRef = ref => ref.startsWith('local:');
   const localProviderFor = ref => ({ provider: { id: 'lp', name: ref.slice(6).split('/')[0], base_url: 'http://127.0.0.1:11434/v1' }, model: ref.slice(6).split('/').slice(1).join('/') });

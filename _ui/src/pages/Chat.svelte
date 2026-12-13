@@ -33,7 +33,7 @@
   import { createChatTurnLifecycle, runChatIterations, type ChatTurn } from '@/lib/helper/chat-turn';
   import { ESC_CONFIRM_MS, INTERRUPTED_TOOL_RESULT, escapeConfirms, isEmptyAssistant, queuedMessage, queuedPreview, takeQueued, unansweredToolCalls, userMessageContent, type QueuedChatMessage } from '@/lib/helper/chat-queue';
   import { CODE_EXECUTE_TOOL, MCP_FEATURE_TOOLS, codeModeSelection, dispatchChatTool, mcpCodeModePrompt } from '@/lib/helper/chat-tools';
-  import { CHAT_AGENTS_PROMPT, EMPTY_ACTIVITY, callChatAgentTool, chatAgentToolDefinitions, claimChatInbox, getChatActivity, markChatSeen, type ChatActivity } from '@/lib/api/chat-agents';
+  import { CHAT_AGENTS_PROMPT, EMPTY_ACTIVITY, callChatAgentTool, chatAgentToolDefinitions, claimChatInbox, getChatActivity, listChatQueue, markChatSeen, queueChatMessage, unqueueChatMessage, type ChatActivity, type ChatQueuedMessage } from '@/lib/api/chat-agents';
   import { estimateTokens, estimateToolTokens, formatTokens } from '@/lib/helper/tool-tokens';
   import { PastedText } from '@/lib/helper/paste-collapse';
   import { createTranscriptWriter } from '@/lib/helper/chat-persistence';
@@ -500,6 +500,30 @@
   let pendingImages = $state<PendingAttachment[]>([]);
   /** Messages written while a turn runs; delivered at its next step boundary. */
   let queuedMessages = $state<QueuedChatMessage<PendingAttachment>[]>([]);
+  /**
+   * Messages waiting on the server for this conversation's background run.
+   * They survive closing the page; the run (or the next one the server
+   * starts) takes them. Refreshed while a run is followed.
+   */
+  let serverQueue = $state<ChatQueuedMessage[]>([]);
+  async function refreshServerQueue(id = conversationId) {
+    if (!id) { serverQueue = []; return; }
+    try {
+      const list = await listChatQueue(id);
+      if (conversationId === id) serverQueue = list;
+    } catch { /* keep what is shown */ }
+  }
+  async function removeServerQueued(messageId: string) {
+    const id = conversationId;
+    if (!id) return;
+    try {
+      const removed = await unqueueChatMessage(id, messageId);
+      if (!removed) addToast('The run already took this message', 'warn');
+    } catch (e) {
+      addToast(playgroundErrorMessage(e, 'Could not remove the queued message'), 'alert');
+    }
+    void refreshServerQueue(id);
+  }
   let activeTurn: TurnContext | null = null;
   let fileInput: HTMLInputElement | undefined = $state();
   let dragging = $state(false);
@@ -1598,6 +1622,7 @@
     developerMode = 'ask';
     storedQuestionCallId = '';
     subagents = [];
+    serverQueue = [];
     focusedSubagentId = '';
     subagentPickerOpen = false;
     contextTokens = 0;
@@ -1701,6 +1726,7 @@
       void loadBranches(id);
       void loadSubagents(id, generation);
       seeConversation(id);
+      void refreshServerQueue(id);
       void discoverTools();
       scrollToBottom(true);
       if (backgroundAvailable) void attachBackgroundRun(id, generation);
@@ -3593,6 +3619,22 @@
     // A running turn takes the message at its next step boundary, so the
     // composer stays usable while the agent works.
     if (streaming) {
+      // A background run reads its messages on the server: store it there,
+      // so it is answered even when this page is closed.
+      if (backgroundRunActive && conversationId && pendingImages.length === 0) {
+        const content = item.text;
+        userInput = '';
+        pasted.clear();
+        try {
+          const queued = await queueChatMessage(conversationId, content);
+          serverQueue = [...serverQueue, queued];
+        } catch (e) {
+          // Could not reach the server: keep it here, sent when the run ends.
+          queuedMessages = [...queuedMessages, item];
+          addToast(playgroundErrorMessage(e, 'Could not queue the message on the server; it waits in this page'), 'warn');
+        }
+        return;
+      }
       queuedMessages = [...queuedMessages, item];
       userInput = '';
       pasted.clear();
@@ -4688,7 +4730,8 @@
         signal: follow.signal,
       }, event => {
         if (follow.signal.aborted || conversationId !== id) return;
-        if (event.type === 'status') { backgroundRunId = event.run_id; void pollActivity(); }
+        if (event.type === 'status') { backgroundRunId = event.run_id; void pollActivity(); void refreshServerQueue(id); }
+        if (event.type === 'queue') void refreshServerQueue(id);
         if (event.type === 'truncated') truncated = true;
         applyRunEvent(event);
       });
@@ -4709,6 +4752,7 @@
         backgroundProgress = '';
         backgroundRunId = '';
         void pollActivity();
+        void refreshServerQueue(id);
       }
     }
   }
@@ -6076,7 +6120,7 @@
               />
             </label>
             <p class="mt-1 text-xs text-dark-text-muted">
-              How many model/tool rounds one answer may take before it stops. Empty uses {CHAT_DEFAULT_MAX_ITERATIONS}; at most {CHAT_MAX_ITERATIONS_CEILING}; 0 means no limit, so an answer runs until the model finishes or you press Stop (a background run still stops after 6 hours). Saved with this conversation, presets and your defaults, and also used by background runs.
+              How many model/tool rounds one answer may take before it stops. Empty uses {CHAT_DEFAULT_MAX_ITERATIONS}; at most {CHAT_MAX_ITERATIONS_CEILING}; 0 means no limit, so an answer runs until the model finishes or you press Stop. Saved with this conversation, presets and your defaults, and also used by background runs.
             </p>
           </div>
 
@@ -6648,6 +6692,25 @@
 
     <!-- Questions MCP servers ask while their tool runs (elicitation) -->
     <div class="mb-0.5"><McpElicitation active={streaming} scope="chats" /></div>
+
+    <!-- Messages waiting on the server for the background run -->
+    {#if serverQueue.length > 0}
+      <div class="mb-0.5 border-l-2 border-[var(--oc-peach)] bg-dark-surface" aria-live="polite">
+        <div class="flex flex-wrap items-center gap-x-[2ch] gap-y-1 px-4 pt-2 pb-1 sm:px-[22px]">
+          <span class="text-[var(--oc-peach)]">{serverQueue.length} queued on the server</span>
+          <span class="text-dark-text-muted">the background run takes {serverQueue.length === 1 ? 'it' : 'them'} at its next step — you can close this page</span>
+        </div>
+        <ol class="max-h-40 overflow-y-auto pb-1.5">
+          {#each serverQueue as item, i (item.id)}
+            <li class="flex items-center gap-[1ch] px-4 py-0.5 sm:px-[22px]">
+              <span class="shrink-0 text-dark-text-faint">{i + 1}.</span>
+              <span class="min-w-0 flex-1 truncate text-dark-text-secondary" title={item.content}>{item.content}</span>
+              <button onclick={() => removeServerQueued(item.id)} aria-label="Remove queued message" class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent"><X size={12} /></button>
+            </li>
+          {/each}
+        </ol>
+      </div>
+    {/if}
 
     <!-- Messages waiting for the running turn -->
     {#if queuedMessages.length > 0}

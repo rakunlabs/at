@@ -41,6 +41,40 @@ export async function callChatAgentTool(id: string, name: string, args: Record<s
 
 export const CHAT_AGENT_TOOLS = ['chat_agents', 'chat_send'] as const;
 
+/** A message waiting on the server for the next step of a background run. */
+export interface ChatQueuedMessage {
+  id: string;
+  conversation_id: string;
+  content: string;
+  created_at: string;
+}
+
+const queuePath = (id: string) => `/chats/conversations/${encodeURIComponent(id)}/queue`;
+
+/**
+ * Queue a message for the conversation's background run. The run takes it at
+ * its next step; if it already ended, the server starts the next run, so the
+ * page may be closed.
+ */
+export async function queueChatMessage(id: string, content: string): Promise<ChatQueuedMessage> {
+  return (await api.post<ChatQueuedMessage>(queuePath(id), { content })).data;
+}
+
+export async function listChatQueue(id: string): Promise<ChatQueuedMessage[]> {
+  return (await api.get<{ messages: ChatQueuedMessage[] }>(queuePath(id))).data?.messages ?? [];
+}
+
+/** Take a message back before a run took it; false when it was already taken. */
+export async function unqueueChatMessage(id: string, messageId: string): Promise<boolean> {
+  try {
+    await api.delete(queuePath(id), { params: { message_id: messageId } });
+    return true;
+  } catch (e: any) {
+    if (e?.response?.status === 404) return false;
+    throw e;
+  }
+}
+
 /** Mirrors chatAgentToolDefs on the server. */
 export const chatAgentToolDefinitions = [
   {

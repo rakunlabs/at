@@ -43,6 +43,55 @@ func TestPlaygroundActivity(t *testing.T) {
 	}
 }
 
+func TestChatQueuedMessages(t *testing.T) {
+	p := newTestStore(t, nil)
+	ctx := t.Context()
+	c := playgroundConversation(t, p, "user-a")
+
+	if _, err := p.QueueChatMessage(ctx, "user-b", c.ID, "hi"); !errors.Is(err, service.ErrPlaygroundNotFound) {
+		t.Fatalf("queued into another owner's chat: %v", err)
+	}
+	first, err := p.QueueChatMessage(ctx, "user-a", c.ID, "  first  ")
+	if err != nil || first.Content != "first" {
+		t.Fatalf("queue: %+v %v", first, err)
+	}
+	second, err := p.QueueChatMessage(ctx, "user-a", c.ID, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := p.ListChatQueuedMessages(ctx, "user-b", c.ID); len(list) != 0 {
+		t.Fatalf("another owner listed: %+v", list)
+	}
+	if err := p.DeleteChatQueuedMessage(ctx, "user-b", c.ID, second.ID); !errors.Is(err, service.ErrPlaygroundNotFound) {
+		t.Fatalf("another owner deleted: %v", err)
+	}
+	third, _ := p.QueueChatMessage(ctx, "user-a", c.ID, "third")
+	if err := p.DeleteChatQueuedMessage(ctx, "user-a", c.ID, third.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.ClaimChatQueuedMessages(ctx, "user-b", c.ID); len(got) != 0 {
+		t.Fatalf("another owner claimed: %+v", got)
+	}
+	got, err := p.ClaimChatQueuedMessages(ctx, "user-a", c.ID)
+	if err != nil || len(got) != 2 || got[0].Content != "first" || got[1].Content != "second" {
+		t.Fatalf("claim: %+v %v", got, err)
+	}
+	if again, _ := p.ClaimChatQueuedMessages(ctx, "user-a", c.ID); len(again) != 0 {
+		t.Fatalf("claimed twice: %+v", again)
+	}
+	if err := p.DeleteChatQueuedMessage(ctx, "user-a", c.ID, first.ID); !errors.Is(err, service.ErrPlaygroundNotFound) {
+		t.Fatalf("deleted a delivered message: %v", err)
+	}
+	for i := 0; i < service.ChatQueuedMessageLimit; i++ {
+		if _, err := p.QueueChatMessage(ctx, "user-a", c.ID, fmt.Sprint("m", i)); err != nil {
+			t.Fatalf("queue %d: %v", i, err)
+		}
+	}
+	if _, err := p.QueueChatMessage(ctx, "user-a", c.ID, "one more"); !errors.Is(err, service.ErrChatAgentLimit) {
+		t.Fatalf("full queue accepted: %v", err)
+	}
+}
+
 func TestChatAgentMessages(t *testing.T) {
 	p := newTestStore(t, nil)
 	ctx := t.Context()

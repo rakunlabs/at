@@ -128,7 +128,7 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 		nativeError(w, http.StatusBadRequest, "trace_id exceeds 128 bytes")
 		return
 	}
-	if req.Trigger != "" && req.Trigger != chatRunTriggerSubagent {
+	if req.Trigger != "" && req.Trigger != chatRunTriggerSubagent && req.Trigger != chatRunTriggerQueued {
 		nativeError(w, http.StatusBadRequest, "unknown trigger")
 		return
 	}
@@ -213,6 +213,12 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 	err = run.execute(ctx)
 	stopped := errors.Is(ctx.Err(), context.Canceled)
 	release()
+	// A message queued after this run looked for the last time starts the
+	// next run, so it is answered with the page closed. Stop and shutdown
+	// leave queued messages waiting for the person.
+	if !stopped {
+		s.resumeChatForQueued(base, owner, provenance.WorkspaceID, conversationID)
+	}
 	switch {
 	case errors.Is(err, errChatRunWaiting):
 		// The question is the saved, unanswered tool call. Nothing waits for
@@ -232,8 +238,8 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 	case stopped:
 		events.send(map[string]any{"type": "error", "error": "Stopped. Completed steps are saved.", "cancelled": true})
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		slog.Warn("chats background run hit its time limit", "conversation", conversationID, "limit", chatRunMaxDuration)
-		events.send(map[string]any{"type": "error", "error": fmt.Sprintf("The run reached its %s time limit and stopped. Completed steps are saved; send a message to continue.", chatRunMaxDuration)})
+		slog.Warn("chats background run hit a deadline", "conversation", conversationID)
+		events.send(map[string]any{"type": "error", "error": "The run reached a time limit and stopped. Completed steps are saved; send a message to continue."})
 	default:
 		slog.Warn("chats background run failed", "conversation", conversationID, "error", err)
 		events.send(map[string]any{"type": "error", "error": err.Error()})
@@ -363,7 +369,8 @@ func (c *chatRun) execute(ctx context.Context) error {
 	if err := c.resolveOpenApprovals(ctx); err != nil {
 		return err
 	}
-	// Subagents that finished since the last run report first.
+	// Subagents that finished since the last run report first, then the
+	// messages the person queued while the previous run worked.
 	report, err := c.claimSubagentReport(ctx)
 	if err != nil {
 		return err
@@ -372,7 +379,12 @@ func (c *chatRun) execute(ctx context.Context) error {
 		if err := c.appendUser(ctx, report); err != nil {
 			return err
 		}
-	} else if c.trigger != "" {
+	}
+	queued, err := c.deliverQueuedMessages(ctx)
+	if err != nil {
+		return err
+	}
+	if report == "" && !queued && c.trigger != "" {
 		return nil
 	}
 
@@ -393,7 +405,7 @@ func (c *chatRun) execute(ctx context.Context) error {
 
 	maxIterations := service.EffectiveChatMaxIterations(setup.MaxIterations)
 	// 0 is "no step limit": the run goes on until the model answers, Stop,
-	// or chatRunMaxDuration.
+	// lost ownership or shutdown.
 	for iteration := 0; maxIterations == 0 || iteration < maxIterations; iteration++ {
 		if err := ctx.Err(); err != nil {
 			runErr = err
@@ -401,6 +413,11 @@ func (c *chatRun) execute(ctx context.Context) error {
 		}
 		// Messages other chats left for this one join before the model call.
 		if err := c.deliverAgentMessages(ctx); err != nil {
+			runErr = err
+			return err
+		}
+		// So do messages the person queued while this run worked.
+		if _, err := c.deliverQueuedMessages(ctx); err != nil {
 			runErr = err
 			return err
 		}
@@ -540,6 +557,14 @@ func (c *chatRun) execute(ctx context.Context) error {
 		if err := c.appendAssistant(ctx, data, usage); err != nil {
 			runErr = err
 			return err
+		}
+		// A message the person queued while the model wrote this answer:
+		// answer it in the same run instead of ending.
+		if queued, err := c.deliverQueuedMessages(ctx); err != nil {
+			runErr = err
+			return err
+		} else if queued {
+			continue
 		}
 		runOutput = content
 		return nil

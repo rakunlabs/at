@@ -64,4 +64,31 @@ type ChatAgentStorer interface {
 	// ClaimChatAgentMessages marks the recipient's undelivered messages as
 	// delivered and returns them, oldest first.
 	ClaimChatAgentMessages(ctx context.Context, owner, to string, limit uint) ([]ChatAgentMessage, error)
+
+	// QueueChatMessage stores a message the person wrote while a background
+	// run answered the conversation. It fails with ErrChatAgentLimit when
+	// too many are waiting.
+	QueueChatMessage(ctx context.Context, owner, conversationID, content string) (*ChatQueuedMessage, error)
+	// ListChatQueuedMessages returns the undelivered ones, oldest first.
+	ListChatQueuedMessages(ctx context.Context, owner, conversationID string) ([]ChatQueuedMessage, error)
+	// DeleteChatQueuedMessage removes an undelivered one (the person took it back).
+	DeleteChatQueuedMessage(ctx context.Context, owner, conversationID, id string) error
+	// ClaimChatQueuedMessages marks the undelivered ones delivered and
+	// returns them, oldest first; each is delivered once.
+	ClaimChatQueuedMessages(ctx context.Context, owner, conversationID string) ([]ChatQueuedMessage, error)
 }
+
+// ChatQueuedMessage is a message waiting for the next step of a background run.
+type ChatQueuedMessage struct {
+	ID             string `json:"id"`
+	ConversationID string `json:"conversation_id"`
+	Content        string `json:"content"`
+	CreatedAt      string `json:"created_at"`
+}
+
+// ChatQueuedMessageMaxBytes bounds one queued message; ChatQueuedMessageLimit
+// how many may wait in one conversation.
+const (
+	ChatQueuedMessageMaxBytes = 256 << 10
+	ChatQueuedMessageLimit    = 50
+)

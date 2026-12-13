@@ -160,6 +160,68 @@ func TestChatBackgroundRunAnswersSavedTranscript(t *testing.T) {
 	}
 }
 
+// TestChatBackgroundRunQueuedMessages: messages written while a background
+// run works are stored on the server. One queued during the run joins it at
+// the next step; one queued after it ended starts the next run by itself,
+// with no page attached.
+func TestChatBackgroundRunQueuedMessages(t *testing.T) {
+	p := &chatRunProvider{
+		responses: []*service.LLMResponse{
+			{Content: "first answer", FinishReason: "stop", Finished: true},
+			{Content: "answered the queued message", FinishReason: "stop", Finished: true},
+			{Content: "answered the late message", FinishReason: "stop", Finished: true},
+		},
+		gate: make(chan struct{}), entered: make(chan struct{}),
+	}
+	s, tokens, c := chatRunFixture(t, p)
+	if _, ok := s.chatAgentStore(); !ok {
+		t.Skip("queued messages need the postgres store")
+	}
+	if w := chatRunRequest(s, tokens[0], "POST", "/"+c.ID+"/queue", `{"content":"x"}`, nil); w.Code != 201 {
+		t.Fatalf("queue before any run: %d %s", w.Code, w.Body)
+	}
+	// The message queued with no run started one; wait for it to finish.
+	waitMessages := func(want int, last string) []service.PlaygroundMessage {
+		t.Helper()
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			stored := playgroundMessages(t, playgroundRequest(s, tokens[0], "GET", "/"+c.ID+"/messages", ""))
+			if len(stored) >= want && stored[len(stored)-1].Data["content"] == last {
+				return stored
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("expected %d messages ending with %q: %+v", want, last, stored)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	<-p.entered
+	// The page goes away; a message written now waits on the server.
+	if w := chatRunRequest(s, tokens[0], "POST", "/"+c.ID+"/queue", `{"content":"also do this"}`, nil); w.Code != 201 {
+		t.Fatalf("queue during run: %d %s", w.Code, w.Body)
+	}
+	if w := chatRunRequest(s, tokens[1], "POST", "/"+c.ID+"/queue", `{"content":"not yours"}`, nil); w.Code != 404 {
+		t.Fatalf("foreign queue: %d %s", w.Code, w.Body)
+	}
+	close(p.gate)
+	// x → first answer, then the queued message joins the same run.
+	stored := waitMessages(4, "answered the queued message")
+	if stored[len(stored)-2].Data["content"] != "also do this" || stored[len(stored)-3].Data["content"] != "first answer" {
+		t.Fatalf("queued message not delivered in order: %+v", stored)
+	}
+	// After the run ended: a new message starts the next run by itself.
+	if w := chatRunRequest(s, tokens[0], "POST", "/"+c.ID+"/queue", `{"content":"one more thing"}`, nil); w.Code != 201 {
+		t.Fatalf("queue after run: %d %s", w.Code, w.Body)
+	}
+	stored = waitMessages(6, "answered the late message")
+	if stored[len(stored)-2].Data["content"] != "one more thing" {
+		t.Fatalf("late message not delivered: %+v", stored)
+	}
+	if list := chatRunRequest(s, tokens[0], "GET", "/"+c.ID+"/queue", "", nil); !strings.Contains(list.Body.String(), `"messages":[]`) {
+		t.Fatalf("queue not emptied: %s", list.Body)
+	}
+}
+
 func TestChatBackgroundRunOutlivesThePage(t *testing.T) {
 	p := &chatRunProvider{
 		responses: []*service.LLMResponse{{Content: "finished without you", FinishReason: "stop", Finished: true}},
@@ -243,11 +305,10 @@ func TestChatBackgroundRunStop(t *testing.T) {
 	}
 }
 
-// TestChatBackgroundRunCeiling keeps a background run alive past the
-// 30 minutes a browser completion gets: a whole coding turn routinely takes
-// longer, and its receipt, step budget and Stop already bound it.
+// TestChatBackgroundRunCeiling: a background run has no time limit (it may
+// be meant to work through the night); a browser completion keeps 30 minutes.
 func TestChatBackgroundRunCeiling(t *testing.T) {
-	if got := replayStreamCeiling(replayChatRun); got < 2*time.Hour {
+	if got := replayStreamCeiling(replayChatRun); got != 0 {
 		t.Fatalf("background run ceiling = %s", got)
 	}
 	if got := replayStreamCeiling(replayChat); got != 30*time.Minute {

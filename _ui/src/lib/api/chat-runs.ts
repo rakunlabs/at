@@ -35,6 +35,8 @@ export type ChatRunEvent =
   | { type: 'approval'; tool_call_id: string; name: string }
   /** The live replay is full; the run continues and saves its results. */
   | { type: 'truncated' }
+  /** The run took messages the person queued while it worked. */
+  | { type: 'queue'; delivered: number }
   | { type: 'done'; waiting?: boolean };
 
 /** Rejection of a run stream; `cancelled` marks a deliberate Stop. */

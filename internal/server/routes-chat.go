@@ -45,6 +45,11 @@ func (s *Server) registerChatWorkbenchRoutes(api *ada.Mux) {
 	api.POST("/v1/chats/conversations/{id}/seen", s.PlaygroundSeenAPI)
 	api.POST("/v1/chats/conversations/{id}/inbox", s.ChatAgentInboxAPI)
 	api.POST("/v1/chats/conversations/{id}/agent-tool", s.ChatAgentToolAPI)
+	// Messages written while a background run works; the run (or the next
+	// one the server starts) takes them, so the page may be closed.
+	api.GET("/v1/chats/conversations/{id}/queue", s.ChatQueueAPI)
+	api.POST("/v1/chats/conversations/{id}/queue", s.ChatQueueAPI)
+	api.DELETE("/v1/chats/conversations/{id}/queue", s.ChatQueueAPI)
 
 	// Server-side runs that keep answering after the page is closed.
 	api.POST("/v1/chats/conversations/{id}/run", s.ChatRunAPI)

@@ -72,7 +72,7 @@ func ValidateChatMaxIterations(n int) error {
 
 // EffectiveChatMaxIterations resolves a stored value to the budget a turn
 // uses; 0 means unlimited. An unlimited turn is still bounded by Stop and,
-// in background runs, by chatRunMaxDuration.
+// in background runs, by lost ownership or shutdown.
 func EffectiveChatMaxIterations(n int) int {
 	switch {
 	case n == ChatUnlimitedMaxIterations:

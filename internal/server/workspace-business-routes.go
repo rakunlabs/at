@@ -360,6 +360,9 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"POST", "/chats/conversations/{id}/seen", "models.use", "", ""},
 		{"POST", "/chats/conversations/{id}/inbox", "models.use", "", ""},
 		{"POST", "/chats/conversations/{id}/agent-tool", "models.use", "", ""},
+		{"GET", "/chats/conversations/{id}/queue", "models.use", "", ""},
+		{"POST", "/chats/conversations/{id}/queue", "models.use", "", ""},
+		{"DELETE", "/chats/conversations/{id}/queue", "models.use", "", ""},
 		// The Playground's tool plane. These endpoints dispatch server-side
 		// tools for a browser-driven loop, so they ride the same `models.use`
 		// entry capability as the Playground itself; what a caller may actually
