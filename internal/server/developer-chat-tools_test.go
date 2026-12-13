@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -21,6 +23,55 @@ func TestDeveloperIgnoredList(t *testing.T) {
 	big := strings.Repeat(strings.Repeat("x", 1000)+"\x00", 200)
 	if got := developerIgnoredList(big); len(got) > developerIgnoredMaxBytes || !strings.HasSuffix(got, "x\n") {
 		t.Fatalf("capped list: %d bytes", len(got))
+	}
+}
+
+// TestDeveloperShellSession runs the session wrapper the way runDeveloperBash
+// does: the working directory and exported variables carry over between
+// calls with the same session, sessions are separate, and the command's exit
+// code is kept.
+func TestDeveloperShellSession(t *testing.T) {
+	for _, shell := range []string{"bash", "sh"} {
+		if _, err := exec.LookPath(shell); err != nil {
+			continue
+		}
+		t.Run(shell, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, "proj", "ui"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			run := func(session, command string) (string, int) {
+				cmd := exec.Command(shell, "-c", developerSessionScript)
+				cmd.Dir = filepath.Join(root, "proj")
+				cmd.Env = append(os.Environ(), "AT_USER_COMMAND="+command, "AT_SESSION="+session, "AT_SESSION_DIR="+filepath.Join(root, "shells"))
+				out, err := cmd.CombinedOutput()
+				code := 0
+				if exitErr, ok := err.(*exec.ExitError); ok {
+					code = exitErr.ExitCode()
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				return strings.TrimSpace(string(out)), code
+			}
+			if _, code := run("a", "cd ui && export GREETING='hello world'"); code != 0 {
+				t.Fatalf("first call: %d", code)
+			}
+			if out, _ := run("a", "pwd; echo \"$GREETING\""); !strings.HasSuffix(strings.Split(out, "\n")[0], "/proj/ui") || !strings.Contains(out, "hello world") {
+				t.Fatalf("session did not keep cwd/env: %q", out)
+			}
+			if out, _ := run("b", "pwd; echo \"[$GREETING]\""); !strings.HasSuffix(strings.Split(out, "\n")[0], "/proj") || !strings.Contains(out, "[]") {
+				t.Fatalf("sessions are not separate: %q", out)
+			}
+			if _, code := run("a", "cd .. && false"); code != 1 {
+				t.Fatalf("exit code lost: %d", code)
+			}
+			if out, _ := run("a", "pwd"); !strings.HasSuffix(out, "/proj") {
+				t.Fatalf("cwd after a failing command: %q", out)
+			}
+		})
+	}
+	if !developerSessionNamePattern.MatchString("api") || developerSessionNamePattern.MatchString("../x") || developerSessionNamePattern.MatchString("") {
+		t.Fatal("session name check")
 	}
 }
 

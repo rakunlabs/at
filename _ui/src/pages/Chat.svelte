@@ -439,6 +439,12 @@
   let subagentCalls = $state<Record<string, string>>({});
   let orderedSubagents = $derived(orderSubagents(subagents));
   let runningSubagents = $derived(subagents.filter(r => !subagentTerminal(r.status)));
+  /**
+   * The composer's subagent line and ↓ picker list only the children still
+   * running: a finished one has reported into the transcript, and its
+   * "Agent finished" row opens it. The session sidebar keeps the full list.
+   */
+  let pickerSubagents = $derived(orderSubagents(runningSubagents));
   let focusedSubagent = $derived(subagents.find(r => r.id === focusedSubagentId) ?? null);
   const LOAD_SKILL_TOOL = 'load_skill';
   const RUN_STATUS_TOOL = 'agent_run_status';
@@ -523,6 +529,32 @@
       addToast(playgroundErrorMessage(e, 'Could not remove the queued message'), 'alert');
     }
     void refreshServerQueue(id);
+  }
+  /**
+   * Background mode: messages still waiting in this page (written before
+   * the run started, or when the server could not be reached) move to the
+   * server queue, so the run takes them even if the page is closed.
+   * Messages with attachments stay here: the server queue holds text.
+   */
+  let movingQueue = false;
+  async function moveQueueToServer() {
+    const id = conversationId;
+    if (movingQueue || !id || !backgroundRunsOn || !streaming) return;
+    const movable = queuedMessages.filter(item => item.attachments.length === 0);
+    if (movable.length === 0) return;
+    movingQueue = true;
+    try {
+      for (const item of movable) {
+        try {
+          const queued = await queueChatMessage(id, item.text);
+          if (conversationId !== id) return;
+          queuedMessages = queuedMessages.filter(m => m.id !== item.id);
+          serverQueue = [...serverQueue, queued];
+        } catch { return; /* stays in the page; sent when the run ends */ }
+      }
+    } finally {
+      movingQueue = false;
+    }
   }
   let activeTurn: TurnContext | null = null;
   let fileInput: HTMLInputElement | undefined = $state();
@@ -785,6 +817,10 @@
   /** ID of the run this page follows, so Stop cannot reach the run after it. */
   let backgroundRunId = '';
   let backgroundRunsOn = $derived(backgroundAvailable && backgroundMode);
+  // While a background run works, page-held messages move to the server queue.
+  $effect(() => {
+    if (backgroundRunActive && queuedMessages.length > 0) void moveQueueToServer();
+  });
   /** Enabled on this device (localStorage), by record id. */
   let localProviderEnabledIds = $state<string[]>([]);
   /** Discovered models and last error per record id. */
@@ -3619,9 +3655,10 @@
     // A running turn takes the message at its next step boundary, so the
     // composer stays usable while the agent works.
     if (streaming) {
-      // A background run reads its messages on the server: store it there,
-      // so it is answered even when this page is closed.
-      if (backgroundRunActive && conversationId && pendingImages.length === 0) {
+      // In background mode the server reads queued messages: store it there,
+      // so it is answered even when this page is closed — whether the run is
+      // starting, followed live or running on another replica.
+      if (backgroundRunsOn && conversationId && pendingImages.length === 0) {
         const content = item.text;
         userInput = '';
         pasted.clear();
@@ -5209,19 +5246,19 @@
     // The subagent picker (OpenCode: ↓ on the prompt): ↑↓ choose, Enter opens,
     // Ctrl+D stops a running one, Esc closes.
     if (subagentPickerOpen && !e.isComposing) {
-      const n = orderedSubagents.length;
+      const n = pickerSubagents.length;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         if (e.key === 'ArrowUp' && subagentPickerIndex === 0) { subagentPickerOpen = false; return; }
         subagentPickerIndex = Math.max(0, Math.min(n - 1, subagentPickerIndex + (e.key === 'ArrowDown' ? 1 : -1)));
         return;
       }
-      if (e.key === 'Enter' && n > 0) { e.preventDefault(); openSubagent(orderedSubagents[subagentPickerIndex].id); return; }
-      if (e.key === 'd' && e.ctrlKey && n > 0) { e.preventDefault(); void stopSubagent(orderedSubagents[subagentPickerIndex].id); return; }
+      if (e.key === 'Enter' && n > 0) { e.preventDefault(); openSubagent(pickerSubagents[subagentPickerIndex].id); return; }
+      if (e.key === 'd' && e.ctrlKey && n > 0) { e.preventDefault(); void stopSubagent(pickerSubagents[subagentPickerIndex].id); return; }
       if (e.key === 'Escape') { e.preventDefault(); subagentPickerOpen = false; return; }
       subagentPickerOpen = false;
     }
-    if (e.key === 'ArrowDown' && !userInput && pendingImages.length === 0 && subagents.length > 0 && !focusedSubagentId) {
+    if (e.key === 'ArrowDown' && !userInput && pendingImages.length === 0 && pickerSubagents.length > 0 && !focusedSubagentId) {
       e.preventDefault();
       subagentPickerOpen = true;
       subagentPickerIndex = 0;
@@ -6776,9 +6813,9 @@
       </div>
     {/if}
 
-    {#if subagentPickerOpen && orderedSubagents.length > 0}
+    {#if subagentPickerOpen && pickerSubagents.length > 0}
       <div id="subagent-picker" role="listbox" aria-label="Subagents" class="mb-0.5 max-h-[min(18rem,40dvh)] overflow-y-auto bg-dark-surface py-1.5">
-        {#each orderedSubagents as run, index (run.id)}
+        {#each pickerSubagents as run, index (run.id)}
           {@const live = !subagentTerminal(run.status)}
           <button
             role="option"
@@ -6992,9 +7029,9 @@
         {/if}
       </div>
       <div class="flex gap-[2ch]">
-        {#if subagents.length > 0}
-          <button onclick={() => { subagentPickerOpen = !subagentPickerOpen; subagentPickerIndex = 0; }} class="hover:text-dark-text focus-visible:outline-1 focus-visible:outline-accent" title="Subagents of this chat (↓ on an empty prompt)">
-            <kbd class="text-dark-text">↓</kbd> {subagents.length} subagent{subagents.length === 1 ? '' : 's'}{#if runningSubagents.length > 0}<span class="text-[var(--oc-peach)]"> · {runningSubagents.length} running</span>{/if}
+        {#if runningSubagents.length > 0}
+          <button onclick={() => { subagentPickerOpen = !subagentPickerOpen; subagentPickerIndex = 0; }} class="hover:text-dark-text focus-visible:outline-1 focus-visible:outline-accent" title="Running subagents of this chat (↓ on an empty prompt). Finished ones open from their report in the chat.">
+            <kbd class="text-dark-text">↓</kbd> <span class="text-[var(--oc-peach)]">{runningSubagents.length} subagent{runningSubagents.length === 1 ? '' : 's'} running</span>
           </button>
         {/if}
         <span class="hidden lg:inline"><kbd class="text-dark-text">ctrl+,</kbd> tools</span>

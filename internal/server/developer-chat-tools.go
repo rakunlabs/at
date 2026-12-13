@@ -103,6 +103,7 @@ var developerToolDefs = []service.Tool{
 		"timeout":     map[string]any{"type": "integer", "description": "Optional timeout in milliseconds (default 120000, max 600000)"},
 		"background":  map[string]any{"type": "boolean"},
 		"description": map[string]any{"type": "string", "description": "Five to ten words saying what the command does"},
+		"session":     map[string]any{"type": "string", "description": "Optional terminal session name; the working directory and exported variables carry over between calls with the same session"},
 	}, "command")},
 	{Name: "dev_bash_output", Description: "Read the output of a background dev_bash job and whether it is still running. Without job_id, list the jobs.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 		"job_id": map[string]any{"type": "string"},
@@ -220,6 +221,14 @@ func (s *Server) runDeveloperContainerTool(ctx context.Context, h *developerRunt
 			command := stringArg(args, "command")
 			if strings.TrimSpace(command) == "" {
 				return "", errors.New("command is required")
+			}
+			// A background job started in a session runs in that session's
+			// directory with its variables (it does not change them).
+			if session := strings.TrimSpace(stringArg(args, "session")); session != "" {
+				if !developerSessionNamePattern.MatchString(session) {
+					return "", errors.New("session must be 1-40 letters, digits, '.', '_' or '-'")
+				}
+				command = developerSessionPrelude(session) + command
 			}
 			return s.startDeveloperBackgroundJob(ctx, h, project, command)
 		}
@@ -702,7 +711,7 @@ func developerToolsPrompt(project string, shell bool) string {
 	if project != "" {
 		where = fmt.Sprintf("the project %q (/workspace/%s)", project, project)
 	}
-	commands := "The user approves each dev_bash command."
+	commands := "The user approves each dev_bash command. Give dev_bash a session name (e.g. \"api\") to keep the working directory between commands instead of repeating cd."
 	if !shell {
 		commands = "Shell commands are not available while the conversation runs in the background."
 	}

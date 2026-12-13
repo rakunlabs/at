@@ -24,7 +24,11 @@
   let error = $state('');
   let loading = $state(true);
   let scroller = $state<HTMLDivElement | null>(null);
-  let follow = $state(true);
+  // Plain (not $state): the scroll effect below must run when steps arrive,
+  // never because the reader scrolled. Reading reactive state there made
+  // every scroll — and the elapsed-time tick — pull the view back down.
+  let follow = true;
+  let lastCount = 0;
   let items = $derived(subagentTranscript(events));
   let running = $derived(!subagentTerminal(run.status));
   // The last call without a result is the one running now.
@@ -47,6 +51,7 @@
     error = '';
     loading = true;
     follow = true;
+    lastCount = 0;
     (async () => {
       let after = 0;
       let failures = 0;
@@ -75,10 +80,15 @@
     return () => { stopped = true; controller.abort(); };
   });
 
-  // Follow new steps unless the reader scrolled up.
+  // Follow new steps unless the reader scrolled up: only a change in the
+  // number of steps scrolls, and only when the reader was at the bottom.
   $effect(() => {
-    void items.length;
-    if (follow && scroller) queueMicrotask(() => scroller && (scroller.scrollTop = scroller.scrollHeight));
+    const count = items.length;
+    const el = scroller;
+    if (!el || count === lastCount) return;
+    lastCount = count;
+    if (!follow) return;
+    requestAnimationFrame(() => { if (follow) el.scrollTop = el.scrollHeight; });
   });
 
   function onscroll() {

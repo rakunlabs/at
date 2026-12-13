@@ -22,7 +22,8 @@ const (
 )
 
 const developerBashDescription = "Run a shell command in the project folder with `bash -c` (falls back to `sh` when bash is missing). " +
-	"Pipes, redirection, `&&`, environment variables and globbing work. Each call is a fresh shell: `cd` and exported variables do not carry over, so chain them in one command. " +
+	"Pipes, redirection, `&&`, environment variables and globbing work. Without session each call is a fresh shell in the project folder. " +
+	"Pass session (a short name like \"api\" or \"ui\") to work like a terminal tab: the working directory and exported variables carry over between calls with the same session, so `cd` once and keep going; use separate sessions for separate folders or tasks. " +
 	"PATH already includes ~/.local/bin, ~/go/bin, /usr/local/go/bin and ~/.cargo/bin, where tools installed into the persistent home survive a restart. " +
 	"The default timeout is 2 minutes (pass timeout in milliseconds, up to 10 minutes); a command that runs longer is killed. stdout and stderr are combined, and long output is truncated in the middle. " +
 	"Do not use it for reading, searching or editing files: use dev_read_file, dev_glob, dev_search and dev_edit_file instead. " +
@@ -34,6 +35,33 @@ const developerBashDescription = "Run a shell command in the project folder with
 // cargo binaries are otherwise missing from every command and formatter.
 // Directories that do not exist are harmless in PATH.
 const developerShellPath = `h="${HOME:-/root}"; export PATH="$h/.local/bin:$h/go/bin:/usr/local/go/bin:$h/.cargo/bin:${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"; unset h` + "\n"
+
+// developerShellSessionDir holds the state of named dev_bash sessions in
+// the container: <name>.cwd (working directory) and <name>.env (exported
+// variables, as `export -p` prints them). /tmp lives as long as the
+// container, like a terminal.
+const developerShellSessionDir = "/tmp/at-shells"
+
+var developerSessionNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$`)
+
+// developerSessionPrelude enters a session's directory and variables for a
+// background job (the name is validated, so it needs no quoting).
+func developerSessionPrelude(session string) string {
+	d := developerShellSessionDir + "/" + session
+	return "if [ -f " + d + ".env ]; then . " + d + ".env 2>/dev/null; fi; if [ -f " + d + ".cwd ]; then cd \"$(cat " + d + ".cwd)\" 2>/dev/null || true; fi; "
+}
+
+// developerSessionScript wraps a command so it starts in the session's
+// directory with its variables, and saves both afterwards (also when the
+// command fails). Variables the shell manages itself are not restored.
+const developerSessionScript = `d="$AT_SESSION_DIR"; mkdir -p "$d" 2>/dev/null
+if [ -f "$d/$AT_SESSION.env" ]; then . "$d/$AT_SESSION.env" 2>/dev/null; fi
+if [ -f "$d/$AT_SESSION.cwd" ]; then cd "$(cat "$d/$AT_SESSION.cwd")" 2>/dev/null || true; fi
+eval "$AT_USER_COMMAND"
+at_rc=$?
+pwd > "$d/$AT_SESSION.cwd" 2>/dev/null
+export -p 2>/dev/null | grep -vE '^(declare -x|export) (PWD|OLDPWD|SHLVL|_|AT_[A-Z_]*|BASH_[A-Z_]*|HOSTNAME|TERM|SHELL)=' > "$d/$AT_SESSION.env" 2>/dev/null
+exit $at_rc`
 
 // developerNumberedLines renders content like `cat -n`: a right-aligned line
 // number, a tab, then the line. offset is 1-based.
@@ -172,6 +200,16 @@ exec 2>&1
 if command -v timeout >/dev/null 2>&1; then exec timeout -s KILL "$AT_TIMEOUT" "$sh" -c "$AT_COMMAND"; fi
 exec "$sh" -c "$AT_COMMAND"`
 	env := map[string]string{"AT_COMMAND": command, "AT_TIMEOUT": fmt.Sprint(seconds)}
+	session := strings.TrimSpace(stringArg(args, "session"))
+	if session != "" {
+		if !developerSessionNamePattern.MatchString(session) {
+			return "", fmt.Errorf("session must be 1-40 letters, digits, '.', '_' or '-'")
+		}
+		env["AT_COMMAND"] = developerSessionScript
+		env["AT_USER_COMMAND"] = command
+		env["AT_SESSION"] = session
+		env["AT_SESSION_DIR"] = developerShellSessionDir
+	}
 	stdout, stderr, code, err := s.containerManager.ExecArgs(ctx, h.scope, h.cfg, service.DeveloperAbsolutePath(project), env, "sh", "-c", script)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {

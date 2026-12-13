@@ -71,6 +71,7 @@ test('the system prompt names the project and that pushing is not a tool', () =>
   assert.match(developer.developerSystemPrompt('vault'), /"vault" \(\/workspace\/vault\)/);
   assert.match(developer.developerSystemPrompt(''), /whole space/);
   assert.match(developer.developerSystemPrompt('x'), /Pushing is not a tool/);
+  assert.match(developer.developerSystemPrompt('x'), /session name/);
 });
 
 test('project instructions become a system-prompt section like the server builds', () => {

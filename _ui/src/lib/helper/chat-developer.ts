@@ -163,6 +163,7 @@ export function developerSystemPrompt(project: string): string {
     `currently on ${where}; pass project to address another one, and use dev_projects to list them. ` +
     'Use dev_clone to bring a Git repository in, dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, ' +
     'dev_lsp to check a change for errors or follow definitions and references, and dev_git_commit to commit. Commits are made as the user. The user approves each dev_bash command. ' +
+    'Give dev_bash a session name (e.g. "api") to keep the working directory between commands instead of repeating cd. ' +
     'Pushing is not a tool: when work is ready, tell the user to push it from the Developer Spaces page.';
 }
 

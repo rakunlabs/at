@@ -4939,7 +4939,14 @@ merged, its own timeout (default 2 min, max 10 min, `timeout -s KILL`) and
 head+tail clipping at 30 KB; the command travels in an env var. With
 `background: true` it starts detached (`setsid`/`nohup`), logging to
 `/tmp/at-jobs/<ulid>.log`, and `dev_bash_output`/`dev_bash_kill` read and stop
-it. `dev_patch` applies a multi-file `*** Begin Patch` document
+it. `session` (a name like `api`) makes `dev_bash` act like a terminal tab:
+`developerSessionScript` restores the session's working directory and
+exported variables from `/tmp/at-shells/<name>.{cwd,env}` before the command
+and saves them after it (also on failure; the exit code is kept), so the model
+`cd`s once per session instead of in every command. Sessions are separate; a
+background job started with a session runs in its directory
+(`developerSessionPrelude`) without changing it. Regression:
+`TestDeveloperShellSession` (bash and sh). `dev_patch` applies a multi-file `*** Begin Patch` document
 (`developer-patch.go`). It checks every operation first, so a hunk that does
 not apply changes nothing. Formatters: gofmt, rustfmt, ruff, project-local
 prettier or biome, shfmt, terraform, and clang-format when a `.clang-format`
