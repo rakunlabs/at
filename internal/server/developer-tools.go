@@ -53,14 +53,21 @@ func developerSessionPrelude(session string) string {
 
 // developerSessionScript wraps a command so it starts in the session's
 // directory with its variables, and saves both afterwards (also when the
-// command fails). Variables the shell manages itself are not restored.
+// command fails). Variables the shell manages itself are not restored: they
+// are unset before `export -p`, never filtered out of its output line by
+// line — a multi-line value would leave its continuation lines behind, and
+// the next call's `.` of that broken file made dash exit silently (empty
+// output, status 2) for every later command in the session.
 const developerSessionScript = `d="$AT_SESSION_DIR"; mkdir -p "$d" 2>/dev/null
-if [ -f "$d/$AT_SESSION.env" ]; then . "$d/$AT_SESSION.env" 2>/dev/null; fi
-if [ -f "$d/$AT_SESSION.cwd" ]; then cd "$(cat "$d/$AT_SESSION.cwd")" 2>/dev/null || true; fi
+at_f="$d/$AT_SESSION"
+if [ -f "$at_f.env" ]; then . "$at_f.env" 2>/dev/null; fi
+if [ -f "$at_f.cwd" ]; then cd "$(cat "$at_f.cwd")" 2>/dev/null || true; fi
 eval "$AT_USER_COMMAND"
 at_rc=$?
-pwd > "$d/$AT_SESSION.cwd" 2>/dev/null
-export -p 2>/dev/null | grep -vE '^(declare -x|export) (PWD|OLDPWD|SHLVL|_|AT_[A-Z_]*|BASH_[A-Z_]*|HOSTNAME|TERM|SHELL)=' > "$d/$AT_SESSION.env" 2>/dev/null
+pwd > "$at_f.cwd" 2>/dev/null
+for at_v in $(env | sed -n 's/^\(AT_[A-Za-z0-9_]*\)=.*/\1/p;s/^\(BASH_[A-Za-z0-9_%]*\)=.*/\1/p'); do unset "$at_v" 2>/dev/null; done
+unset PWD OLDPWD SHLVL _ HOSTNAME TERM SHELL 2>/dev/null
+export -p > "$at_f.env" 2>/dev/null
 exit $at_rc`
 
 // developerNumberedLines renders content like `cat -n`: a right-aligned line

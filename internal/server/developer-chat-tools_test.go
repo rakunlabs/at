@@ -43,7 +43,11 @@ func TestDeveloperShellSession(t *testing.T) {
 			run := func(session, command string) (string, int) {
 				cmd := exec.Command(shell, "-c", developerSessionScript)
 				cmd.Dir = filepath.Join(root, "proj")
-				cmd.Env = append(os.Environ(), "AT_USER_COMMAND="+command, "AT_SESSION="+session, "AT_SESSION_DIR="+filepath.Join(root, "shells"))
+				cmd.Env = append(os.Environ(), "AT_USER_COMMAND="+command, "AT_SESSION="+session, "AT_SESSION_DIR="+filepath.Join(root, "shells"),
+					// The real wrapper passes the whole script in a multi-line
+					// AT_COMMAND; a line filter on `export -p` left its tail in
+					// the saved file, and sourcing it made dash exit silently.
+					"AT_COMMAND="+developerSessionScript)
 				out, err := cmd.CombinedOutput()
 				code := 0
 				if exitErr, ok := err.(*exec.ExitError); ok {
@@ -67,6 +71,11 @@ func TestDeveloperShellSession(t *testing.T) {
 			}
 			if out, _ := run("a", "pwd"); !strings.HasSuffix(out, "/proj") {
 				t.Fatalf("cwd after a failing command: %q", out)
+			}
+			// A multi-line value of the person's own survives too.
+			run("a", "export MULTI='one\ntwo'")
+			if out, code := run("a", "echo \"$MULTI\""); code != 0 || out != "one\ntwo" {
+				t.Fatalf("multi-line variable: %q %d", out, code)
 			}
 		})
 	}

@@ -99,16 +99,25 @@ wait $CHILD
 	t.Fatalf("orphan child %d still alive after ctx cancel; process-group kill failed", childPid)
 }
 
-// pidAlive returns true if the process exists. Sending signal 0 doesn't
-// actually deliver anything — kernel just reports back whether the pid
-// is valid. ESRCH = dead, EPERM = exists but not ours (not our case
-// here since the test owns the child).
+// pidAlive returns true if the process exists and is not a zombie. Sending
+// signal 0 doesn't deliver anything — the kernel only reports whether the
+// pid is valid, which is also true for a zombie: a killed child whose
+// reaper (PID 1 in a container without an init) never waits for it. A
+// zombie is dead for this test, so /proc's state is checked where present.
 func pidAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
-	return err == nil
+	if syscall.Kill(pid, 0) != nil {
+		return false
+	}
+	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+		// "pid (comm) S ...": the state follows the last ')'.
+		if i := strings.LastIndexByte(string(stat), ')'); i >= 0 && i+2 < len(stat) && stat[i+2] == 'Z' {
+			return false
+		}
+	}
+	return true
 }
 
 // TestExecuteBashHandler_FFmpegSemaphoreSerializes proves the

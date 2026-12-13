@@ -88,13 +88,18 @@ func TestWebhookServerEndToEnd(t *testing.T) {
 		t.Fatalf("listener not running: %+v", st)
 	}
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	// Reload restarts the listener on the same port, which closes the
+	// connections it served. A reused keep-alive connection then fails a
+	// POST with EOF (Go does not retry non-idempotent requests), which made
+	// this test flaky; each request gets its own connection.
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 	do := func(method, path string, body []byte, header map[string]string) (int, string) {
 		t.Helper()
 		req, _ := http.NewRequest(method, base+path, strings.NewReader(string(body)))
 		for k, v := range header {
 			req.Header.Set(k, v)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
