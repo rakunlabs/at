@@ -23,7 +23,7 @@ test('shipped setup enables whoami and copies browser defaults', () => {
 test('normalization preserves explicit none, migrates todos and copies selections', () => {
   const input = { model: 'p/m', reasoning_effort: 'high', system_prompt: 'Prompt', mcp_sets: ['ops', 'ops'], skills: ['docs'], builtin_tools: ['todo_read', 'whoami', 'whoami'], frontend_tools: [] };
   const setup = normalizeWorkbenchSetup(input, ['question']);
-  assert.deepEqual(setup, { ...input, mcp_sets: ['ops'], builtin_tools: ['whoami'], frontend_tools: ['todo_read'], mcp_code_mode: true, developer_tools: false, max_iterations: 0 });
+  assert.deepEqual(setup, { ...input, mcp_sets: ['ops'], builtin_tools: ['whoami'], frontend_tools: ['todo_read'], mcp_code_mode: true, developer_tools: false, background: false, max_iterations: 0 });
   assert.deepEqual(normalizeWorkbenchSetup({ builtin_tools: [], frontend_tools: [] }, ['question']).frontend_tools, []);
   assert.deepEqual(normalizeWorkbenchSetup({}, ['question']).builtin_tools, []);
   assert.deepEqual(normalizeWorkbenchSetup({}, ['question']).frontend_tools, ['question']);
@@ -34,7 +34,7 @@ test('normalization preserves explicit none, migrates todos and copies selection
 
 test('foreign config values cannot become prompts or tool selections', () => {
   const setup = normalizeWorkbenchSetup({ model: false, reasoning_effort: 3, system_prompt: {}, skills: 'docs', mcp_sets: [null, 'ops', 3], builtin_tools: ['whoami', false], frontend_tools: {} });
-  assert.deepEqual(setup, { model: '', reasoning_effort: '', system_prompt: '', skills: [], mcp_sets: ['ops'], builtin_tools: ['whoami'], frontend_tools: [], mcp_code_mode: true, developer_tools: false, max_iterations: 0 });
+  assert.deepEqual(setup, { model: '', reasoning_effort: '', system_prompt: '', skills: [], mcp_sets: ['ops'], builtin_tools: ['whoami'], frontend_tools: [], mcp_code_mode: true, developer_tools: false, background: false, max_iterations: 0 });
 });
 
 test('new chat restores the entire account setup without re-enabling disabled tools', () => {
@@ -79,6 +79,18 @@ test('max_iterations is normalized and part of setup equality', () => {
   // -1 is "no limit" and survives a round trip through the saved setup.
   assert.equal(normalizeWorkbenchSetup({ max_iterations: -1 }).max_iterations, -1);
   assert.equal(workbenchSetupsEqual(normalizeWorkbenchSetup({ max_iterations: 30 }), normalizeWorkbenchSetup({})), false);
+});
+
+test('background run is part of the setup, so presets and new chats carry it', () => {
+  assert.equal(normalizeWorkbenchSetup({ background: true }).background, true);
+  assert.equal(normalizeWorkbenchSetup({ background: 'yes' }).background, false);
+  assert.equal(normalizeWorkbenchSetup({}).background, false);
+  const defaults = normalizeWorkbenchSetup({ model: 'p/m', background: true });
+  assert.equal(newWorkbenchSetup(defaults, ['p/m']).background, true);
+  assert.equal(workbenchSetupsEqual(defaults, { ...defaults, background: false }), false);
+  // Chat.svelte saves it with the setup and restores it from one.
+  assert.match(source, /background: backgroundMode,/);
+  assert.match(source, /backgroundMode = setup\.background && !backgroundBlockedBy;/);
 });
 
 test('the step field: empty is the default 60, 0 is no limit', () => {

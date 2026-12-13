@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/at/internal/service/container"
@@ -261,5 +262,27 @@ func TestDeveloperCommitUsesAccountIdentityInDocker(t *testing.T) {
 	raw, _ := json.Marshal(developerToolResult{Project: "vault", Changed: []string{"a.md"}, Diff: diff})
 	if !strings.Contains(string(raw), `"changed":["a.md"]`) {
 		t.Fatalf("result json = %s", raw)
+	}
+}
+
+// dev_bash takes the model's own timeout with no ceiling: a 30-minute build
+// must not be cut at an old 10-minute limit.
+func TestDeveloperBashTimeoutHasNoCeiling(t *testing.T) {
+	for _, tc := range []struct {
+		arg  any
+		want time.Duration
+	}{
+		{nil, developerBashDefaultTimeout},
+		{float64(0), developerBashDefaultTimeout},
+		{float64(-5), developerBashDefaultTimeout},
+		{float64(30 * 60 * 1000), 30 * time.Minute},
+		{float64(3 * 60 * 60 * 1000), 3 * time.Hour},
+	} {
+		if got := developerBashTimeout(map[string]any{"timeout": tc.arg}); got != tc.want {
+			t.Errorf("timeout %v: got %s, want %s", tc.arg, got, tc.want)
+		}
+	}
+	if got := developerBashTimeout(map[string]any{"timeout": float64(1e30)}); got < 24*time.Hour {
+		t.Fatalf("a huge timeout must mean no practical limit, got %s", got)
 	}
 }

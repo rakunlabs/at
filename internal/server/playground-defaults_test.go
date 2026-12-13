@@ -20,7 +20,7 @@ func playgroundDefaultsRequest(s *Server, token, method, body string) *httptest.
 }
 
 func TestPlaygroundFrontendToolsDefaultsRoundTrip(t *testing.T) {
-	for _, input := range []string{`{}`, `{"frontend_tools":[]}`, `{"frontend_tools":["question"]}`} {
+	for _, input := range []string{`{}`, `{"frontend_tools":[]}`, `{"frontend_tools":["question"]}`, `{"background":true}`} {
 		t.Run(input, func(t *testing.T) {
 			var prefs playgroundDefaults
 			if err := json.Unmarshal([]byte(input), &prefs); err != nil {

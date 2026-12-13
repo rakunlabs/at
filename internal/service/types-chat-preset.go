@@ -38,6 +38,10 @@ type ChatWorkbenchSetup struct {
 	// Developer Space container. Which project they address is per
 	// conversation and not part of a setup.
 	DeveloperTools bool `json:"developer_tools,omitempty"`
+	// Background runs each turn on the server so it keeps going after the
+	// page is closed (the conversation config's "background"). Carried by
+	// setups so a new chat does not have to switch it on every time.
+	Background bool `json:"background,omitempty"`
 	// FrontendTools are browser-only helpers (todo bookkeeping, the question
 	// prompt). They have no server-side equivalent and are stored purely so a
 	// restored setup keeps the same switches.

@@ -100,7 +100,7 @@ var developerToolDefs = []service.Tool{
 	}, "message")},
 	{Name: "dev_bash", Description: developerBashDescription + " The user approves each command before it runs.", InputSchema: developerToolSchema(map[string]any{
 		"command":     map[string]any{"type": "string"},
-		"timeout":     map[string]any{"type": "integer", "description": "Optional timeout in milliseconds (default 120000, max 600000)"},
+		"timeout":     map[string]any{"type": "integer", "description": "Optional timeout in milliseconds (default 120000, no upper limit); set what the command really needs"},
 		"background":  map[string]any{"type": "boolean"},
 		"description": map[string]any{"type": "string", "description": "Five to ten words saying what the command does"},
 		"session":     map[string]any{"type": "string", "description": "Optional terminal session name; the working directory and exported variables carry over between calls with the same session"},

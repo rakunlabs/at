@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -16,8 +17,11 @@ const (
 	developerReadDefaultLines = 2000
 	developerReadMaxLineRunes = 2000
 
+	// The default applies when the model names no timeout. There is no upper
+	// bound: builds, test suites and deploys may need far longer, and the
+	// model states how long it expects. A timeout only ends the command; the
+	// conversation gets the error and goes on.
 	developerBashDefaultTimeout = 2 * time.Minute
-	developerBashMaxTimeout     = 10 * time.Minute
 	developerBashOutputMaxBytes = 30000
 )
 
@@ -25,7 +29,7 @@ const developerBashDescription = "Run a shell command in the project folder with
 	"Pipes, redirection, `&&`, environment variables and globbing work. Without session each call is a fresh shell in the project folder. " +
 	"Pass session (a short name like \"api\" or \"ui\") to work like a terminal tab: the working directory and exported variables carry over between calls with the same session, so `cd` once and keep going; use separate sessions for separate folders or tasks. " +
 	"PATH already includes ~/.local/bin, ~/go/bin, /usr/local/go/bin and ~/.cargo/bin, where tools installed into the persistent home survive a restart. " +
-	"The default timeout is 2 minutes (pass timeout in milliseconds, up to 10 minutes); a command that runs longer is killed. stdout and stderr are combined, and long output is truncated in the middle. " +
+	"The default timeout is 2 minutes; pass timeout in milliseconds for anything longer (no upper limit, so set what the command really needs). A command that runs longer is killed and you get the error, the conversation goes on. stdout and stderr are combined, and long output is truncated in the middle. " +
 	"Do not use it for reading, searching or editing files: use dev_read_file, dev_glob, dev_search and dev_edit_file instead. " +
 	"For servers, watchers or anything that runs long, pass background: true: the command keeps running after the call, and dev_bash_output / dev_bash_kill read and stop it."
 
@@ -191,10 +195,7 @@ func (s *Server) runDeveloperBash(ctx context.Context, h *developerRuntimeHandle
 	if strings.TrimSpace(command) == "" {
 		return "", fmt.Errorf("command is required")
 	}
-	timeout := developerBashDefaultTimeout
-	if ms := intArg(args["timeout"], 0); ms > 0 {
-		timeout = min(time.Duration(ms)*time.Millisecond, developerBashMaxTimeout)
-	}
+	timeout := developerBashTimeout(args)
 	// Leave the process a moment to be killed by `timeout` itself, so the
 	// report says "timed out" instead of the exec failing on our deadline.
 	ctx, cancel := context.WithTimeout(ctx, timeout+10*time.Second)
@@ -235,6 +236,20 @@ exec "$sh" -c "$AT_COMMAND"`
 		return "(no output)", nil
 	}
 	return output, nil
+}
+
+// developerBashTimeout reads the command's own timeout. There is no upper
+// bound; the value is clamped only so a huge number cannot overflow.
+func developerBashTimeout(args map[string]any) time.Duration {
+	const maxMs = int64(math.MaxInt64/time.Millisecond) / 2
+	if f, ok := args["timeout"].(float64); ok && f >= float64(maxMs) {
+		return time.Duration(maxMs) * time.Millisecond
+	}
+	ms := intArg(args["timeout"], 0)
+	if ms <= 0 {
+		return developerBashDefaultTimeout
+	}
+	return time.Duration(min(int64(ms), maxMs)) * time.Millisecond
 }
 
 // developerClipOutput keeps the start and end of long output, where a build or

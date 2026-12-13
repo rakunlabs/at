@@ -793,7 +793,12 @@ func (c *chatRun) resolveOpenApprovals(ctx context.Context) error {
 			}
 		}
 		c.events.send(map[string]any{"type": "tool_start", "tool_call_id": call.ID, "name": call.Function.Name})
-		toolCtx, cancel := context.WithTimeout(ctx, chatRunToolTimeout)
+		// Approved shell commands carry their own timeout (dev_bash's
+		// argument); the generic tool bound would cut long builds short.
+		toolCtx, cancel := ctx, context.CancelFunc(func() {})
+		if c.sources[call.Function.Name].kind != "developer" {
+			toolCtx, cancel = context.WithTimeout(ctx, chatRunToolTimeout)
+		}
 		result, err := c.callTool(toolCtx, service.ToolCall{ID: call.ID, Name: call.Function.Name, Arguments: args})
 		cancel()
 		if err != nil {

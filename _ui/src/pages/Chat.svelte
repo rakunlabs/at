@@ -1430,7 +1430,7 @@
   // ─── Workbench config round-trip ───
 
   function currentConfig(): Record<string, unknown> {
-    const { model, system_prompt, reasoning_effort, mcp_code_mode, developer_tools, max_iterations, ...setup } = currentSetup();
+    const { model, system_prompt, reasoning_effort, mcp_code_mode, developer_tools, background, max_iterations, ...setup } = currentSetup();
     return {
       // Preserved, not offered: a conversation saved before direct MCP URLs
       // were removed keeps its record instead of having it rewritten away.
@@ -1442,11 +1442,11 @@
       mcp_code_mode,
       ...(developer_tools ? { developer_tools } : {}),
       ...(max_iterations ? { max_iterations } : {}),
+      ...(background ? { background } : {}),
       // Per conversation: presets and account defaults never carry these.
       ...(developerProject ? { developer_project: developerProject } : {}),
       ...(developerApprovals.length ? { developer_approvals: [...developerApprovals] } : {}),
       ...(developerMode !== 'ask' ? { developer_mode: developerMode } : {}),
-      ...(backgroundMode ? { background: true } : {}),
       ...(warmCache ? { warm_cache: true } : {}),
       ...(appliedPresetId ? { preset_id: appliedPresetId } : {}),
     };
@@ -1477,6 +1477,9 @@
     selectedMCPSetNames = [...setup.mcp_sets];
     mcpCodeMode = setup.mcp_code_mode;
     developerTools = setup.developer_tools;
+    // A setup saved with a server model may meet a local one here; such a
+    // turn cannot leave the browser, so background stays off.
+    backgroundMode = setup.background && !backgroundBlockedBy;
     maxIterations = setup.max_iterations;
     selectedSkillNames = [...setup.skills];
     enabledBuiltinTools = [...setup.builtin_tools];
@@ -2177,6 +2180,7 @@
       frontend_tools: [...enabledFrontendTools],
       mcp_code_mode: mcpCodeMode,
       developer_tools: developerTools,
+      background: backgroundMode,
       max_iterations: maxIterations,
     });
   }
@@ -4696,7 +4700,8 @@
   function setBackgroundMode(on: boolean) {
     if (on && backgroundBlockedBy) { addToast(backgroundBlockedBy, 'warn'); return; }
     backgroundMode = on;
-    scheduleSettingsSave();
+    // Part of the setup: remembered for new chats and carried by presets.
+    workbenchChanged();
     // A question a run left open belongs to background mode.
     if (on) offerStoredQuestion(); else clearStoredQuestion();
   }

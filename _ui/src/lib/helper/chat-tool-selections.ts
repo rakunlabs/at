@@ -76,6 +76,7 @@ export function normalizeWorkbenchSetup(input: PlaygroundDefaults | Record<strin
     // On unless explicitly turned off.
     mcp_code_mode: input.mcp_code_mode !== false,
     developer_tools: input.developer_tools === true,
+    background: input.background === true,
     max_iterations: normalizeMaxIterations(input.max_iterations),
   };
 }
@@ -106,5 +107,6 @@ export function workbenchSetupsEqual(left: WorkbenchSetup, right: WorkbenchSetup
     && sameSelection(left.frontend_tools, right.frontend_tools)
     && left.mcp_code_mode === right.mcp_code_mode
     && left.developer_tools === right.developer_tools
+    && left.background === right.background
     && left.max_iterations === right.max_iterations;
 }
