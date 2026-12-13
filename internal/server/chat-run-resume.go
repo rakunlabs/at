@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -40,7 +41,27 @@ const (
 	chatRunResumeNote = "[The server restarted while you were working on this. Continue the task from where you left off; tool calls that were cut off are marked as interrupted — check their effect before repeating them.]"
 	// chatRunRestartInterruptedResult answers a tool call the restart cut off.
 	chatRunRestartInterruptedResult = "Interrupted: the server restarted while this tool was running (possibly because of this very command, e.g. a deploy). It may or may not have taken effect; check before repeating it."
+	// chatRunShutdownWait bounds how long a shutdown waits for background
+	// runs to save and release the conversation.
+	chatRunShutdownWait = 10 * time.Second
+	// chatRunResumeWait bounds how long a resume waits for the previous
+	// process's receipt to be released or go stale (a killed process never
+	// releases it; it goes stale after service.PlaygroundRunStaleAfter).
+	chatRunResumeWait = 90 * time.Second
 )
+
+// waitChatRuns waits until no background run handler is left on this
+// replica, or the limit passes.
+func (s *Server) waitChatRuns(limit time.Duration) {
+	deadline := time.Now().Add(limit)
+	for s.liveChatRunCount.Load() > 0 {
+		if time.Now().After(deadline) {
+			slog.Warn("chats: shutdown did not wait for every background run", "running", s.liveChatRunCount.Load())
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
 
 // resumeInterruptedChatRuns starts the runs a previous shutdown cut short.
 // Called once at startup, after the routes are ready.
@@ -62,11 +83,14 @@ func (s *Server) resumeInterruptedChatRuns(ctx context.Context) {
 			return
 		}
 		for _, resume := range resumes {
-			if err := s.resumeChatRun(ctx, resume); err != nil {
-				slog.Warn("chats: background run not resumed", "conversation", resume.ConversationID, "error", err)
-			} else {
-				slog.Info("chats: background run resumed after restart", "conversation", resume.ConversationID)
-			}
+			// Each waits for its own conversation's receipt independently.
+			go func() {
+				if err := s.resumeChatRun(ctx, resume); err != nil {
+					slog.Warn("chats: background run not resumed", "conversation", resume.ConversationID, "error", err)
+				} else {
+					slog.Info("chats: background run resumed after restart", "conversation", resume.ConversationID)
+				}
+			}()
 		}
 	}()
 }
@@ -105,11 +129,59 @@ func (s *Server) resumeChatRun(ctx context.Context, resume service.PlaygroundRun
 	}
 	base = identity.WithContext(base, &identity.Identity{Subject: provenance.UserID, Roles: roles})
 	base = service.WithAccessPrincipal(base, live)
+	// The previous process may not have released the conversation (it was
+	// killed, or its store closed first). Starting now would be refused as
+	// busy and the request, already taken, would be lost — the run silently
+	// never resumed. Wait until no live run holds it.
+	if err := s.waitResumableRun(ctx, resume); err != nil {
+		return err
+	}
 	if !s.startResumeRun(base, provenance.UserID, provenance.WorkspaceID, resume.ConversationID) {
 		return fmt.Errorf("could not start the run")
 	}
 	return nil
 }
+
+// errChatRunLiveElsewhere: the conversation's run is alive (another replica
+// keeps renewing it), so it was not cut short and needs no resume.
+var errChatRunLiveElsewhere = errors.New("the run is still alive on another replica")
+
+// waitResumableRun waits until the conversation has no live run: released,
+// or stale because its process died. A receipt that keeps being renewed
+// belongs to a run alive on another replica, which needs no resume.
+func (s *Server) waitResumableRun(ctx context.Context, resume service.PlaygroundRunResume) error {
+	runs, ok := s.store.(service.PlaygroundRunStorer)
+	if !ok {
+		return nil
+	}
+	deadline := time.Now().Add(chatRunResumeWait)
+	firstHeartbeat := ""
+	for {
+		run, err := runs.GetPlaygroundRun(ctx, resume.OwnerUserID, resume.ConversationID)
+		if err != nil {
+			return err
+		}
+		if run == nil || run.Stale {
+			return nil
+		}
+		if firstHeartbeat == "" {
+			firstHeartbeat = run.HeartbeatAt
+		} else if run.HeartbeatAt != firstHeartbeat {
+			return errChatRunLiveElsewhere
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the conversation is still held by run %s", run.ID)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(chatRunResumePoll):
+		}
+	}
+}
+
+// chatRunResumePoll is how often a resume checks the previous receipt.
+var chatRunResumePoll = 2 * time.Second
 
 func (s *Server) startResumeRun(base context.Context, owner, workspaceID, conversationID string) bool {
 	body := `{"trigger":"` + chatRunTriggerResume + `"}`

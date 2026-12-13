@@ -253,6 +253,10 @@ type Server struct {
 
 	// Active chat turns can be cancelled when their workspace is deleted.
 	activeChatTurns sync.Map
+	// liveChatRunCount counts background run handlers on this replica, so a
+	// shutdown waits for them to save and release their receipt before the
+	// process exits (waitChatRuns).
+	liveChatRunCount atomic.Int64
 	// Active native coding-session requests, keyed by session ID.
 	// Messages added to running Sessions turns ("steer").
 	steering *runSteering
@@ -1644,7 +1648,12 @@ func (s *Server) Start(ctx context.Context) error {
 	s.webhookListeners.Reload(ctx)
 	context.AfterFunc(ctx, s.webhookListeners.Close)
 
-	return s.server.StartWithContext(ctx, net.JoinHostPort(s.config.Host, s.config.Port))
+	err := s.server.StartWithContext(ctx, net.JoinHostPort(s.config.Host, s.config.Port))
+	// Background runs are detached from their requests; the shutdown has
+	// cancelled them. Let them save and release their receipt while the
+	// store is still open, so the next process can resume them at once.
+	s.waitChatRuns(chatRunShutdownWait)
+	return err
 }
 
 // ensureTaskWorkspaceBase makes sure the per-task workspace root exists and is

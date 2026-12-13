@@ -444,6 +444,60 @@ func TestChatBackgroundRunResumesMidToolCall(t *testing.T) {
 	}
 }
 
+// TestChatBackgroundRunResumeWaitsForReceipt: the previous process had not
+// released the conversation when the new one took the resume request (its
+// store closed before the run could release, or it was killed). The resume
+// used to be refused as busy, logged as "resumed" and silently lost; it
+// must wait for the receipt to be released (or go stale) and then continue.
+func TestChatBackgroundRunResumeWaitsForReceipt(t *testing.T) {
+	p := &chatRunProvider{responses: []*service.LLMResponse{
+		{Content: "continued once the old receipt was gone", FinishReason: "stop", Finished: true},
+	}}
+	s, tokens, c := chatRunFixture(t, p)
+	agents, ok := s.chatAgentStore()
+	runs, ok2 := s.store.(service.PlaygroundRunStorer)
+	if !ok || !ok2 || s.authSettings == nil {
+		t.Skip("resume needs the postgres store and native auth settings")
+	}
+	oldPoll := chatRunResumePoll
+	chatRunResumePoll = 50 * time.Millisecond
+	t.Cleanup(func() { chatRunResumePoll = oldPoll })
+
+	runID := startedRunProvenance(t, s, tokens[0], c.ID)
+	// The old process's run still holds a fresh receipt.
+	if err := runs.AcquirePlaygroundRun(t.Context(), c.OwnerUserID, c.ID, "old-process-run", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := agents.MarkPlaygroundRunResume(t.Context(), c.OwnerUserID, c.ID, runID); err != nil {
+		t.Fatal(err)
+	}
+	resumes, _ := agents.TakePlaygroundRunResumes(t.Context(), time.Hour, 0)
+	if len(resumes) != 1 {
+		t.Fatalf("resume request: %+v", resumes)
+	}
+	resumed := make(chan error, 1)
+	go func() { resumed <- s.resumeChatRun(t.Context(), resumes[0]) }()
+	time.Sleep(300 * time.Millisecond)
+	// The old process finally releases it.
+	if err := runs.ReleasePlaygroundRun(t.Context(), c.OwnerUserID, c.ID, "old-process-run"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-resumed; err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		stored := playgroundMessages(t, playgroundRequest(s, tokens[0], "GET", "/"+c.ID+"/messages", ""))
+		if stored[len(stored)-1].Data["content"] == "continued once the old receipt was gone" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("resume was lost while the old receipt was held: %+v", stored)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // startedRunProvenance runs the conversation once so a real execution
 // provenance (with the person's session) exists, and returns its run ID.
 func startedRunProvenance(t *testing.T, s *Server, token, conversationID string) string {

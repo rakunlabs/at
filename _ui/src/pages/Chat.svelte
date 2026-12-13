@@ -139,7 +139,7 @@
   } from '@/lib/api/media';
   import ConversationList from '@/lib/components/playground/ConversationList.svelte';
   import ShareDialog from '@/lib/components/playground/ShareDialog.svelte';
-  import { X, Check, SquareTerminal, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight } from 'lucide-svelte';
+  import { X, Check, SquareTerminal, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight, CornerDownLeft } from 'lucide-svelte';
   import { onDestroy, untrack, tick } from 'svelte';
   import { push, router } from 'svelte-spa-router';
   import { callDeveloperTool, listDeveloperTools, type DeveloperInstructions, type DeveloperToolDef } from '@/lib/api/developer-spaces';
@@ -4772,8 +4772,10 @@
           await attachBackgroundRun(id, generation);
           return;
         }
-        // Reachable and nothing runs: either it finished, or it will not resume.
-        if (attempt >= 4) return;
+        // Reachable and nothing runs: either it finished, or it will not
+        // resume. A killed process's receipt goes stale only after 60 s, and
+        // the server waits for that before resuming, so keep looking ~75 s.
+        if (attempt >= 24) return;
       }
     } finally {
       followingResume = false;
@@ -7007,8 +7009,8 @@
             disabled={(!userInput.trim() && pendingImages.length === 0) || !selectedModel || models.length === 0 || chatRecording || chatTranscribing || loadingTools}
             title="Send (Enter) — Shift+Enter for a new line"
             aria-label="Send message"
-            class="shrink-0 text-accent hover:underline underline-offset-4 disabled:text-dark-text-faint disabled:no-underline focus-visible:outline-1 focus-visible:outline-accent"
-          >↵</button>
+            class="shrink-0 inline-flex items-center text-accent hover:opacity-80 disabled:text-dark-text-faint disabled:hover:opacity-100 focus-visible:outline-1 focus-visible:outline-accent"
+          ><CornerDownLeft size={15} aria-hidden="true" /></button>
         {/if}
       </div>
     </div>

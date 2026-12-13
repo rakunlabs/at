@@ -102,6 +102,9 @@ func (s *Server) ChatRunAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
+	// A shutdown waits for this handler to save and release (waitChatRuns).
+	s.liveChatRunCount.Add(1)
+	defer s.liveChatRunCount.Add(-1)
 	store, owner := s.playgroundAccess(w, r)
 	if store == nil {
 		return

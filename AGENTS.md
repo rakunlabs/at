@@ -1806,9 +1806,20 @@ transcript. A tool call still open when the restart hit (typically the very
 command that ran the deploy) is closed with `chatRunRestartInterruptedResult`
 — a resumed run never takes it for a question waiting for the person, since a
 run that stops to wait ends normally and leaves no resume request (this was
-the bug that made the deploying chat go silent after the swap). A page
+the bug that made the deploying chat go silent after the swap). The old
+process usually still holds the conversation's run receipt when the new one
+takes the request: `into` cancels the context and returns, the store closes,
+and the cancelled run never gets to release it. Starting the resumed run then
+was refused as busy, yet logged as "resumed" — the request was already taken,
+so the run was silently lost (seen on the server after 2a3d7b5's own deploy).
+Now `Server.Start` waits up to `chatRunShutdownWait` for run handlers
+(`liveChatRunCount`) to save and release before returning, and each resume
+waits (`waitResumableRun`, up to `chatRunResumeWait`) until the receipt is
+released or stale; a receipt that keeps renewing belongs to a run alive on
+another replica and is left alone. A page
 left open re-attaches to it (`followResumedRun`). Regressions:
-`TestChatBackgroundRunResumesAfterRestart`, `TestChatBackgroundRunResumesMidToolCall`, `TestChatBackgroundRunStopIsNotResumed`,
+`TestChatBackgroundRunResumesAfterRestart`, `TestChatBackgroundRunResumesMidToolCall`,
+`TestChatBackgroundRunResumeWaitsForReceipt`, `TestChatBackgroundRunStopIsNotResumed`,
 `TestPlaygroundRunResume`.
 
 Messages written while a background run works are queued on the server
