@@ -10,10 +10,11 @@ export const pwa = $state({
 });
 
 export function initializePWA() {
-  const standalone = window.matchMedia('(display-mode: standalone)');
-  const syncDisplay = () => { pwa.installed = standalone.matches || (navigator as Navigator & { standalone?: boolean }).standalone === true; };
+  // The manifest asks for fullscreen; browsers without it fall back to standalone.
+  const appModes = ['fullscreen', 'standalone'].map(mode => window.matchMedia(`(display-mode: ${mode})`));
+  const syncDisplay = () => { pwa.installed = appModes.some(m => m.matches) || (navigator as Navigator & { standalone?: boolean }).standalone === true; };
   syncDisplay();
-  standalone.addEventListener('change', syncDisplay);
+  for (const m of appModes) m.addEventListener('change', syncDisplay);
   pwa.offline = !navigator.onLine;
   window.addEventListener('offline', () => { pwa.offline = true; });
   window.addEventListener('online', () => { pwa.offline = false; });

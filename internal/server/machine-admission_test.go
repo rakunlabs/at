@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -355,5 +356,91 @@ func TestBotMachineCredentialsDoNotDependOnSecretDTOGrants(t *testing.T) {
 	// an external Telegram/Discord request.
 	if err := f.s.startBotFromConfig(t.Context(), dto); err == nil || f.s.isBotRunning(bot.ID) {
 		t.Fatalf("failed adapter remained running: %v", err)
+	}
+}
+
+// TestBotStartRetriesAfterPlatformOutage: Telegram answered 502 when the
+// server started (it did right after a deploy), which used to leave the bot
+// stopped until someone pressed Start. The start is now retried and the bot
+// comes up once Telegram answers; a refused token (401) is not retried.
+func TestBotStartRetriesAfterPlatformOutage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		failStatus int
+		wantRetry  bool
+	}{
+		{"outage is retried", http.StatusBadGateway, true},
+		{"refused token is not", http.StatusUnauthorized, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var getMe atomic.Int32
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/getMe"):
+					if getMe.Add(1) <= 2 {
+						w.WriteHeader(tc.failStatus)
+						fmt.Fprintf(w, `{"ok":false,"error_code":%d,"description":"%s"}`, tc.failStatus, http.StatusText(tc.failStatus))
+						return
+					}
+					_, _ = w.Write([]byte(`{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"T","username":"retry_bot"}}`))
+				case strings.HasSuffix(r.URL.Path, "/getUpdates"):
+					select {
+					case <-r.Context().Done():
+					case <-time.After(200 * time.Millisecond):
+					}
+					_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
+				default:
+					_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+				}
+			}))
+			defer api.Close()
+			oldEndpoint, oldRetries := telegramAPIEndpoint, botStartRetries
+			telegramAPIEndpoint = api.URL + "/bot%s/%s"
+			botStartRetries = []time.Duration{20 * time.Millisecond, 20 * time.Millisecond, 20 * time.Millisecond}
+			t.Cleanup(func() { telegramAPIEndpoint, botStartRetries = oldEndpoint, oldRetries })
+
+			f := newMachineFixture(t)
+			member, err := f.store.CreateAuthUser(t.Context(), service.AuthUser{Username: "bot-runner"}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.SetWorkspaceMember(f.ctx, service.WorkspaceMembership{WorkspaceID: f.workspace, UserID: member.ID, Role: "member", Status: "active"}); err != nil {
+				t.Fatal(err)
+			}
+			bot, err := f.store.CreateBotConfig(f.ctx, service.BotConfig{Name: "retry", Platform: "telegram", Token: "123:abc", Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.saveRuntimeBinding(f.ctx, "bot", bot.ID, false, member.ID); err != nil {
+				t.Fatal(err)
+			}
+			bound, err := f.s.ResumeRuntimeSubject(t.Context(), "bot", bot.ID, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dto, err := f.store.GetBotConfig(bound, bot.ID)
+			if err != nil || dto == nil {
+				t.Fatalf("bot config: %+v %v", dto, err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			defer f.s.stopBot(bot.ID)
+			f.s.startBotWithRetry(ctx, bound, dto)
+
+			deadline := time.Now().Add(5 * time.Second)
+			for !f.s.isBotRunning(bot.ID) && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if tc.wantRetry {
+				if !f.s.isBotRunning(bot.ID) || getMe.Load() != 3 {
+					t.Fatalf("bot not started after the outage: running=%v getMe=%d", f.s.isBotRunning(bot.ID), getMe.Load())
+				}
+				return
+			}
+			if f.s.isBotRunning(bot.ID) || getMe.Load() != 1 {
+				t.Fatalf("refused token was retried: running=%v getMe=%d", f.s.isBotRunning(bot.ID), getMe.Load())
+			}
+		})
 	}
 }

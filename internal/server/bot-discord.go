@@ -66,7 +66,7 @@ func (s *Server) startDiscordBot(ctx context.Context, botID string, cfg *config.
 	})
 
 	if err := dg.Open(); err != nil {
-		return fmt.Errorf("discord bot connection failed: %w", err)
+		return fmt.Errorf("discord bot connection failed: %w", botConnectError(err))
 	}
 
 	slog.Info("discord bot started", "user", dg.State.User.Username)

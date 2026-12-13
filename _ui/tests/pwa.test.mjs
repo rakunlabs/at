@@ -59,7 +59,9 @@ test('navigation remains actionable if the offline cache has been evicted', asyn
 
 test('manifest stays in the deployment scope and ships correctly sized PNG icons', async () => {
   const manifest = JSON.parse(await readFile(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
-  assert.equal(manifest.display, 'standalone');
+  // Installed on Android it hides the status and navigation bars too.
+  assert.equal(manifest.display, 'fullscreen');
+  assert.deepEqual(manifest.display_override, ['fullscreen', 'standalone']);
   for (const path of [manifest.id, manifest.scope, manifest.start_url, ...manifest.shortcuts.map(s => s.url)]) {
     assert.ok(new URL(path, 'https://at.example/at/').href.startsWith('https://at.example/at/'));
   }

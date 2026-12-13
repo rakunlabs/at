@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -170,10 +171,87 @@ func (s *Server) startBotsFromDB(ctx context.Context) {
 		if !bot.Enabled || bot.Token == "" {
 			continue
 		}
-		if err := s.startBotFromConfig(bound, bot); err != nil {
-			slog.Error("failed to start bot", "bot_id", bot.ID, "error", err)
-		}
+		s.startBotWithRetry(ctx, bound, bot)
 	}
+}
+
+// errBotConnect marks a failure to reach the platform (Telegram, Discord)
+// while starting a bot, as opposed to a refused token or a missing binding.
+var errBotConnect = errors.New("platform unreachable")
+
+// telegramAPIEndpoint is the Bot API address (tests point it at a stub).
+var telegramAPIEndpoint = tgbotapi.APIEndpoint
+
+// botConnectError wraps a platform connection error so startup can tell a
+// transient outage from a credential the platform refused. Telegram reports
+// a bad token as 401 and a deleted bot as 404; those are not retried.
+func botConnectError(err error) error {
+	// The Telegram client returns *Error; accept the value form as well.
+	code := 0
+	var ptr *tgbotapi.Error
+	var val tgbotapi.Error
+	switch {
+	case errors.As(err, &ptr) && ptr != nil:
+		code = ptr.Code
+	case errors.As(err, &val):
+		code = val.Code
+	}
+	if code == 401 || code == 404 {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errBotConnect, err)
+}
+
+// botStartRetries are the waits before each new attempt to start a bot the
+// platform could not be reached for at startup (about 10 minutes in all). A
+// brief outage (a 502 from Telegram during a deploy) used to leave the bot
+// stopped until someone pressed Start.
+var botStartRetries = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 3 * time.Minute, 3 * time.Minute}
+
+// startBotWithRetry starts a bot at startup. A platform outage is retried in
+// the background; other failures (no Run as account, refused token) are
+// logged once, as before. A retry stops when the server shuts down, the bot
+// was started some other way, or it was disabled meanwhile.
+func (s *Server) startBotWithRetry(ctx, bound context.Context, bot *service.BotConfig) {
+	err := s.startBotFromConfig(bound, bot)
+	if err == nil {
+		return
+	}
+	if !errors.Is(err, errBotConnect) {
+		slog.Error("failed to start bot", "bot_id", bot.ID, "error", err)
+		return
+	}
+	slog.Warn("bot start failed, retrying", "bot_id", bot.ID, "error", err)
+	go func() {
+		for i, wait := range botStartRetries {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			if s.isBotRunning(bot.ID) {
+				return
+			}
+			current, err := s.botConfigStore.GetBotConfig(bound, bot.ID)
+			if err != nil || current == nil || !current.Enabled || current.Token == "" {
+				return
+			}
+			err = s.startBotFromConfig(bound, current)
+			if err == nil {
+				slog.Info("bot started after retry", "bot_id", bot.ID, "attempt", i+2)
+				return
+			}
+			if !errors.Is(err, errBotConnect) {
+				slog.Error("failed to start bot", "bot_id", bot.ID, "error", err)
+				return
+			}
+			if i == len(botStartRetries)-1 {
+				slog.Error("failed to start bot; press Start on the Bots page once the platform is reachable", "bot_id", bot.ID, "attempts", i+2, "error", err)
+				return
+			}
+			slog.Warn("bot start failed, retrying", "bot_id", bot.ID, "attempt", i+2, "error", err)
+		}
+	}()
 }
 
 // runningBot tracks a running bot instance with its cancel function.

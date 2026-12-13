@@ -747,9 +747,9 @@ func (s *Server) findOrCreateTelegramTaskSession(ctx context.Context, task *serv
 
 // startTelegramBot starts a Telegram bot that routes messages to the agentic loop.
 func (s *Server) startTelegramBot(ctx context.Context, botID string, cfg *config.TelegramBotConfig) error {
-	bot, err := tgbotapi.NewBotAPI(cfg.Token)
+	bot, err := tgbotapi.NewBotAPIWithAPIEndpoint(cfg.Token, telegramAPIEndpoint)
 	if err != nil {
-		return fmt.Errorf("telegram bot connection failed: %w", err)
+		return fmt.Errorf("telegram bot connection failed: %w", botConnectError(err))
 	}
 
 	slog.Info("telegram bot started", "user", bot.Self.UserName)

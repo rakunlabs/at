@@ -1,10 +1,14 @@
 package server
 
 import (
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
 func TestExtractMediaFiles(t *testing.T) {
@@ -274,5 +278,30 @@ func TestAtoiSafe(t *testing.T) {
 				t.Errorf("atoiSafe(%q) = %d, want %d", c.in, got, c.want)
 			}
 		})
+	}
+}
+
+// TestBotConnectErrorRetries: a platform outage at startup (Telegram's 502
+// during a deploy, a network error) is retried; a token the platform
+// refused (401) or a deleted bot (404) is not.
+func TestBotConnectErrorRetries(t *testing.T) {
+	cases := []struct {
+		err   error
+		retry bool
+	}{
+		{&tgbotapi.Error{Code: 502, Message: "Bad Gateway"}, true},
+		{tgbotapi.Error{Code: 429, Message: "Too Many Requests"}, true},
+		{errors.New("dial tcp: i/o timeout"), true},
+		{&tgbotapi.Error{Code: 401, Message: "Unauthorized"}, false},
+		{tgbotapi.Error{Code: 404, Message: "Not Found"}, false},
+	}
+	for _, c := range cases {
+		wrapped := fmt.Errorf("telegram bot connection failed: %w", botConnectError(c.err))
+		if got := errors.Is(wrapped, errBotConnect); got != c.retry {
+			t.Errorf("%v: retry = %v, want %v", c.err, got, c.retry)
+		}
+		if !strings.Contains(wrapped.Error(), c.err.Error()) {
+			t.Errorf("%v: cause lost in %q", c.err, wrapped)
+		}
 	}
 }
