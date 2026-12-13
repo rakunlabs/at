@@ -351,8 +351,15 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"GET", "/chats/subagents/agents", "models.use", "", ""},
 		{"POST", "/chats/subagents/link", "models.use", "", ""},
 		{"POST", "/chats/subagents/reported", "models.use", "", ""},
+		{"POST", "/chats/subagents/claim", "models.use", "", ""},
 		{"GET", "/chats/subagents/{id}", "models.use", "", ""},
 		{"DELETE", "/chats/subagents/{id}", "models.use", "", ""},
+		// List activity and agent messages between one owner's chats: the
+		// handlers scope every read and write by the conversation's owner.
+		{"GET", "/chats/activity", "models.use", "", ""},
+		{"POST", "/chats/conversations/{id}/seen", "models.use", "", ""},
+		{"POST", "/chats/conversations/{id}/inbox", "models.use", "", ""},
+		{"POST", "/chats/conversations/{id}/agent-tool", "models.use", "", ""},
 		// The Playground's tool plane. These endpoints dispatch server-side
 		// tools for a browser-driven loop, so they ride the same `models.use`
 		// entry capability as the Playground itself; what a caller may actually

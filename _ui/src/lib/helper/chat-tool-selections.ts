@@ -16,18 +16,45 @@ export function normalizeChatToolSelections(builtin: string[], frontend: string[
 export interface WorkbenchSetup extends Required<PlaygroundDefaults> {}
 
 /** Step budget of a turn without a setting; the server uses the same values. */
-export const CHAT_DEFAULT_MAX_ITERATIONS = 40;
+export const CHAT_DEFAULT_MAX_ITERATIONS = 60;
 export const CHAT_MAX_ITERATIONS_CEILING = 240;
+/**
+ * Stored value for "no step limit". 0 (or absent) is "default", so the
+ * workbench maps an entered 0 to this value. Mirrors ChatUnlimitedMaxIterations.
+ */
+export const CHAT_UNLIMITED_MAX_ITERATIONS = -1;
 
-/** 0 means "default"; anything else is clamped to 1..ceiling. */
+/** 0 means "default", -1 "unlimited"; anything else is clamped to 1..ceiling. */
 export function normalizeMaxIterations(value: unknown): number {
   const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : 0;
+  if (n === CHAT_UNLIMITED_MAX_ITERATIONS) return CHAT_UNLIMITED_MAX_ITERATIONS;
   if (!Number.isFinite(n) || n <= 0) return 0;
   return Math.min(Math.floor(n), CHAT_MAX_ITERATIONS_CEILING) || 0;
 }
 
+/**
+ * The workbench field: empty is "default", 0 is "no limit", a number is the
+ * limit. Returns the stored value.
+ */
+export function maxIterationsFromInput(value: string): number {
+  const text = value.trim();
+  if (!text) return 0;
+  const n = Number(text);
+  if (n === 0) return CHAT_UNLIMITED_MAX_ITERATIONS;
+  return normalizeMaxIterations(n);
+}
+
+/** The text the workbench field shows for a stored value. */
+export function maxIterationsInput(value: number): string {
+  if (value === CHAT_UNLIMITED_MAX_ITERATIONS) return '0';
+  return value > 0 ? String(value) : '';
+}
+
+/** The budget a turn uses; Infinity when there is no limit. */
 export function effectiveMaxIterations(value: number): number {
-  return normalizeMaxIterations(value) || CHAT_DEFAULT_MAX_ITERATIONS;
+  const n = normalizeMaxIterations(value);
+  if (n === CHAT_UNLIMITED_MAX_ITERATIONS) return Infinity;
+  return n || CHAT_DEFAULT_MAX_ITERATIONS;
 }
 
 function names(value: unknown): string[] {

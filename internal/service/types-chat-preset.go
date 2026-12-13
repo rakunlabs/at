@@ -44,29 +44,39 @@ type ChatWorkbenchSetup struct {
 	// Preserve an explicit empty selection; nil means use the UI defaults.
 	FrontendTools []string `json:"frontend_tools,omitzero"`
 	// MaxIterations bounds the model/tool steps of one Chats turn, in the
-	// browser loop and in background runs. 0 means ChatDefaultMaxIterations.
+	// browser loop and in background runs. 0 (absent) means
+	// ChatDefaultMaxIterations; ChatUnlimitedMaxIterations (-1, entered as 0
+	// in the workbench) means no step limit.
 	MaxIterations int `json:"max_iterations,omitempty"`
 }
 
 const (
 	// ChatDefaultMaxIterations is the step budget of a Chats turn that sets none.
-	ChatDefaultMaxIterations = 40
+	ChatDefaultMaxIterations = 60
 	// ChatMaxIterationsCeiling matches the agent loops' platform ceiling
-	// (loopgov.DefaultMaxIterCeiling).
+	// (loopgov.DefaultMaxIterCeiling). It caps explicit numbers only.
 	ChatMaxIterationsCeiling = 240
+	// ChatUnlimitedMaxIterations is the stored value for "no step limit". 0
+	// already means "default" in saved setups, so unlimited needs its own value.
+	ChatUnlimitedMaxIterations = -1
 )
 
-// ValidateChatMaxIterations accepts 0 (default) through the ceiling.
+// ValidateChatMaxIterations accepts -1 (unlimited), 0 (default) and 1 through
+// the ceiling.
 func ValidateChatMaxIterations(n int) error {
-	if n < 0 || n > ChatMaxIterationsCeiling {
-		return fmt.Errorf("max_iterations must be between 0 and %d", ChatMaxIterationsCeiling)
+	if n < ChatUnlimitedMaxIterations || n > ChatMaxIterationsCeiling {
+		return fmt.Errorf("max_iterations must be -1 (unlimited), 0 (default) or 1 to %d", ChatMaxIterationsCeiling)
 	}
 	return nil
 }
 
-// EffectiveChatMaxIterations resolves a stored value to the budget a turn uses.
+// EffectiveChatMaxIterations resolves a stored value to the budget a turn
+// uses; 0 means unlimited. An unlimited turn is still bounded by Stop and,
+// in background runs, by chatRunMaxDuration.
 func EffectiveChatMaxIterations(n int) int {
 	switch {
+	case n == ChatUnlimitedMaxIterations:
+		return 0
 	case n <= 0:
 		return ChatDefaultMaxIterations
 	case n > ChatMaxIterationsCeiling:
@@ -74,6 +84,15 @@ func EffectiveChatMaxIterations(n int) int {
 	default:
 		return n
 	}
+}
+
+// ChatSubagentMaxIterations is the budget of a subagent started from a turn:
+// the turn's own, but never unlimited — an agent loop always has a ceiling.
+func ChatSubagentMaxIterations(n int) int {
+	if effective := EffectiveChatMaxIterations(n); effective > 0 {
+		return effective
+	}
+	return ChatMaxIterationsCeiling
 }
 
 // ChatPreset is one named setup. Unlike the singleton default — which only

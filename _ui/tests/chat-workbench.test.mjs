@@ -9,7 +9,7 @@ const helperSource = await readFile(new URL('../src/lib/helper/chat-tool-selecti
 const code = ts.transpileModule(helperSource, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
 }).outputText;
-const { initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, workbenchSetupsEqual } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+const { initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, workbenchSetupsEqual, maxIterationsFromInput, maxIterationsInput, effectiveMaxIterations } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 
 test('shipped setup enables whoami and copies browser defaults', () => {
   const frontend = ['question'];
@@ -76,5 +76,19 @@ test('max_iterations is normalized and part of setup equality', () => {
   assert.equal(normalizeWorkbenchSetup({ max_iterations: 9999 }).max_iterations, 240);
   assert.equal(normalizeWorkbenchSetup({ max_iterations: -3 }).max_iterations, 0);
   assert.equal(normalizeWorkbenchSetup({ max_iterations: 'x' }).max_iterations, 0);
+  // -1 is "no limit" and survives a round trip through the saved setup.
+  assert.equal(normalizeWorkbenchSetup({ max_iterations: -1 }).max_iterations, -1);
   assert.equal(workbenchSetupsEqual(normalizeWorkbenchSetup({ max_iterations: 30 }), normalizeWorkbenchSetup({})), false);
+});
+
+test('the step field: empty is the default 60, 0 is no limit', () => {
+  assert.equal(maxIterationsFromInput(''), 0);
+  assert.equal(effectiveMaxIterations(maxIterationsFromInput('')), 60);
+  assert.equal(maxIterationsFromInput('0'), -1);
+  assert.equal(effectiveMaxIterations(maxIterationsFromInput('0')), Infinity);
+  assert.equal(maxIterationsInput(-1), '0');
+  assert.equal(maxIterationsInput(0), '');
+  assert.equal(maxIterationsFromInput('75'), 75);
+  assert.equal(maxIterationsInput(75), '75');
+  assert.equal(maxIterationsFromInput('9999'), 240);
 });

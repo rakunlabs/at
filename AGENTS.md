@@ -1596,9 +1596,14 @@ Tool discovery waits for catalogs and discards stale results. Regression:
 `_ui/tests/chat-workbench.test.mjs`.
 
 **Step budget** (`ChatWorkbenchSetup.MaxIterations`, `max_iterations`;
-workbench → Chat tools → *Max tool steps per answer*). It is part of the
+workbench → Assistant tools → *Max tool steps per answer*). It is part of the
 setup, so it is saved in the conversation config, presets and account
-defaults. `0` means `service.ChatDefaultMaxIterations` (40). Values above
+defaults. `0` (an empty field) means `service.ChatDefaultMaxIterations` (60).
+Entering `0` in the field stores `-1` (`ChatUnlimitedMaxIterations`): no step
+limit, for set-ups meant to run overnight; the turn ends when the model
+answers, on Stop, or (background runs) at `chatRunMaxDuration`. Subagents of
+an unlimited turn still get the 240 ceiling (`ChatSubagentMaxIterations`).
+Values above
 `ChatMaxIterationsCeiling` (240, the loopgov ceiling) are refused on save and
 clamped at use. The browser loop snapshots the value per turn, background runs
 read it from the stored config, and the workflow builder's chat panel uses the

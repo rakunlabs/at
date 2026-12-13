@@ -39,7 +39,14 @@ func TestChatMaxIterations(t *testing.T) {
 		{"custom", 50, false, 50},
 		{"ceiling", ChatMaxIterationsCeiling, false, ChatMaxIterationsCeiling},
 		{"above ceiling", ChatMaxIterationsCeiling + 1, true, ChatMaxIterationsCeiling},
-		{"negative", -1, true, ChatDefaultMaxIterations},
+		{"unlimited", ChatUnlimitedMaxIterations, false, 0},
+		{"below unlimited", -2, true, ChatDefaultMaxIterations},
+	}
+	if ChatDefaultMaxIterations != 60 {
+		t.Fatalf("default step budget = %d", ChatDefaultMaxIterations)
+	}
+	if got := ChatSubagentMaxIterations(ChatUnlimitedMaxIterations); got != ChatMaxIterationsCeiling {
+		t.Fatalf("an unlimited turn's subagent gets %d steps", got)
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

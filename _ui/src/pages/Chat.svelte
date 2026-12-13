@@ -28,7 +28,7 @@
   import { listBuiltinTools, callBuiltinTool, runSkill, waitSkillRun, type BuiltinToolDef, type CodeModeSelection, type SkillRunStatus, type SkillRunArtifact } from '@/lib/api/mcp';
   import BuiltinToolPicker from '@/lib/components/BuiltinToolPicker.svelte';
   import { builtinDisabledBy } from '@/lib/helper/builtin-tools';
-  import { CHAT_DEFAULT_MAX_ITERATIONS, CHAT_MAX_ITERATIONS_CEILING, effectiveMaxIterations, normalizeMaxIterations, isChatTodoTool, initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, workbenchSetupsEqual, type WorkbenchSetup } from '@/lib/helper/chat-tool-selections';
+  import { CHAT_DEFAULT_MAX_ITERATIONS, CHAT_MAX_ITERATIONS_CEILING, effectiveMaxIterations, maxIterationsFromInput, maxIterationsInput, isChatTodoTool, initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, workbenchSetupsEqual, type WorkbenchSetup } from '@/lib/helper/chat-tool-selections';
   import { createDebouncedSave } from '@/lib/helper/debounced-save';
   import { createChatTurnLifecycle, runChatIterations, type ChatTurn } from '@/lib/helper/chat-turn';
   import { ESC_CONFIRM_MS, INTERRUPTED_TOOL_RESULT, escapeConfirms, isEmptyAssistant, queuedMessage, queuedPreview, takeQueued, unansweredToolCalls, userMessageContent, type QueuedChatMessage } from '@/lib/helper/chat-queue';
@@ -1226,21 +1226,31 @@
    */
   let chatActivity = $state<ChatActivity>(EMPTY_ACTIVITY);
   let activityTimer: ReturnType<typeof setTimeout> | undefined;
+  let activityInFlight = false;
   async function pollActivity() {
     clearTimeout(activityTimer);
     if (disposed) return;
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-      try {
-        const next = await getChatActivity();
-        // The open conversation is being read: a run finishing there is seen.
-        if (conversationId && next.unread.includes(conversationId)) {
-          next.unread = next.unread.filter(id => id !== conversationId);
-          void markChatSeen(conversationId).catch(() => {});
-        }
-        chatActivity = next;
-      } catch { /* keep the last state; the next poll retries */ }
+    // One chain only: a poll started while another is in flight (a run's
+    // status or end event) is dropped; the running poll schedules the next.
+    if (activityInFlight) return;
+    activityInFlight = true;
+    try {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        try {
+          const next = await getChatActivity();
+          // The open conversation is being read: a run finishing there is seen.
+          if (conversationId && next.unread.includes(conversationId)) {
+            next.unread = next.unread.filter(id => id !== conversationId);
+            void markChatSeen(conversationId).catch(() => {});
+          }
+          chatActivity = next;
+        } catch { /* keep the last state; the next poll retries */ }
+      }
+    } finally {
+      activityInFlight = false;
     }
     if (disposed) return;
+    clearTimeout(activityTimer);
     activityTimer = setTimeout(pollActivity, chatActivity.running.length > 0 ? 4000 : 20000);
   }
   function seeConversation(id: string) {
@@ -6057,16 +6067,16 @@
               Max tool steps per answer
               <input
                 type="number"
-                min="1"
+                min="0"
                 max={CHAT_MAX_ITERATIONS_CEILING}
                 placeholder={String(CHAT_DEFAULT_MAX_ITERATIONS)}
-                value={maxIterations || ''}
-                onchange={(e) => { maxIterations = normalizeMaxIterations(e.currentTarget.value); e.currentTarget.value = maxIterations ? String(maxIterations) : ''; workbenchChanged(); }}
+                value={maxIterationsInput(maxIterations)}
+                onchange={(e) => { maxIterations = maxIterationsFromInput(e.currentTarget.value); e.currentTarget.value = maxIterationsInput(maxIterations); workbenchChanged(); }}
                 class="w-20 px-2 py-1 text-xs bg-dark-base border border-dark-border-subtle text-dark-text"
               />
             </label>
             <p class="mt-1 text-xs text-dark-text-muted">
-              How many model/tool rounds one answer may take before it stops. Empty uses {CHAT_DEFAULT_MAX_ITERATIONS}; at most {CHAT_MAX_ITERATIONS_CEILING}. Saved with this conversation, presets and your defaults, and also used by background runs.
+              How many model/tool rounds one answer may take before it stops. Empty uses {CHAT_DEFAULT_MAX_ITERATIONS}; at most {CHAT_MAX_ITERATIONS_CEILING}; 0 means no limit, so an answer runs until the model finishes or you press Stop (a background run still stops after 6 hours). Saved with this conversation, presets and your defaults, and also used by background runs.
             </p>
           </div>
 

@@ -392,7 +392,9 @@ func (c *chatRun) execute(ctx context.Context) error {
 	}
 
 	maxIterations := service.EffectiveChatMaxIterations(setup.MaxIterations)
-	for iteration := 0; iteration < maxIterations; iteration++ {
+	// 0 is "no step limit": the run goes on until the model answers, Stop,
+	// or chatRunMaxDuration.
+	for iteration := 0; maxIterations == 0 || iteration < maxIterations; iteration++ {
 		if err := ctx.Err(); err != nil {
 			runErr = err
 			return err

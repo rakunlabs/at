@@ -296,7 +296,7 @@ func (s *Server) chatSubagentAgent(ctx context.Context, req chatSubagentRequest)
 				Provider: providerKey, Model: model, ReasoningEffort: req.Setup.ReasoningEffort,
 				SystemPrompt: chatSubagentGeneralPrompt, Skills: skills, MCPSets: limitStrings(req.Setup.MCPSets, 64),
 				MCPCodeMode: service.ChatMCPCodeModeEnabled(req.Setup.MCPCodeMode), BuiltinTools: builtins,
-				MaxIterations: service.EffectiveChatMaxIterations(req.Setup.MaxIterations),
+				MaxIterations: service.ChatSubagentMaxIterations(req.Setup.MaxIterations),
 			},
 		}, nil
 	}
