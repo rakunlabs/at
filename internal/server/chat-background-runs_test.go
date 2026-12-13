@@ -335,6 +335,86 @@ func TestChatBackgroundRunServerShutdown(t *testing.T) {
 	}
 }
 
+// TestChatBackgroundRunResumesAfterRestart: a run a shutdown cut short
+// continues by itself when the server starts again, as the same person,
+// from the saved transcript.
+func TestChatBackgroundRunResumesAfterRestart(t *testing.T) {
+	p := &chatRunProvider{
+		responses: []*service.LLMResponse{
+			{Content: "cut off", FinishReason: "stop", Finished: true},
+			{Content: "continued after the restart", FinishReason: "stop", Finished: true},
+		},
+		gate: make(chan struct{}), entered: make(chan struct{}),
+	}
+	s, tokens, c := chatRunFixture(t, p)
+	agents, ok := s.chatAgentStore()
+	if !ok || s.authSettings == nil {
+		t.Skip("resume needs the postgres store and native auth settings")
+	}
+	shutdown, stop := context.WithCancel(context.Background())
+	s.ctx = shutdown
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		result <- chatRunRequest(s, tokens[0], "POST", "/"+c.ID+"/run", `{}`, map[string]string{"X-AT-Stream-ID": "chat-run-stream-0098"})
+	}()
+	<-p.entered
+	stop() // the deploy
+	if w := <-result; !strings.Contains(w.Body.String(), "continues by itself") {
+		t.Fatalf("shutdown reported as: %s", w.Body)
+	}
+
+	// The next process starts.
+	s.ctx = context.Background()
+	resumes, err := agents.TakePlaygroundRunResumes(t.Context(), time.Hour, 0)
+	if err != nil || len(resumes) != 1 || resumes[0].ConversationID != c.ID {
+		t.Fatalf("resume request: %+v %v", resumes, err)
+	}
+	if err := s.resumeChatRun(t.Context(), resumes[0]); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		stored := playgroundMessages(t, playgroundRequest(s, tokens[0], "GET", "/"+c.ID+"/messages", ""))
+		last := stored[len(stored)-1]
+		if last.Data["content"] == "continued after the restart" {
+			if note := stored[len(stored)-2].Data["content"]; note != chatRunResumeNote {
+				t.Fatalf("resume note missing: %+v", stored)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run did not resume: %+v", stored)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// A run that ended on its own leaves nothing to resume.
+	if again, _ := agents.TakePlaygroundRunResumes(t.Context(), time.Hour, 0); len(again) != 0 {
+		t.Fatalf("finished run left a resume request: %+v", again)
+	}
+}
+
+// TestChatBackgroundRunStopIsNotResumed: Stop is the person's decision.
+func TestChatBackgroundRunStopIsNotResumed(t *testing.T) {
+	p := &chatRunProvider{gate: make(chan struct{}), entered: make(chan struct{})}
+	s, tokens, c := chatRunFixture(t, p)
+	agents, ok := s.chatAgentStore()
+	if !ok {
+		t.Skip("resume needs the postgres store")
+	}
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		result <- chatRunRequest(s, tokens[0], "POST", "/"+c.ID+"/run", `{}`, map[string]string{"X-AT-Stream-ID": "chat-run-stream-0097"})
+	}()
+	<-p.entered
+	if w := chatRunRequest(s, tokens[0], "DELETE", "/"+c.ID+"/run", "", nil); w.Code != 204 {
+		t.Fatalf("stop: %d %s", w.Code, w.Body)
+	}
+	<-result
+	if got, _ := agents.TakePlaygroundRunResumes(t.Context(), time.Hour, 0); len(got) != 0 {
+		t.Fatalf("a stopped run would resume: %+v", got)
+	}
+}
+
 func TestChatBackgroundRunFeatureRoute(t *testing.T) {
 	for _, path := range []string{"/at/api/v1/chats/conversations/c1/run", "/at/api/v1/chats/conversations/c1/streams/s1"} {
 		if got := featureKeyForRoute(path, "GET", "/at"); got != service.FeatureChatBackgroundRuns {

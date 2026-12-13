@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // Chats activity and agent messages.
@@ -76,6 +77,24 @@ type ChatAgentStorer interface {
 	// ClaimChatQueuedMessages marks the undelivered ones delivered and
 	// returns them, oldest first; each is delivered once.
 	ClaimChatQueuedMessages(ctx context.Context, owner, conversationID string) ([]ChatQueuedMessage, error)
+
+	// MarkPlaygroundRunResume records that the conversation's background run
+	// was cut short by a shutdown and should be resumed as the execution
+	// provenance runID when the server starts again.
+	MarkPlaygroundRunResume(ctx context.Context, owner, conversationID, runID string) error
+	// ClearPlaygroundRunResume drops the request (the person stopped the run).
+	ClearPlaygroundRunResume(ctx context.Context, owner, conversationID string) error
+	// TakePlaygroundRunResumes returns the pending resume requests and clears
+	// them, so each is resumed by one replica only. Requests older than
+	// maxAge are dropped.
+	TakePlaygroundRunResumes(ctx context.Context, maxAge time.Duration, limit uint) ([]PlaygroundRunResume, error)
+}
+
+// PlaygroundRunResume is a background run to resume after a restart.
+type PlaygroundRunResume struct {
+	OwnerUserID    string
+	ConversationID string
+	RunID          string
 }
 
 // ChatQueuedMessage is a message waiting for the next step of a background run.

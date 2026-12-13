@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/rakunlabs/at/internal/service"
 )
@@ -40,6 +41,43 @@ func TestPlaygroundActivity(t *testing.T) {
 	}
 	if activity, _ = p.GetPlaygroundActivity(ctx, "user-a"); len(activity.Unread) != 0 {
 		t.Fatalf("seen run still unread: %+v", activity)
+	}
+}
+
+func TestPlaygroundRunResume(t *testing.T) {
+	p := newTestStore(t, nil)
+	ctx := t.Context()
+	a := playgroundConversation(t, p, "user-a")
+	b := playgroundConversation(t, p, "user-a")
+
+	if err := p.MarkPlaygroundRunResume(ctx, "user-b", a.ID, "run-x"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.TakePlaygroundRunResumes(ctx, time.Hour, 0); len(got) != 0 {
+		t.Fatalf("another owner marked a resume: %+v", got)
+	}
+	if err := p.MarkPlaygroundRunResume(ctx, "user-a", a.ID, "run-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.MarkPlaygroundRunResume(ctx, "user-a", b.ID, "run-b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ClearPlaygroundRunResume(ctx, "user-a", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.TakePlaygroundRunResumes(ctx, time.Hour, 0)
+	if err != nil || len(got) != 1 || got[0].ConversationID != a.ID || got[0].RunID != "run-a" || got[0].OwnerUserID != "user-a" {
+		t.Fatalf("take: %+v %v", got, err)
+	}
+	if again, _ := p.TakePlaygroundRunResumes(ctx, time.Hour, 0); len(again) != 0 {
+		t.Fatalf("taken twice: %+v", again)
+	}
+	// A request older than the limit is dropped, not resumed.
+	if err := p.MarkPlaygroundRunResume(ctx, "user-a", a.ID, "run-old"); err != nil {
+		t.Fatal(err)
+	}
+	if old, _ := p.TakePlaygroundRunResumes(ctx, -time.Second, 0); len(old) != 0 {
+		t.Fatalf("stale resume taken: %+v", old)
 	}
 }
 

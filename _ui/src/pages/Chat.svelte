@@ -4678,6 +4678,7 @@
       clearStoredApprovals();
     }
     let started = false;
+    let runEndedUnexpectedly = false;
     try {
       if (!trigger) repairInterruptedTail(turn.model, new Set(Object.keys(approvals)), true);
       appendUserMessages(items, turn.model);
@@ -4696,6 +4697,8 @@
       await followBackgroundRun(conversationId, { traceId: turn.traceId, approvals, trigger });
     } catch (e) {
       const cancelled = e instanceof ChatRunError && e.cancelled;
+      // A deploy cut the run short or the connection dropped with the server.
+      if (started && !cancelled) runEndedUnexpectedly = true;
       if (turnLifecycle.current(turn) && !(e instanceof DOMException && e.name === 'AbortError') && !(cancelled && turn.interrupted)) {
         turn.failed = true;
         if (!cancelled) addToast((e as Error).message || 'Background run failed', 'alert');
@@ -4705,6 +4708,38 @@
       finishTurn(turn);
       if (started && turnLifecycle.generation() === turn.generation) void refreshAfterRun(conversationId);
       continueWithQueue(turn);
+      // A deploy cut the run short; the server resumes it when it is back.
+      // Follow that run from here when it starts.
+      if (runEndedUnexpectedly && conversationId) void followResumedRun(conversationId, turnLifecycle.generation());
+    }
+  }
+
+  /**
+   * After a restart the server resumes background runs it cut short. While
+   * the page is open, wait for the server and attach to the resumed run, so
+   * it shows live instead of looking stopped.
+   */
+  let followingResume = false;
+  async function followResumedRun(id: string, generation: number) {
+    if (followingResume || !backgroundRunsOn) return;
+    followingResume = true;
+    try {
+      // The server takes a few seconds to start and resume; give up after
+      // two minutes (the page then shows saved steps on the next open).
+      for (let attempt = 0; attempt < 40; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        if (disposed || conversationId !== id || generation !== turnLifecycle.generation() || streaming) return;
+        let status;
+        try { status = await getChatRun(id); } catch { continue; }
+        if (status.run && !status.run.stale) {
+          await attachBackgroundRun(id, generation);
+          return;
+        }
+        // Reachable and nothing runs: either it finished, or it will not resume.
+        if (attempt >= 4) return;
+      }
+    } finally {
+      followingResume = false;
     }
   }
 

@@ -1,0 +1,125 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/oklog/ulid/v2"
+	"github.com/rakunlabs/ada/middleware/auth/identity"
+
+	"github.com/rakunlabs/at/internal/service"
+)
+
+// Resuming background runs after a restart.
+//
+// A deploy, restart or crash ends every run in flight. Each background run
+// records a resume request (MarkPlaygroundRunResume) with its execution
+// provenance when it starts, and clears it when it ends on its own (answer,
+// question, Stop, error), so a run that was cut short — even by a process
+// that was killed without a chance to clean up — leaves the request behind.
+// When the server starts again it takes the
+// requests (one replica each) and starts a run with trigger "resume" as the
+// same person: the provenance names the user, workspace and session, and
+// that session must still be valid — admission (membership, policy, the
+// conversation's owner) runs again from scratch, exactly as for a request.
+// The resumed run continues from the saved transcript: steps completed
+// before the restart are kept, a tool call that was cut off is answered as
+// interrupted, and the model goes on from there.
+
+const (
+	chatRunTriggerResume = "resume"
+	// chatRunResumeMaxAge drops requests older than this: a server that was
+	// down for a day should not wake old work up.
+	chatRunResumeMaxAge = 24 * time.Hour
+	// chatRunResumeNote is added to the transcript so the model knows why it
+	// continues without a new message.
+	chatRunResumeNote = "[The server restarted while you were working on this. Continue the task from where you left off; tool calls that were cut off are marked as interrupted — check their effect before repeating them.]"
+)
+
+// resumeInterruptedChatRuns starts the runs a previous shutdown cut short.
+// Called once at startup, after the routes are ready.
+func (s *Server) resumeInterruptedChatRuns(ctx context.Context) {
+	store, ok := s.chatAgentStore()
+	if !ok {
+		return
+	}
+	go func() {
+		// Let the server finish starting (listener, caches) first.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+		resumes, err := store.TakePlaygroundRunResumes(ctx, chatRunResumeMaxAge, 200)
+		if err != nil {
+			slog.Error("chats: read runs to resume", "error", err)
+			return
+		}
+		for _, resume := range resumes {
+			if err := s.resumeChatRun(ctx, resume); err != nil {
+				slog.Warn("chats: background run not resumed", "conversation", resume.ConversationID, "error", err)
+			} else {
+				slog.Info("chats: background run resumed after restart", "conversation", resume.ConversationID)
+			}
+		}
+	}()
+}
+
+// resumeChatRun rebuilds the person's request context from the interrupted
+// run's provenance and starts the conversation's run with trigger "resume".
+func (s *Server) resumeChatRun(ctx context.Context, resume service.PlaygroundRunResume) error {
+	executions, ok := s.store.(service.ExecutionStorer)
+	if !ok {
+		return service.ErrExecutionDenied
+	}
+	provenance, err := executions.GetExecutionProvenance(ctx, resume.RunID)
+	if err != nil {
+		return err
+	}
+	if provenance == nil || provenance.UserID != resume.OwnerUserID || provenance.SessionID == "" || provenance.Source != "chat" {
+		return fmt.Errorf("no resumable session for run %s: %w", resume.RunID, service.ErrExecutionDenied)
+	}
+	base, err := s.authSettings.WithRuntimeContext(ctx)
+	if err != nil {
+		return err
+	}
+	// The session must still be valid; the person's live access (membership,
+	// role, workspace) is resolved now, not copied from before the restart.
+	workspaces, ok := s.store.(service.WorkspaceStorer)
+	if !ok {
+		return service.ErrExecutionDenied
+	}
+	live, _, err := workspaces.ResolveWorkspaceAccess(base, provenance.WorkspaceID, provenance.UserID, provenance.SessionID)
+	if err != nil {
+		return fmt.Errorf("session no longer valid: %w", err)
+	}
+	roles := []string{}
+	if live.PlatformAdmin {
+		roles = append(roles, "admin")
+	}
+	base = identity.WithContext(base, &identity.Identity{Subject: provenance.UserID, Roles: roles})
+	base = service.WithAccessPrincipal(base, live)
+	if !s.startResumeRun(base, provenance.UserID, provenance.WorkspaceID, resume.ConversationID) {
+		return fmt.Errorf("could not start the run")
+	}
+	return nil
+}
+
+func (s *Server) startResumeRun(base context.Context, owner, workspaceID, conversationID string) bool {
+	body := `{"trigger":"` + chatRunTriggerResume + `"}`
+	request, err := http.NewRequestWithContext(base, http.MethodPost, "/", strings.NewReader(body))
+	if err != nil {
+		return false
+	}
+	request.SetPathValue("id", conversationID)
+	request.Header.Set("Content-Type", "application/json")
+	request.ContentLength = int64(len(body))
+	stream, _, _ := s.launchReplayStream(base, owner, workspaceID, ulid.Make().String(), conversationID, replayChatRun, func(ctx context.Context, w http.ResponseWriter) {
+		s.runChatConversation(w, request.WithContext(ctx))
+	})
+	return stream != nil
+}

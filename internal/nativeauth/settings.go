@@ -45,6 +45,28 @@ func RuntimeFromRequest(r *http.Request, fallback *Auth) *Auth {
 	return fallback
 }
 
+// WithRuntimeContext installs the current authentication coordinator on ctx,
+// as WithRuntime does for a request. Server-side work that resumes as a
+// person (a background run after a restart) uses it; it does not
+// authenticate anyone.
+func (m *Settings) WithRuntimeContext(ctx context.Context) (context.Context, error) {
+	if m == nil {
+		return ctx, errors.New("authentication settings unavailable")
+	}
+	v, err := m.store.GetAuthSettings(ctx)
+	if err != nil || v == nil {
+		return ctx, fmt.Errorf("load authentication settings: %w", err)
+	}
+	if v.SetupRequired {
+		return ctx, errors.New("installation setup required")
+	}
+	a, _, err := m.snapshot(v.Settings)
+	if err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, nativeRuntimeContextKey{}, a), nil
+}
+
 func NewSettings(ctx context.Context, cfg config.Server, backend any) (*Settings, error) {
 	store, ok := backend.(service.AuthSettingsStorer)
 	if !ok {

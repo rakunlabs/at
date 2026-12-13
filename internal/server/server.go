@@ -730,6 +730,8 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	}
 	s.startChannelRunSweeper(ctx)
 	s.startChatSubagentSweeper(ctx)
+	// Background runs a previous shutdown cut short continue now.
+	s.resumeInterruptedChatRuns(ctx)
 	s.startChannelFileSweeper(ctx)
 	s.startChannelPush(ctx)
 

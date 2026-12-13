@@ -128,7 +128,7 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 		nativeError(w, http.StatusBadRequest, "trace_id exceeds 128 bytes")
 		return
 	}
-	if req.Trigger != "" && req.Trigger != chatRunTriggerSubagent && req.Trigger != chatRunTriggerQueued {
+	if req.Trigger != "" && req.Trigger != chatRunTriggerSubagent && req.Trigger != chatRunTriggerQueued && req.Trigger != chatRunTriggerResume {
 		nativeError(w, http.StatusBadRequest, "unknown trigger")
 		return
 	}
@@ -162,6 +162,18 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx = service.ContextWithPlaygroundRun(ctx, runID)
+	// The resume request is written while the run works, not only when it
+	// is stopped: a process that is killed (deploy, crash, OOM) gets no
+	// chance to write anything at the end. A run that ends on its own
+	// clears it (resume below); one cut short leaves it for the next start.
+	agents, _ := s.chatAgentStore()
+	if agents != nil {
+		if p, _, ok := service.ExecutionFromContext(ctx); ok && p.SessionID != "" {
+			_ = agents.MarkPlaygroundRunResume(context.WithoutCancel(ctx), owner, conversationID, p.RunID)
+		} else {
+			_ = agents.ClearPlaygroundRunResume(context.WithoutCancel(ctx), owner, conversationID)
+		}
+	}
 	ctx, cleanupTurn := s.registerChatTurn(ctx)
 	defer cleanupTurn()
 	// A stale receipt may be taken over by the next run (writes are fenced by
@@ -212,7 +224,15 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 		base: base, trigger: req.Trigger}
 	err = run.execute(ctx)
 	stopped := errors.Is(ctx.Err(), context.Canceled)
+	shutdown := stopped && !replaced.Load() && s.ctx != nil && s.ctx.Err() != nil
 	release()
+	// Only a run the shutdown cut short keeps its resume request; it
+	// continues when the server starts again, as the same person
+	// (chat-run-resume.go). Every other ending (an answer, a question
+	// waiting for the person, Stop, an error) clears it.
+	if agents != nil && !shutdown {
+		_ = agents.ClearPlaygroundRunResume(context.WithoutCancel(ctx), owner, conversationID)
+	}
 	// A message queued after this run looked for the last time starts the
 	// next run, so it is answered with the page closed. Stop and shutdown
 	// leave queued messages waiting for the person.
@@ -230,11 +250,10 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 		// Not a Stop: another run took the conversation over (after this
 		// one stopped renewing) or it was deleted. This run may write no more.
 		events.send(map[string]any{"type": "error", "error": "This run lost the conversation to another run and stopped. Completed steps are saved."})
-	case stopped && s.ctx != nil && s.ctx.Err() != nil:
+	case shutdown:
 		// Not the reader's Stop: the server is shutting down (a deploy or
-		// restart). Reported as an error so the page says so instead of
-		// treating it as a deliberate stop.
-		events.send(map[string]any{"type": "error", "error": "The server restarted and this run stopped. Completed steps are saved; send a message to continue."})
+		// restart). The run resumes by itself when the server is back.
+		events.send(map[string]any{"type": "error", "error": "The server restarted. Completed steps are saved and the run continues by itself when the server is back."})
 	case stopped:
 		events.send(map[string]any{"type": "error", "error": "Stopped. Completed steps are saved.", "cancelled": true})
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -384,7 +403,15 @@ func (c *chatRun) execute(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if report == "" && !queued && c.trigger != "" {
+	// A run resumed after a restart tells the model why it continues.
+	resumed := false
+	if c.trigger == chatRunTriggerResume && !chatRunWaitsForReader(c.history) {
+		if err := c.appendUser(ctx, chatRunResumeNote); err != nil {
+			return err
+		}
+		resumed = true
+	}
+	if report == "" && !queued && !resumed && c.trigger != "" {
 		return nil
 	}
 

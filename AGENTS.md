@@ -1789,6 +1789,24 @@ work through the night, and ends when the model answers, on Stop, at the step
 budget (unless 0 = unlimited), on lost ownership or at shutdown. A server
 shutdown (deploy) is reported as such rather than as a Stop.
 
+Runs survive a restart (`internal/server/chat-run-resume.go`, migration 134).
+Every background run records `resume_run_id` (its execution provenance run
+ID) on the conversation when it starts and clears it when it ends on its own
+(answer, waiting question/approval, Stop, error), so a run cut short by a
+deploy, restart or crash — even a killed process — leaves the request behind.
+At startup `resumeInterruptedChatRuns` takes the requests (one UPDATE …
+FROM … RETURNING with SKIP LOCKED, so one replica each; older than 24 h are
+dropped), loads the provenance, requires its session to be still valid
+(`ResolveWorkspaceAccess` with the session ID: a logged-out or expired
+session does not resume), installs the auth runtime
+(`Settings.WithRuntimeContext`) and identity, and starts the run with
+`trigger: "resume"` as that person; admission runs again from scratch. The
+resumed run appends `chatRunResumeNote` and continues from the saved
+transcript; a tool call that was cut off is answered as interrupted. A page
+left open re-attaches to it (`followResumedRun`). Regressions:
+`TestChatBackgroundRunResumesAfterRestart`, `TestChatBackgroundRunStopIsNotResumed`,
+`TestPlaygroundRunResume`.
+
 Messages written while a background run works are queued on the server
 (`chat_queued_messages`, migration 133, `POST/GET/DELETE
 /chats/conversations/{id}/queue`, `internal/server/chat-queued.go`). The run
