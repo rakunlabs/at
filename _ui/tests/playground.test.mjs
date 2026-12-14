@@ -39,6 +39,25 @@ test('append preserves stable client IDs for ambiguous network retries', async (
   assert.deepEqual(calls[0], calls[1]);
 });
 
+test('transcript writes name the writing tab once it is set', async () => {
+  response = { data: [] };
+  api.setPlaygroundWriter('tab-1');
+  try {
+    await api.appendPlaygroundMessages('c1', [{ role: 'user', provider_key: 'p', model: 'm', data: {} }]);
+    await api.truncatePlaygroundMessages('c1', 3, true);
+    await api.activatePlaygroundBranch('c1', 'b1');
+    const header = { headers: { 'X-AT-Chat-Client': 'tab-1' } };
+    assert.deepEqual(calls.map(c => c.at(-1)), [header, header, header]);
+    assert.deepEqual(calls.map(c => c[1]), [
+      '/chats/conversations/c1/messages',
+      '/chats/conversations/c1/messages?from_sequence=3&archive=true',
+      '/chats/conversations/c1/branches/b1/activate',
+    ]);
+  } finally {
+    api.setPlaygroundWriter('');
+  }
+});
+
 test('reasoning effort survives defaults and both preset write paths', async () => {
   const setup = { model: 'p/m', reasoning_effort: 'high', builtin_tools: [], frontend_tools: [] };
   response = setup;

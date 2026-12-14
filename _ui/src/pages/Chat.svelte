@@ -94,6 +94,7 @@
   } from '@/lib/helper/extension-bridge';
   import { FEATURE_CHAT_BACKGROUND_RUNS, FEATURE_CHAT_EXTENSIONS, FEATURE_CHAT_LOCAL_MCP, FEATURE_CHAT_LOCAL_PROVIDERS, FEATURE_CHAT_SHARING } from '@/lib/api/features';
   import { ChatRunError, followChatRun, getChatRun, stopChatRun, type ChatRunEvent } from '@/lib/api/chat-runs';
+  import { chatTabId, claimChatPresence, getChatPresence, PRESENCE_IDLE_MS, PRESENCE_RENEW_MS, PRESENCE_WATCH_MS, PresenceConflict, presenceDraft, releaseChatPresence, releaseChatPresenceOnUnload, watchTransition, type PresenceHolder } from '@/lib/api/chat-presence';
   import { backgroundBlocker, backgroundOmissions, isBackgroundConfig, pendingStoredApprovals, pendingStoredQuestion, questionAnswerResult, QUESTION_TOOL, type StoredApproval } from '@/lib/helper/chat-background';
   import {
     type PlaygroundConversation,
@@ -128,6 +129,7 @@
     updateWorkspaceChatPreset,
     deleteWorkspaceChatPreset,
     sortPlaygroundConversations,
+    setPlaygroundWriter,
   } from '@/lib/api/playground';
   import { formatMessageTime, formatUTCDateTime } from '@/lib/helper/format';
   import {
@@ -160,6 +162,9 @@
   import { createChatMediaCache } from '@/lib/helper/chat-media-cache';
 
   storeNavbar.title = 'Chats';
+  // Transcript writes name this tab, so the server can refuse them while
+  // another device answers the conversation (chat presence).
+  setPlaygroundWriter(chatTabId());
 
   // svelte-spa-router yields `{id: null}` for the bare `/chats` route.
   let { params = {} }: { params?: { id?: string | null } } = $props();
@@ -557,6 +562,193 @@
     }
   }
   let activeTurn: TurnContext | null = null;
+
+  // ─── Presence: one device answers, the others watch ───
+  //
+  // A foreground turn runs in this tab. While it runs the tab holds the
+  // conversation's lease on the server and republishes its live answer every
+  // couple of seconds; another device that opens the conversation watches that
+  // answer, cannot write, and may take the turn over. A tab whose lease was
+  // taken stops its turn at once and becomes a watcher itself. Background runs
+  // are serialised by the server's run receipt instead.
+
+  /** The other device answering this conversation, or null. */
+  let presenceWatching = $state<PresenceHolder | null>(null);
+  /** Conversation whose lease this tab holds ('' when none). */
+  let presenceHeldId = '';
+  let presenceTimer: ReturnType<typeof setTimeout> | undefined;
+  let presenceInFlight = false;
+  /** sendMessage is asking the server whether this tab may start a turn. */
+  let presenceChecking = false;
+  let takingOver = $state(false);
+
+  function presenceTurnActive(): boolean {
+    return !!activeTurn && streaming && !backgroundRunsOn && !backgroundRunActive;
+  }
+
+  function presenceStatus(): string {
+    if (compacting) return 'compacting';
+    if (activeTool) {
+      const call = messages[activeTool.messageIndex]?.tool_calls?.find(c => c.id === activeTool?.callID);
+      if (call) return `running ${call.function.name}`;
+    }
+    const last = messages[messages.length - 1];
+    return last?.role === 'assistant' && getTextContent(last.content) ? 'writing' : 'thinking';
+  }
+
+  function presenceDraftText(): string {
+    const last = messages[messages.length - 1];
+    return last?.role === 'assistant' ? presenceDraft(getTextContent(last.content)) : '';
+  }
+
+  function schedulePresence(ms: number) {
+    clearTimeout(presenceTimer);
+    if (!disposed) presenceTimer = setTimeout(() => void presenceTick(), ms);
+  }
+
+  /**
+   * Another device took this conversation (or held it when this tab started):
+   * stop the local turn without writing anything more, put unsent words back
+   * in the composer and show what is saved.
+   */
+  async function yieldPresence(holder: PresenceHolder | null, id: string) {
+    const unsent = messages
+      .filter((m, i) => m.role === 'user' && meta[i]?.sequence === null)
+      .map(m => getTextContent(m.content))
+      .filter(Boolean)
+      .join('\n\n');
+    turnLifecycle.invalidate();
+    abortController?.abort();
+    abortController = null;
+    streaming = false;
+    activeTurn = null;
+    activeTool = null;
+    compacting = false;
+    presenceHeldId = '';
+    presenceWatching = holder;
+    if (unsent && !userInput.trim()) userInput = unsent;
+    addToast(`This conversation is being answered on ${holder?.device || 'another device'}. Your turn here was stopped${unsent ? '; your message is back in the composer' : ''}.`, 'warn');
+    await refreshAfterRun(id);
+  }
+
+  async function presenceTick() {
+    if (disposed || presenceInFlight) return;
+    const id = conversationId;
+    if (!id) {
+      // A scratch chat has no server record to share yet.
+      presenceWatching = null;
+      schedulePresence(PRESENCE_IDLE_MS);
+      return;
+    }
+    presenceInFlight = true;
+    let next = PRESENCE_IDLE_MS;
+    try {
+      if (presenceTurnActive()) {
+        const renew = presenceHeldId === id;
+        try {
+          await claimChatPresence(id, { renew, draft: presenceDraftText(), status: presenceStatus() });
+          presenceHeldId = id;
+          presenceWatching = null;
+        } catch (e) {
+          if (!(e instanceof PresenceConflict) || conversationId !== id) throw e;
+          // Taken over, or the lease lapsed while another device started a
+          // turn. (A lapse with nobody else answering renews on the server.)
+          await yieldPresence(e.state.holder, id);
+        }
+        next = PRESENCE_RENEW_MS;
+      } else {
+        if (presenceHeldId) {
+          const held = presenceHeldId;
+          presenceHeldId = '';
+          await releaseChatPresence(held).catch(() => {});
+        }
+        if (backgroundRunActive) {
+          presenceWatching = null;
+        } else {
+          const state = await getChatPresence(id);
+          if (conversationId !== id || presenceTurnActive()) return;
+          const step = watchTransition(presenceWatching, state);
+          presenceWatching = step.watch;
+          // While watching only the rows reload; once the turn ends the
+          // full refresh (settings, subagents, open questions) runs.
+          if (step.reload) await refreshAfterRun(id, !!step.watch);
+          next = presenceWatching ? PRESENCE_WATCH_MS : document.visibilityState === 'visible' ? PRESENCE_IDLE_MS : PRESENCE_IDLE_MS * 3;
+        }
+      }
+    } catch {
+      // Presence is advisory on the client; the server still fences writes.
+    } finally {
+      presenceInFlight = false;
+      // A turn that started during this tick claims at once, not after an idle wait.
+      schedulePresence(presenceTurnActive() && presenceHeldId !== conversationId ? 0 : next);
+    }
+  }
+
+  /** Take the conversation from the device answering it; that device stops. */
+  async function takeOverConversation() {
+    const id = conversationId;
+    if (!id || takingOver) return;
+    takingOver = true;
+    try {
+      await claimChatPresence(id, { force: true, status: 'taken over' });
+      presenceHeldId = id;
+      presenceWatching = null;
+      // Its unanswered tool calls are repaired when this device sends.
+      await refreshAfterRun(id);
+      addToast('You took over this conversation. The other device stopped its turn.', 'info');
+    } catch (e) {
+      addToast(playgroundErrorMessage(e, 'Could not take over the conversation'), 'alert');
+    } finally {
+      takingOver = false;
+      // Not answering yet: the lease is released on the next tick, but the
+      // other tab stays fenced and cannot write behind this one.
+      schedulePresence(PRESENCE_RENEW_MS);
+    }
+  }
+
+  function releasePresenceOnUnload() {
+    if (presenceHeldId) releaseChatPresenceOnUnload(presenceHeldId);
+    presenceHeldId = '';
+  }
+
+  /**
+   * Take the conversation before a turn writes anything. Refused when another
+   * device answers it: this page becomes a watcher instead. A network failure
+   * lets the turn go on; the server still fences its writes.
+   */
+  async function presenceAllowsTurn(): Promise<boolean> {
+    const id = conversationId;
+    if (!id || presenceHeldId === id) return true;
+    try {
+      await claimChatPresence(id, { status: 'starting' });
+      presenceHeldId = id;
+      presenceWatching = null;
+      return true;
+    } catch (e) {
+      if (!(e instanceof PresenceConflict)) return true;
+      if (conversationId === id) presenceWatching = e.state.holder;
+      addToast(`A turn is running on ${e.state.holder?.device || 'another device'}. Watch it here or take over.`, 'warn');
+      schedulePresence(PRESENCE_WATCH_MS);
+      return false;
+    }
+  }
+
+  // Started after the component's state exists; effects run after init.
+  $effect(() => {
+    untrack(() => schedulePresence(1000));
+    window.addEventListener('pagehide', releasePresenceOnUnload);
+    return () => {
+      clearTimeout(presenceTimer);
+      window.removeEventListener('pagehide', releasePresenceOnUnload);
+      if (presenceHeldId) void releaseChatPresence(presenceHeldId).catch(() => {});
+      presenceHeldId = '';
+    };
+  });
+  // Opening another conversation: what was watched belongs to the old one.
+  $effect(() => {
+    void conversationId;
+    untrack(() => { presenceWatching = null; schedulePresence(300); });
+  });
   let fileInput: HTMLInputElement | undefined = $state();
   let dragging = $state(false);
 
@@ -3653,6 +3845,17 @@
       return;
     }
     if (!streaming && !setupReady()) return;
+    // Before anything is appended: a turn on another device owns the
+    // conversation. Checked on the server, not only from the last poll.
+    // One check at a time: a second Enter while it runs must not send twice.
+    if (!streaming && conversationId && presenceHeldId !== conversationId) {
+      if (presenceChecking) return;
+      presenceChecking = true;
+      let allowed = false;
+      try { allowed = await presenceAllowsTurn(); } finally { presenceChecking = false; }
+      // The composer changed while waiting: let the person send again.
+      if (!allowed || pasted.expand(userInput).trim() !== text) return;
+    }
     const item = queuedMessage(artifactEditPreamble(pendingArtifactEdits) + text, pendingImages);
     pendingArtifactEdits = [];
     // A running turn takes the message at its next step boundary, so the
@@ -3922,6 +4125,7 @@
   async function compactConversation(instructions: string) {
     if (!canCompact) return;
     if (!setupReady()) return;
+    if (!(await presenceAllowsTurn())) return;
     const turn = beginTurn();
     if (!turn) return;
     compacting = true;
@@ -4248,6 +4452,11 @@
   }
 
   function beginTurn(): TurnContext | null {
+    // Another device answers this conversation: watch it or take it over.
+    if (presenceWatching) {
+      addToast(`A turn is running on ${presenceWatching.device || 'another device'}. Take over to continue here.`, 'warn');
+      return null;
+    }
     const base = turnLifecycle.begin();
     if (!base) return null;
     if (!conversationId && !scratchSessionId) {
@@ -4267,6 +4476,8 @@
     streaming = true;
     abortController = turn.controller;
     activeTurn = turn;
+    // Claim the conversation now, not at the next poll.
+    schedulePresence(0);
     return turn;
   }
 
@@ -4277,6 +4488,7 @@
     activeTool = null;
     activeTurn = null;
     turnLifecycle.finish(turn);
+    schedulePresence(0);
     if (warmCache && !turn.failed) cacheWarmer.activity();
   }
 
@@ -4806,6 +5018,7 @@
         approvals: options.approvals,
         trigger: options.trigger,
         signal: follow.signal,
+        clientId: chatTabId(),
       }, event => {
         if (follow.signal.aborted || conversationId !== id) return;
         if (event.type === 'status') { backgroundRunId = event.run_id; void pollActivity(); void refreshServerQueue(id); }
@@ -5151,6 +5364,7 @@
     const original = messages[index];
     if (!text || original?.role !== 'user' || streaming || saving) return;
     if (!setupReady()) return;
+    if (!(await presenceAllowsTurn())) return;
     const turn = beginTurn();
     if (!turn) return;
     editingIndex = -1;
@@ -5188,6 +5402,7 @@
     // Truncating while an append is in flight would desync stored sequences.
     if (streaming || saving) return;
     if (!setupReady()) return;
+    if (!(await presenceAllowsTurn())) return;
     const turn = beginTurn();
     if (!turn) return;
     try {
@@ -6728,6 +6943,15 @@
         {/if}
         <p role="status" class="px-4 text-[var(--oc-peach)] sm:px-[22px]">~ running on the server{backgroundProgress ? `: ${backgroundProgress}` : '…'} <span class="text-dark-text-muted">— you can close this page</span></p>
       {/if}
+      <!-- Another device answers this conversation: its live answer, read only. -->
+      {#if presenceWatching}
+        {#if presenceWatching.draft}
+          <div class="my-5 px-4 text-dark-text sm:px-[22px]">
+            <MessageContent message={{ role: 'assistant', content: presenceWatching.draft }} workspace={workspaceTransport.selected} formatSize={formatFileSize} />
+          </div>
+        {/if}
+        <p role="status" class="px-4 text-[var(--oc-peach)] sm:px-[22px]">~ answering on {presenceWatching.device || 'another device'}{presenceWatching.status ? `: ${presenceWatching.status}` : '…'} <span class="text-dark-text-muted">— watching live</span></p>
+      {/if}
     {/if}
     </div>
   </div>
@@ -6929,8 +7153,8 @@
         aria-autocomplete="list"
         aria-activedescendant={commandSuggestions.length > 0 ? `command-option-${commandIndex}` : undefined}
         aria-label="Message"
-        placeholder={models.length === 0 ? 'No models available' : compacting ? 'Compacting the conversation…' : streaming ? 'Queue a message for the agent…  (ctrl+enter interrupts)' : 'Write a message…  (/ for commands)'}
-        disabled={models.length === 0}
+        placeholder={models.length === 0 ? 'No models available' : presenceWatching ? `Answering on ${presenceWatching.device || 'another device'} — take over to write here` : compacting ? 'Compacting the conversation…' : streaming ? 'Queue a message for the agent…  (ctrl+enter interrupts)' : 'Write a message…  (/ for commands)'}
+        disabled={models.length === 0 || !!presenceWatching}
         rows={1}
         class="block min-h-[1.65em] max-h-[min(16rem,35dvh)] w-full resize-none overflow-y-auto bg-transparent text-base leading-relaxed text-dark-text placeholder:text-dark-text-muted focus:outline-none disabled:text-dark-text-muted sm:text-sm"
       ></textarea>
@@ -6993,7 +7217,15 @@
           class="oc-link shrink-0 inline-flex items-center gap-1 disabled:opacity-40 focus-visible:outline-1 focus-visible:outline-accent"
         ><Paperclip size={14} aria-hidden="true" /></button>
         <VoiceInput compact contextKey={voiceContext} disabled={models.length === 0} bind:recording={chatRecording} bind:transcribing={chatTranscribing} ontext={text => { userInput = (userInput ? userInput + ' ' : '') + text; }} />
-        {#if streaming}
+        {#if presenceWatching}
+          <button
+            onclick={takeOverConversation}
+            disabled={takingOver}
+            title={`Stop the turn on ${presenceWatching.device || 'the other device'} and continue here. What it already saved stays; its unsaved step is lost.`}
+            aria-label="Take over this conversation"
+            class="shrink-0 text-[var(--oc-peach)] hover:underline underline-offset-4 disabled:opacity-40 focus-visible:outline-1 focus-visible:outline-accent"
+          >{takingOver ? 'taking over…' : 'take over'}</button>
+        {:else if streaming}
           <button
             onclick={sendMessage}
             disabled={(!userInput.trim() && pendingImages.length === 0) || chatRecording || chatTranscribing}

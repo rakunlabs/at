@@ -51,6 +51,12 @@ func (s *Server) registerChatWorkbenchRoutes(api *ada.Mux) {
 	api.POST("/v1/chats/conversations/{id}/queue", s.ChatQueueAPI)
 	api.DELETE("/v1/chats/conversations/{id}/queue", s.ChatQueueAPI)
 
+	// Which tab answers a foreground turn: other devices watch it and may
+	// take it over, but cannot write while it runs.
+	api.GET("/v1/chats/conversations/{id}/presence", s.ChatPresenceAPI)
+	api.PUT("/v1/chats/conversations/{id}/presence", s.ChatPresenceAPI)
+	api.DELETE("/v1/chats/conversations/{id}/presence", s.ChatPresenceAPI)
+
 	// Server-side runs that keep answering after the page is closed.
 	api.POST("/v1/chats/conversations/{id}/run", s.ChatRunAPI)
 	api.GET("/v1/chats/conversations/{id}/run", s.ChatRunStatusAPI)

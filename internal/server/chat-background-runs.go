@@ -88,6 +88,11 @@ func (s *Server) ChatRunAPI(w http.ResponseWriter, r *http.Request) {
 		playgroundError(w, err)
 		return
 	}
+	// A foreground turn on another tab owns the conversation until it ends
+	// or is taken over.
+	if !s.chatPresenceGuard(w, r, owner) {
+		return
+	}
 	// Runs are long and detached, and share the replica's replay capacity with
 	// every other chat surface, so one account may not take all of it.
 	principal, _ := service.AccessPrincipalFromContext(r.Context())

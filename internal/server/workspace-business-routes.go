@@ -363,6 +363,10 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"GET", "/chats/conversations/{id}/queue", "models.use", "", ""},
 		{"POST", "/chats/conversations/{id}/queue", "models.use", "", ""},
 		{"DELETE", "/chats/conversations/{id}/queue", "models.use", "", ""},
+		// Which tab answers a foreground turn; owner-scoped in the handler.
+		{"GET", "/chats/conversations/{id}/presence", "models.use", "", ""},
+		{"PUT", "/chats/conversations/{id}/presence", "models.use", "", ""},
+		{"DELETE", "/chats/conversations/{id}/presence", "models.use", "", ""},
 		// The Playground's tool plane. These endpoints dispatch server-side
 		// tools for a browser-driven loop, so they ride the same `models.use`
 		// entry capability as the Playground itself; what a caller may actually

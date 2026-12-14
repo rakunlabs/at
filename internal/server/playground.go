@@ -346,6 +346,9 @@ func (s *Server) PlaygroundMessagesAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		httpResponseJSON(w, playgroundList[service.PlaygroundMessage]{Data: items, Meta: playgroundListMeta{Limit: limit, NextBefore: next}}, http.StatusOK)
 	case http.MethodPost:
+		if !s.chatPresenceGuard(w, r, owner) {
+			return
+		}
 		var body struct {
 			Messages []struct {
 				ClientID    string         `json:"client_id"`
@@ -388,6 +391,9 @@ func (s *Server) PlaygroundMessagesAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		httpResponseJSON(w, playgroundList[service.PlaygroundMessage]{Data: stored}, http.StatusCreated)
 	case http.MethodDelete:
+		if !s.chatPresenceGuard(w, r, owner) {
+			return
+		}
 		query := r.URL.Query()
 		from, err := strconv.ParseInt(query.Get("from_sequence"), 10, 64)
 		if err != nil || from < 1 {
@@ -450,6 +456,9 @@ func (s *Server) PlaygroundBranchesAPI(w http.ResponseWriter, r *http.Request) {
 func (s *Server) PlaygroundBranchActivateAPI(w http.ResponseWriter, r *http.Request) {
 	store, owner := s.playgroundBranchAccess(w, r)
 	if store == nil {
+		return
+	}
+	if !s.chatPresenceGuard(w, r, owner) {
 		return
 	}
 	if err := store.ActivatePlaygroundBranch(r.Context(), owner, r.PathValue("id"), r.PathValue("branch")); err != nil {

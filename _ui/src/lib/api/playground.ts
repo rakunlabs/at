@@ -8,6 +8,17 @@ const api = axios.create({
   baseURL: 'api/v1',
 });
 
+// Transcript writes name the tab that makes them (X-AT-Chat-Client), so the
+// server can refuse a tab while another device answers the conversation.
+let writerId = '';
+
+/** Set once per page: the tab ID sent with transcript writes. */
+export function setPlaygroundWriter(id: string): void {
+  writerId = id;
+}
+
+const writerConfig = () => (writerId ? { headers: { 'X-AT-Chat-Client': writerId } } : undefined);
+
 // ─── Types ───
 
 /** A durable playground transcript. `config` is opaque client workbench state. */
@@ -379,7 +390,10 @@ export async function appendPlaygroundMessages(id: string, messages: PlaygroundM
   const body = {
     messages: messages.map(m => ({ ...(m.client_id ? { client_id: m.client_id } : {}), role: m.role, provider_key: m.provider_key, model: m.model, data: m.data })),
   };
-  const res = await api.post<PlaygroundList<PlaygroundMessage>>(`${conversationPath(id)}/messages`, body);
+  const config = writerConfig();
+  const res = config
+    ? await api.post<PlaygroundList<PlaygroundMessage>>(`${conversationPath(id)}/messages`, body, config)
+    : await api.post<PlaygroundList<PlaygroundMessage>>(`${conversationPath(id)}/messages`, body);
   return res.data?.data ?? [];
 }
 
@@ -388,7 +402,10 @@ export async function appendPlaygroundMessages(id: string, messages: PlaygroundM
  * dropped tail is kept as a branch the reader can switch back to.
  */
 export async function truncatePlaygroundMessages(id: string, fromSequence: number, archive = false): Promise<void> {
-  await api.delete(`${conversationPath(id)}/messages?from_sequence=${encodeURIComponent(String(fromSequence))}${archive ? '&archive=true' : ''}`);
+  const url = `${conversationPath(id)}/messages?from_sequence=${encodeURIComponent(String(fromSequence))}${archive ? '&archive=true' : ''}`;
+  const config = writerConfig();
+  if (config) await api.delete(url, config);
+  else await api.delete(url);
 }
 
 /** An earlier version of the transcript tail starting at `from_sequence`. */
@@ -408,7 +425,10 @@ export async function listPlaygroundBranches(id: string): Promise<PlaygroundBran
 
 /** Swap the active tail at the branch point with the branch. */
 export async function activatePlaygroundBranch(id: string, branchID: string): Promise<void> {
-  await api.post(`${conversationPath(id)}/branches/${encodeURIComponent(branchID)}/activate`);
+  const url = `${conversationPath(id)}/branches/${encodeURIComponent(branchID)}/activate`;
+  const config = writerConfig();
+  if (config) await api.post(url, undefined, config);
+  else await api.post(url);
 }
 
 // ─── Image persistence ───

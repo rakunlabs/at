@@ -102,6 +102,8 @@ type Server struct {
 	// ctx is the server-level context used for long-lived goroutines (bots, etc.).
 	ctx         context.Context
 	chatStreams chatStreamRegistry
+	// chatPresence records which tab answers a foreground Chats turn.
+	chatPresence chatPresenceRegistry
 
 	server *ada.Server
 

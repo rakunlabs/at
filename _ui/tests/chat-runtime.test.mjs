@@ -80,6 +80,9 @@ export function fixture() {
   const deliverSubagentReportsIntoTurn = async () => {}, deliverSubagentReports = async () => {}, subagentTerminal = status => ['completed', 'failed', 'cancelled'].includes(status), executeSubagentTool = async () => '', SUBAGENT_TOOL = 'subagent';
   // Agent messages between chats are covered by the server tests.
   const deliverAgentMessages = async () => {};
+  // Presence (which device answers) is covered by chat-presence and server tests.
+  let presenceWatching = null, presenceHeldId = '', presenceChecking = false;
+  const presenceAllowsTurn = async () => true, schedulePresence = () => {};
   // The server queue is used only while a background run is followed.
   let serverQueue = [];
   const queueChatMessage = async () => ({}), refreshServerQueue = async () => {};

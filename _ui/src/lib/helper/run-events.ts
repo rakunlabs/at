@@ -66,6 +66,8 @@ export interface RunStreamOptions {
   /** Replay base: `${replay}/${streamId}?offset=` reattaches. */
   replay: string;
   body?: unknown;
+  /** Extra request headers for the start request. */
+  headers?: Record<string, string>;
   streamId?: string;
   /** Reattach by GET only; never starts work. */
   resume?: boolean;
@@ -82,7 +84,7 @@ export interface RunStreamOptions {
 export async function followRunStream<E extends { type: string }>(options: RunStreamOptions, onEvent: (event: E) => void): Promise<void> {
   const init: RequestInit = options.resume
     ? { signal: options.signal }
-    : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(options.body ?? {}), signal: options.signal };
+    : { method: 'POST', headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) }, body: JSON.stringify(options.body ?? {}), signal: options.signal };
   const response = await resumableStream(options.fetcher, options.resume ? '' : options.start, init, options.replay, {
     id: options.streamId, resume: options.resume, cancelOnAbort: false,
   });
