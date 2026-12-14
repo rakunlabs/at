@@ -58,7 +58,7 @@ var developerToolDefs = []service.Tool{
 		"name":   map[string]any{"type": "string", "description": "Folder name; defaults to the repository name"},
 		"branch": map[string]any{"type": "string"},
 	}, "required": []string{"remote"}}},
-	{Name: "dev_read_file", Description: "Read a UTF-8 file in the project. Output is numbered like `cat -n` (line number, tab, text); the numbers are not part of the file. Reads up to 2000 lines from offset.", InputSchema: developerToolSchema(map[string]any{
+	{Name: "dev_read_file", Description: "Read a UTF-8 file in the project. Output is numbered like `cat -n` (line number, tab, text); the numbers are not part of the file. Reads up to 2000 lines from offset. A folder path lists its entries instead.", InputSchema: developerToolSchema(map[string]any{
 		"path":   map[string]any{"type": "string", "description": "Path relative to the project"},
 		"offset": map[string]any{"type": "integer", "description": "1-based line to start at (default 1)"},
 		"limit":  map[string]any{"type": "integer", "description": "Number of lines (default 2000)"},
@@ -68,17 +68,19 @@ var developerToolDefs = []service.Tool{
 		"path":    map[string]any{"type": "string", "description": "Optional sub-folder"},
 		"ignored": map[string]any{"type": "boolean", "description": "Also list Git-ignored files"},
 	}, "pattern")},
-	{Name: "dev_search", Description: "Search file contents with a regular expression (RE2). Returns path:line:text. Use it to look things up across a knowledge base or code base. Git-ignored files are skipped unless ignored is true or path points into them.", InputSchema: developerToolSchema(map[string]any{
+	{Name: "dev_search", Description: "Search file contents with a regular expression (RE2). Returns path:line:text, at most limit matches (default 200); output \"files\" lists the matching files with their match counts instead. Use it to look things up across a knowledge base or code base. Git-ignored files are skipped unless ignored is true or path points into them.", InputSchema: developerToolSchema(map[string]any{
 		"pattern": map[string]any{"type": "string"},
 		"path":    map[string]any{"type": "string", "description": "Optional sub-folder or file"},
 		"include": map[string]any{"type": "string", "description": "Optional file-name pattern(s), comma separated, e.g. `*.md`"},
 		"ignored": map[string]any{"type": "boolean", "description": "Also search Git-ignored files"},
+		"output":  map[string]any{"type": "string", "enum": []string{"content", "files"}, "description": "content (default): matching lines; files: matching files with counts"},
+		"limit":   map[string]any{"type": "integer", "description": "Most matching lines to return (default 200)"},
 	}, "pattern")},
 	{Name: "dev_write_file", Description: "Create or replace a UTF-8 file in the project with the full new content.", InputSchema: developerToolSchema(map[string]any{
 		"path":    map[string]any{"type": "string"},
 		"content": map[string]any{"type": "string"},
 	}, "path", "content")},
-	{Name: "dev_edit_file", Description: "Replace old_text with new_text in a project file. old_text must match exactly (never include dev_read_file's line-number prefix) and be unique unless replace_all is true.", InputSchema: developerToolSchema(map[string]any{
+	{Name: "dev_edit_file", Description: "Replace old_text with new_text in a project file. old_text must match exactly (never include dev_read_file's line-number prefix) and be unique unless replace_all is true. A unique match that differs only in trailing whitespace or line endings is accepted; when only indentation differs, the error shows the file's lines to copy.", InputSchema: developerToolSchema(map[string]any{
 		"path":        map[string]any{"type": "string"},
 		"old_text":    map[string]any{"type": "string"},
 		"new_text":    map[string]any{"type": "string"},
@@ -418,8 +420,17 @@ func (s *Server) developerGlob(ctx context.Context, h *developerRuntimeHandle, p
 	if len(files) == 0 {
 		return "no files found", nil
 	}
-	const shown = 1000
-	out := strings.Join(files[:min(len(files), shown)], "\n")
+	const maxShown = 1000
+	var b strings.Builder
+	shown := 0
+	for _, file := range files {
+		if shown >= maxShown || b.Len() > developerListingMaxBytes {
+			break
+		}
+		b.WriteString(file + "\n")
+		shown++
+	}
+	out := strings.TrimSuffix(b.String(), "\n")
 	if len(files) > shown {
 		out += fmt.Sprintf("\n[%d more files; narrow the pattern or path]", len(files)-shown)
 	}
@@ -454,27 +465,71 @@ func (s *Server) developerSearch(ctx context.Context, h *developerRuntimeHandle,
 		return "", err
 	}
 	var result struct {
-		Matches []struct {
-			Path string `json:"path"`
-			Line int    `json:"line"`
-			Text string `json:"text"`
-		} `json:"matches"`
-		Truncated bool `json:"truncated"`
+		Matches   []developerSearchMatch `json:"matches"`
+		Truncated bool                   `json:"truncated"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return "", err
 	}
+	return developerSearchText(result.Matches, result.Truncated, stringArg(args, "output"), intArg(args["limit"], developerSearchDefaultMatches)), nil
+}
+
+// developerSearchMatch is one hit of an at-devfs "search" result.
+type developerSearchMatch struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Text string `json:"text"`
+}
+
+// developerSearchText renders search hits within developerListingMaxBytes:
+// matching lines up to limit, or with output "files" one line per file with
+// its match count. Whatever is left out is counted with a hint to narrow.
+func developerSearchText(matches []developerSearchMatch, truncated bool, output string, limit int) string {
 	var b strings.Builder
-	for _, match := range result.Matches {
+	if len(matches) == 0 {
+		return "no matches"
+	}
+	if output == "files" {
+		// One line per file with its match count, in first-match order.
+		counts := map[string]int{}
+		var order []string
+		for _, match := range matches {
+			if counts[match.Path] == 0 {
+				order = append(order, match.Path)
+			}
+			counts[match.Path]++
+		}
+		for i, file := range order {
+			if b.Len() > developerListingMaxBytes {
+				fmt.Fprintf(&b, "[%d more files; narrow the pattern, path or include]\n", len(order)-i)
+				break
+			}
+			fmt.Fprintf(&b, "%s (%d)\n", file, counts[file])
+		}
+		if truncated {
+			b.WriteString("[the search stopped at 2000 matches; counts are incomplete]\n")
+		}
+		return b.String()
+	}
+	if limit <= 0 {
+		limit = developerSearchDefaultMatches
+	}
+	shown := 0
+	for _, match := range matches {
+		if shown >= limit || b.Len() > developerListingMaxBytes {
+			break
+		}
 		fmt.Fprintf(&b, "%s:%d:%s\n", match.Path, match.Line, match.Text)
+		shown++
 	}
-	if result.Truncated {
-		b.WriteString("[results truncated at 2000 matches]\n")
+	if rest := len(matches) - shown; rest > 0 || truncated {
+		more := fmt.Sprint(rest)
+		if truncated {
+			more += "+"
+		}
+		fmt.Fprintf(&b, "[%s more matches not shown; narrow the pattern, path or include, use output \"files\" for an overview, or raise limit]\n", more)
 	}
-	if b.Len() == 0 {
-		return "no matches", nil
-	}
-	return b.String(), nil
+	return b.String()
 }
 
 // developerIgnoredMaxBytes bounds the skip list handed to at-devfs: Linux
@@ -544,17 +599,22 @@ func (s *Server) developerEdit(ctx context.Context, h *developerRuntimeHandle, p
 	}
 	count := strings.Count(file.Content, oldText)
 	replaceAll := boolArg(args, "replace_all")
+	var updated, note string
 	switch {
 	case count == 0:
-		return "", fmt.Errorf("old_text was not found in %s; read the file again and copy the exact text without line-number prefixes", rel)
+		loose, ok := developerLooseReplace(file.Content, oldText, newText)
+		if !ok {
+			return "", developerEditNotFound(rel, file.Content, oldText)
+		}
+		updated = loose
+		note = " (old_text matched once when trailing whitespace and line endings were ignored)"
 	case count > 1 && !replaceAll:
 		return "", fmt.Errorf("old_text occurs %d times in %s; include more surrounding lines so it is unique, or set replace_all", count, rel)
+	case replaceAll:
+		updated = strings.ReplaceAll(file.Content, oldText, newText)
+	default:
+		updated = strings.Replace(file.Content, oldText, newText, 1)
 	}
-	n := 1
-	if replaceAll {
-		n = -1
-	}
-	updated := strings.Replace(file.Content, oldText, newText, n)
 	if len(updated) > developerWriteMaxBytes {
 		return "", errors.New("result exceeds 2 MiB")
 	}
@@ -564,7 +624,7 @@ func (s *Server) developerEdit(ctx context.Context, h *developerRuntimeHandle, p
 	if replaceAll && count > 1 {
 		return fmt.Sprintf("edited %s (%d replacements)", rel, count), nil
 	}
-	return "edited " + rel, nil
+	return "edited " + rel + note, nil
 }
 
 // developerCommit stages and commits. A repository without user.name /

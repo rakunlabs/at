@@ -23,6 +23,12 @@ const (
 	// conversation gets the error and goes on.
 	developerBashDefaultTimeout = 2 * time.Minute
 	developerBashOutputMaxBytes = 30000
+
+	// developerListingMaxBytes bounds what dev_search and dev_glob return, so
+	// one broad pattern cannot fill the model's context; the result says how
+	// much more there is and how to narrow it.
+	developerListingMaxBytes      = 30000
+	developerSearchDefaultMatches = 200
 )
 
 const developerBashDescription = "Run a shell command in the project folder with `bash -c` (falls back to `sh` when bash is missing). " +
@@ -167,6 +173,10 @@ func developerGlobRegexp(pattern string) (*regexp.Regexp, error) {
 
 func (s *Server) readDeveloperFileNumbered(ctx context.Context, h *developerRuntimeHandle, project, rel string, offset, limit int) (string, error) {
 	raw, err := s.runDeveloperFS(ctx, h, nil, "read", project, rel)
+	var refusal *developerFSError
+	if errors.As(err, &refusal) && refusal.message == "not a file" {
+		return s.listDeveloperFolder(ctx, h, project, rel)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -186,6 +196,56 @@ func (s *Server) readDeveloperFileNumbered(ctx context.Context, h *developerRunt
 		return "", fmt.Errorf("%s is %d bytes, above the 2 MiB read limit; use search or bash (sed -n, head, tail) to inspect it", rel, file.Size)
 	}
 	return developerNumberedLines(file.Content, offset, limit), nil
+}
+
+// listDeveloperFolder answers dev_read_file on a folder: models often read a
+// directory to see what is in it, and "not a file" only costs them a turn.
+func (s *Server) listDeveloperFolder(ctx context.Context, h *developerRuntimeHandle, project, rel string) (string, error) {
+	raw, err := s.runDeveloperFS(ctx, h, nil, "list", project, rel)
+	if err != nil {
+		return "", err
+	}
+	var listing struct {
+		Entries   []developerFolderEntry `json:"entries"`
+		Truncated bool                   `json:"truncated"`
+	}
+	if err := json.Unmarshal(raw, &listing); err != nil {
+		return "", err
+	}
+	return developerFolderListing(rel, listing.Entries, listing.Truncated), nil
+}
+
+// developerFolderEntry is one entry of an at-devfs "list" result.
+type developerFolderEntry struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+	Size int64  `json:"size"`
+}
+
+func developerFolderListing(rel string, entries []developerFolderEntry, truncated bool) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s is a folder; its entries (use dev_glob to find files deeper down):\n", rel)
+	if len(entries) == 0 {
+		b.WriteString("(empty)\n")
+	}
+	for i, entry := range entries {
+		if b.Len() > developerListingMaxBytes {
+			fmt.Fprintf(&b, "[%d more entries]\n", len(entries)-i)
+			break
+		}
+		switch entry.Type {
+		case "dir":
+			b.WriteString(entry.Name + "/\n")
+		case "file":
+			fmt.Fprintf(&b, "%s (%d bytes)\n", entry.Name, entry.Size)
+		default:
+			fmt.Fprintf(&b, "%s (%s)\n", entry.Name, entry.Type)
+		}
+	}
+	if truncated {
+		b.WriteString("[listing stopped at 5000 entries]\n")
+	}
+	return b.String()
 }
 
 // runDeveloperBash runs one shell command. The timeout is the tool's own
