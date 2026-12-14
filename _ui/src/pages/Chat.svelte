@@ -3024,7 +3024,6 @@
 
   function setDeveloperMode(mode: DeveloperMode) {
     if (mode === developerMode) return;
-    if (mode === 'all' && !confirm('Allow all commands in this chat?\n\nThe model will run any shell command in your Developer Space without asking, including git push with your SSH keys and deleting files. Your space is isolated from the AT server, but not from anything your keys and tokens can reach.')) return;
     developerMode = mode;
     scheduleSettingsSave();
   }
