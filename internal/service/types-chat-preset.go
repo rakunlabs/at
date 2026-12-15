@@ -38,6 +38,11 @@ type ChatWorkbenchSetup struct {
 	// Developer Space container. Which project they address is per
 	// conversation and not part of a setup.
 	DeveloperTools bool `json:"developer_tools,omitempty"`
+	// DeveloperMode is how shell commands are approved: "" or "ask", "auto",
+	// "all" (see ValidateChatDeveloperMode). Named presets carry it so a setup
+	// for unattended work keeps its mode; the account default never does, so a
+	// new chat always starts at "ask".
+	DeveloperMode string `json:"developer_mode,omitempty"`
 	// Background runs each turn on the server so it keeps going after the
 	// page is closed (the conversation config's "background"). Carried by
 	// setups so a new chat does not have to switch it on every time.
@@ -64,6 +69,16 @@ const (
 	// already means "default" in saved setups, so unlimited needs its own value.
 	ChatUnlimitedMaxIterations = -1
 )
+
+// ValidateChatDeveloperMode accepts the shell approval modes of a Chats
+// setup; empty means "ask".
+func ValidateChatDeveloperMode(mode string) error {
+	switch mode {
+	case "", "ask", "auto", "all":
+		return nil
+	}
+	return fmt.Errorf("developer_mode must be ask, auto or all")
+}
 
 // ValidateChatMaxIterations accepts -1 (unlimited), 0 (default) and 1 through
 // the ceiling.
@@ -193,6 +208,14 @@ func NormalizeChatPresets(presets []ChatPreset) ([]ChatPreset, error) {
 		}
 		if err := ValidateChatMaxIterations(p.MaxIterations); err != nil {
 			return nil, fmt.Errorf("preset %q: %w", p.Name, err)
+		}
+		if err := ValidateChatDeveloperMode(p.DeveloperMode); err != nil {
+			return nil, fmt.Errorf("preset %q: %w", p.Name, err)
+		}
+		// "ask" is the default; storing it as absent keeps old and new
+		// presets comparable.
+		if p.DeveloperMode == "ask" {
+			p.DeveloperMode = ""
 		}
 		var err error
 		if p.MCPSets, err = normalizePresetSelection(p.Name, "MCP sets", p.MCPSets); err != nil {

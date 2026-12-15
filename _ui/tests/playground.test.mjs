@@ -75,6 +75,21 @@ test('reasoning effort survives defaults and both preset write paths', async () 
   ]);
 });
 
+test('presets carry the shell approval mode; the account default never does', async () => {
+  const setup = { model: 'p/m', developer_tools: true, developer_mode: 'all' };
+  response = {};
+  await api.savePlaygroundDefaults(setup);
+  response = { presets: [] };
+  await api.saveChatPresets([{ id: '', name: 'Unattended', ...setup }]);
+  response = { id: 'w1', name: 'Unattended', ...setup };
+  await api.createWorkspaceChatPreset({ name: 'Unattended', ...setup });
+  assert.deepEqual(calls, [
+    ['put', '/chats/defaults', { model: 'p/m', developer_tools: true }],
+    ['put', '/chats/presets', { presets: [{ id: '', name: 'Unattended', ...setup }] }],
+    ['post', '/chats/workspace-presets', { name: 'Unattended', ...setup }],
+  ]);
+});
+
 const conversation = (overrides = {}) => ({
   id: 'c1', owner_user_id: 'u1', title: 'Hello', system_prompt: '', provider_key: 'openai', model: 'gpt-4o',
   config: {}, created_at: '2026-09-10T00:00:00Z', updated_at: '2026-09-10T00:00:00Z', ...overrides,

@@ -825,7 +825,10 @@
   let developerSpace = $state('');
   let developerSpaces = $state<DeveloperSpace[]>([]);
   let developerApprovals = $state<string[]>([]);
-  /** How shell commands are approved in this conversation; never in presets. */
+  /**
+   * How shell commands are approved in this conversation. Named presets carry
+   * it; the account default never does, so a new chat starts at 'ask'.
+   */
   let developerMode = $state<DeveloperMode>('ask');
   let developerToolDefs = $state<DeveloperToolDef[]>([]);
   let developerSpaceStatus = $state<DeveloperToolsInfo['space'] | null>(null);
@@ -1628,7 +1631,7 @@
   // ─── Workbench config round-trip ───
 
   function currentConfig(): Record<string, unknown> {
-    const { model, system_prompt, reasoning_effort, mcp_code_mode, developer_tools, background, max_iterations, ...setup } = currentSetup();
+    const { model, system_prompt, reasoning_effort, mcp_code_mode, developer_tools, developer_mode, background, max_iterations, ...setup } = currentSetup();
     return {
       // Preserved, not offered: a conversation saved before direct MCP URLs
       // were removed keeps its record instead of having it rewritten away.
@@ -1660,10 +1663,11 @@
     developerProject = typeof c.developer_project === 'string' ? c.developer_project : '';
     developerSpace = typeof c.developer_space === 'string' ? c.developer_space : '';
     developerApprovals = names(c.developer_approvals);
-    developerMode = parseDeveloperMode(c.developer_mode);
     appliedPresetId = typeof c.preset_id === 'string' ? c.preset_id : '';
     cacheWarmer.reset();
     applySetup(normalizeWorkbenchSetup({ ...c, model: selectedModel, system_prompt: systemPrompt }));
+    // The conversation's own mode, even while its Developer Space tools are off.
+    developerMode = parseDeveloperMode(c.developer_mode);
     const headers = c.mcp_headers;
     legacyMcpHeaders = headers && typeof headers === 'object' && !Array.isArray(headers)
       ? Object.fromEntries(Object.entries(headers as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string'))
@@ -1677,6 +1681,7 @@
     selectedMCPSetNames = [...setup.mcp_sets];
     mcpCodeMode = setup.mcp_code_mode;
     developerTools = setup.developer_tools;
+    developerMode = setup.developer_mode;
     // A setup saved with a server model may meet a local one here; such a
     // turn cannot leave the browser, so background stays off.
     backgroundMode = setup.background && !backgroundBlockedBy;
@@ -2381,6 +2386,7 @@
       frontend_tools: [...enabledFrontendTools],
       mcp_code_mode: mcpCodeMode,
       developer_tools: developerTools,
+      developer_mode: developerMode,
       background: backgroundMode,
       max_iterations: maxIterations,
     });
@@ -2401,6 +2407,17 @@
     return preset && presetMatchesCurrent(preset) ? preset.id : '';
   });
 
+  /**
+   * The applied preset the reader has since changed — the one "Save changes"
+   * overwrites and "Discard" returns to. Reported separately from the active
+   * one, so clicking the preset is never the only way back to its name.
+   */
+  const modifiedPreset = $derived.by(() => {
+    if (!appliedPresetId || activePresetId) return undefined;
+
+    return presets.find(p => p.id === appliedPresetId);
+  });
+
   /** The entry the name box addresses — what Overwrite and Delete act on. */
   const draftPreset = $derived.by(() => {
     const name = presetDraftName.trim().toLowerCase();
@@ -2414,13 +2431,20 @@
    * transcript is untouched; only the setup changes, and the conversation's
    * own stored config is updated to match so a reload keeps it.
    */
-  function applyPreset(id: string) {
+  function applyPreset(id: string, confirmDiscard = true) {
     const preset = presets.find(p => p.id === id);
     if (!preset) {
       // "No preset" is a state, not an action: it reports that the setup
       // matches nothing saved, and must not wipe the reader's selections.
       appliedPresetId = '';
 
+      return;
+    }
+
+    // Re-applying the preset being edited would throw the edits away. Cycling
+    // has already kept them as the unsaved stop, so it does not ask.
+    if (confirmDiscard && modifiedPreset?.id === preset.id
+      && !confirm(`Discard your changes to "${preset.name}" and reload the saved preset?${preset.can_edit ? ' Use "Save changes" to keep them instead.' : ''}`)) {
       return;
     }
 
@@ -2477,10 +2501,28 @@
       addToast('Only the person who shared this workspace preset can overwrite it. Choose a new name to save a copy.', 'warn');
       return;
     }
+    await writePreset(presetSaveScope, name, existing);
+  }
 
+  /**
+   * Overwrites the applied preset with the current setup under its own name
+   * and scope, whatever the name box says — the "I changed it, keep it" path.
+   */
+  async function saveChangesToPreset() {
+    const preset = modifiedPreset;
+    if (!preset || !preset.can_edit || presetSaving) return;
+    await writePreset(preset.scope, preset.name, preset);
+    if (activePresetId === preset.id) {
+      presetSaveScope = preset.scope;
+      presetDraftName = preset.name;
+      addToast(`Saved your changes to "${preset.name}".`, 'info');
+    }
+  }
+
+  async function writePreset(scope: 'personal' | 'workspace', name: string, existing: ChatPreset | undefined) {
     presetSaving = true;
     try {
-      if (presetSaveScope === 'workspace') {
+      if (scope === 'workspace') {
         const entry = existing
           ? await updateWorkspaceChatPreset(existing.id, { name, ...currentSetup() })
           : await createWorkspaceChatPreset({ name, ...currentSetup() });
@@ -2504,6 +2546,16 @@
     } finally {
       presetSaving = false;
     }
+  }
+
+  /** Returns to the applied preset as saved, dropping the changes made since. */
+  function discardPresetChanges() {
+    const preset = modifiedPreset;
+    if (!preset) return;
+    applySetup(normalizeWorkbenchSetup(preset, FRONTEND_TOOL_NAMES));
+    appliedPresetId = preset.id;
+    void refreshTools();
+    scheduleSettingsSave();
   }
 
   /** Deleting a preset removes a saved setup, never the current selections. */
@@ -5552,7 +5604,7 @@
 
   const modelLabel = (ref: string) => ref.slice(ref.indexOf('/') + 1) || ref;
   const providerLabel = (ref: string) => (ref.includes('/') ? ref.slice(0, ref.indexOf('/')) : '');
-  let activePresetName = $derived(presets.find(p => p.id === activePresetId)?.name ?? '');
+  let activePresetName = $derived(presets.find(p => p.id === activePresetId)?.name ?? (modifiedPreset ? `${modifiedPreset.name}*` : ''));
   let conversationTitle = $derived(conversation?.title?.trim() || (conversationId ? 'Untitled conversation' : 'New chat'));
 
   function setModel(ref: string) {
@@ -5572,7 +5624,7 @@
       index = 0;
     }
     const next = stops[(index + 1) % stops.length];
-    if (next) applyPreset(next);
+    if (next) applyPreset(next, false);
     else restoreCustomSetup();
   }
 
@@ -5594,6 +5646,10 @@
       const toItem = (p: ChatPreset) => ({ label: p.name, current: p.id === activePresetId, run: () => applyPreset(p.id) });
       return [
         ...(customSetup ? [{ label: 'Current', items: [{ label: 'My unsaved setup', current: onCustomSetup, run: restoreCustomSetup }] }] : []),
+        ...(modifiedPreset ? [{ label: `Changed: ${modifiedPreset.name}`, items: [
+          ...(modifiedPreset.can_edit ? [{ label: `Save changes to "${modifiedPreset.name}"`, run: () => void saveChangesToPreset() }] : []),
+          { label: `Discard changes`, run: discardPresetChanges },
+        ] }] : []),
         { label: 'My presets', items: personalPresets.map(toItem) },
         { label: 'Workspace presets', items: workspacePresets.map(toItem) },
         { label: 'Manage', items: [{ label: 'Save or edit presets…', run: () => openWorkbench('prompt') }] },
@@ -5990,21 +6046,26 @@
                     <span class="w-20 shrink-0 text-xs text-dark-text-muted">{group.label}</span>
                     {#each group.items as preset (preset.id)}
                       {@const active = activePresetId === preset.id}
+                      {@const changed = modifiedPreset?.id === preset.id}
                       <button
                         onclick={() => applyPreset(preset.id)}
-                        aria-pressed={active}
+                        aria-pressed={active || changed}
                         title={active
                           ? `"${preset.name}" is the current setup`
-                          : `Apply "${preset.name}" to this conversation${preset.scope === 'workspace' && !preset.can_edit ? ' (shared by a teammate)' : ''}`}
+                          : changed
+                            ? `You changed "${preset.name}" since applying it. Click to discard the changes and reload it.`
+                            : `Apply "${preset.name}" to this conversation${preset.scope === 'workspace' && !preset.can_edit ? ' (shared by a teammate)' : ''}`}
                         class={[
                           'flex max-w-56 items-center gap-1 border px-2 py-1 text-xs focus-visible:outline-2 focus-visible:outline-accent',
                           active
                             ? 'border-accent bg-dark-elevated text-dark-text'
-                            : 'border-dark-border-subtle text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text',
+                            : changed
+                              ? 'border-dashed border-[var(--oc-peach)] bg-dark-elevated text-dark-text'
+                              : 'border-dark-border-subtle text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text',
                         ]}
                       >
                         {#if active}<Check size={12} class="shrink-0 text-accent" />{/if}
-                        <span class="truncate">{preset.name}</span>
+                        <span class="truncate">{preset.name}{#if changed}<span class="text-[var(--oc-peach)]" aria-label=" (changed)">*</span>{/if}</span>
                         {#if preset.model}<span class="hidden truncate text-dark-text-faint sm:inline">· {preset.model.split('/').pop()}</span>{/if}
                       </button>
                     {/each}
@@ -6033,6 +6094,37 @@
             </div>
           {:else}
             <p class="mb-2 text-xs text-dark-text-muted">No presets yet. Name the current setup below to save it.</p>
+          {/if}
+          <!-- The applied preset was changed: offer to keep the edits in it
+               rather than making the reader retype its name, and say that
+               clicking it again would reload the saved version. -->
+          {#if modifiedPreset}
+            <div role="status" class="mb-2 flex flex-wrap items-center gap-2 border border-dashed border-[var(--oc-peach)] px-2.5 py-1.5 text-xs">
+              <span class="min-w-0 flex-1 text-dark-text-secondary">
+                You changed <span class="text-dark-text">{modifiedPreset.name}</span> since applying it.
+                {#if !modifiedPreset.can_edit}It belongs to a teammate; save a copy under a new name below.{/if}
+              </span>
+              {#if modifiedPreset.can_edit}
+                <button
+                  onclick={() => void saveChangesToPreset()}
+                  disabled={presetSaving}
+                  title={`Overwrite "${modifiedPreset.name}" with the current setup`}
+                  class="px-2.5 py-1 bg-accent text-dark-base hover:bg-accent-hover disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-accent"
+                >Save changes</button>
+              {/if}
+              <button
+                onclick={() => { if (modifiedPreset) { presetSaveScope = modifiedPreset.can_edit ? modifiedPreset.scope : 'personal'; presetDraftName = `${modifiedPreset.name} copy`; } }}
+                disabled={presetSaving}
+                title="Fill the name box below to save the current setup as a new preset"
+                class="px-2.5 py-1 border border-dark-border-subtle text-dark-text-secondary hover:bg-dark-elevated disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-accent"
+              >Save as new…</button>
+              <button
+                onclick={discardPresetChanges}
+                disabled={presetSaving}
+                title={`Return to "${modifiedPreset.name}" as saved`}
+                class="px-2.5 py-1 border border-dark-border-subtle text-dark-text-secondary hover:bg-dark-elevated disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-accent"
+              >Discard</button>
+            </div>
           {/if}
           <div class="flex flex-wrap gap-2">
             <select

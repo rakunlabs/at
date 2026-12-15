@@ -63,9 +63,18 @@ function names(value: unknown): string[] {
     : [];
 }
 
-/** Saved empty selections stay empty; only absent browser tools use defaults. */
+function developerMode(value: unknown): 'ask' | 'auto' | 'all' {
+  return value === 'auto' || value === 'all' ? value : 'ask';
+}
+
+/**
+ * Saved empty selections stay empty; only absent browser tools use defaults.
+ * The shell approval mode only means something with the Developer Space tools
+ * on, so without them it is always 'ask' and never makes two setups differ.
+ */
 export function normalizeWorkbenchSetup(input: PlaygroundDefaults | Record<string, unknown>, frontendDefaults: string[] = []): WorkbenchSetup {
   const tools = normalizeChatToolSelections(names(input.builtin_tools), names(input.frontend_tools ?? frontendDefaults));
+  const developerTools = input.developer_tools === true;
   return {
     model: typeof input.model === 'string' ? input.model : '',
     reasoning_effort: typeof input.reasoning_effort === 'string' ? input.reasoning_effort : '',
@@ -75,7 +84,8 @@ export function normalizeWorkbenchSetup(input: PlaygroundDefaults | Record<strin
     ...tools,
     // On unless explicitly turned off.
     mcp_code_mode: input.mcp_code_mode !== false,
-    developer_tools: input.developer_tools === true,
+    developer_tools: developerTools,
+    developer_mode: developerTools ? developerMode(input.developer_mode) : 'ask',
     background: input.background === true,
     max_iterations: normalizeMaxIterations(input.max_iterations),
   };
@@ -85,11 +95,16 @@ export function initialWorkbenchSetup(frontendDefaults: string[]): WorkbenchSetu
   return normalizeWorkbenchSetup({ builtin_tools: ['whoami'] }, frontendDefaults);
 }
 
-/** New chats take the whole saved setup, never a mix with the previous chat. */
+/**
+ * New chats take the whole saved setup, never a mix with the previous chat.
+ * They always start asking before shell commands: a looser mode is chosen per
+ * chat or by applying a preset, never inherited silently.
+ */
 export function newWorkbenchSetup(defaults: WorkbenchSetup, models: string[]): WorkbenchSetup {
   return normalizeWorkbenchSetup({
     ...defaults,
     model: models.includes(defaults.model) ? defaults.model : (models[0] ?? ''),
+    developer_mode: 'ask',
   });
 }
 
@@ -107,6 +122,7 @@ export function workbenchSetupsEqual(left: WorkbenchSetup, right: WorkbenchSetup
     && sameSelection(left.frontend_tools, right.frontend_tools)
     && left.mcp_code_mode === right.mcp_code_mode
     && left.developer_tools === right.developer_tools
+    && left.developer_mode === right.developer_mode
     && left.background === right.background
     && left.max_iterations === right.max_iterations;
 }

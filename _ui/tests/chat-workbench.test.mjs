@@ -23,7 +23,7 @@ test('shipped setup enables whoami and copies browser defaults', () => {
 test('normalization preserves explicit none, migrates todos and copies selections', () => {
   const input = { model: 'p/m', reasoning_effort: 'high', system_prompt: 'Prompt', mcp_sets: ['ops', 'ops'], skills: ['docs'], builtin_tools: ['todo_read', 'whoami', 'whoami'], frontend_tools: [] };
   const setup = normalizeWorkbenchSetup(input, ['question']);
-  assert.deepEqual(setup, { ...input, mcp_sets: ['ops'], builtin_tools: ['whoami'], frontend_tools: ['todo_read'], mcp_code_mode: true, developer_tools: false, background: false, max_iterations: 0 });
+  assert.deepEqual(setup, { ...input, mcp_sets: ['ops'], builtin_tools: ['whoami'], frontend_tools: ['todo_read'], mcp_code_mode: true, developer_tools: false, developer_mode: 'ask', background: false, max_iterations: 0 });
   assert.deepEqual(normalizeWorkbenchSetup({ builtin_tools: [], frontend_tools: [] }, ['question']).frontend_tools, []);
   assert.deepEqual(normalizeWorkbenchSetup({}, ['question']).builtin_tools, []);
   assert.deepEqual(normalizeWorkbenchSetup({}, ['question']).frontend_tools, ['question']);
@@ -34,7 +34,7 @@ test('normalization preserves explicit none, migrates todos and copies selection
 
 test('foreign config values cannot become prompts or tool selections', () => {
   const setup = normalizeWorkbenchSetup({ model: false, reasoning_effort: 3, system_prompt: {}, skills: 'docs', mcp_sets: [null, 'ops', 3], builtin_tools: ['whoami', false], frontend_tools: {} });
-  assert.deepEqual(setup, { model: '', reasoning_effort: '', system_prompt: '', skills: [], mcp_sets: ['ops'], builtin_tools: ['whoami'], frontend_tools: [], mcp_code_mode: true, developer_tools: false, background: false, max_iterations: 0 });
+  assert.deepEqual(setup, { model: '', reasoning_effort: '', system_prompt: '', skills: [], mcp_sets: ['ops'], builtin_tools: ['whoami'], frontend_tools: [], mcp_code_mode: true, developer_tools: false, developer_mode: 'ask', background: false, max_iterations: 0 });
 });
 
 test('new chat restores the entire account setup without re-enabling disabled tools', () => {
@@ -103,4 +103,30 @@ test('the step field: empty is the default 60, 0 is no limit', () => {
   assert.equal(maxIterationsFromInput('75'), 75);
   assert.equal(maxIterationsInput(75), '75');
   assert.equal(maxIterationsFromInput('9999'), 240);
+});
+
+test('presets carry the shell approval mode; new chats always start at ask', () => {
+  const setup = normalizeWorkbenchSetup({ developer_tools: true, developer_mode: 'all' });
+  assert.equal(setup.developer_mode, 'all');
+  assert.equal(normalizeWorkbenchSetup({ developer_tools: true, developer_mode: 'auto' }).developer_mode, 'auto');
+  assert.equal(normalizeWorkbenchSetup({ developer_tools: true, developer_mode: 'yolo' }).developer_mode, 'ask');
+  // Without the Developer Space tools the mode means nothing and never differs.
+  assert.equal(normalizeWorkbenchSetup({ developer_tools: false, developer_mode: 'all' }).developer_mode, 'ask');
+  assert.equal(workbenchSetupsEqual(setup, { ...setup, developer_mode: 'ask' }), false);
+  // The account default seeds new chats: they never inherit a looser mode.
+  assert.equal(newWorkbenchSetup(setup, []).developer_mode, 'ask');
+  assert.equal(newWorkbenchSetup(setup, []).developer_tools, true);
+  // Chat.svelte saves the mode with the setup and restores it from one.
+  assert.match(source, /developer_mode: developerMode,/);
+  assert.match(source, /developerMode = setup\.developer_mode;/);
+});
+
+test('a changed preset can be saved under its own name or discarded', () => {
+  assert.match(source, /const modifiedPreset = \$derived\.by\(\(\) => \{\s*if \(!appliedPresetId \|\| activePresetId\) return undefined;/);
+  assert.match(source, /async function saveChangesToPreset\(\)[\s\S]*?await writePreset\(preset\.scope, preset\.name, preset\);/);
+  assert.match(source, /function discardPresetChanges\(\)[\s\S]*?applySetup\(normalizeWorkbenchSetup\(preset, FRONTEND_TOOL_NAMES\)\);/);
+  // Clicking the changed preset asks before dropping the edits; cycling does not.
+  assert.match(source, /if \(confirmDiscard && modifiedPreset\?\.id === preset\.id/);
+  assert.match(source, /if \(next\) applyPreset\(next, false\);/);
+  assert.match(source, />Save changes<\/button>/);
 });

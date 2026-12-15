@@ -1544,7 +1544,12 @@ workspace-unique, case-insensitive name. Personal presets remain in
 The toolbar switcher is controlled by a **derived** id: once
 any selection diverges from the applied preset it reports "No preset" rather
 than a stale name, and selecting "No preset" is a state, not an action — it
-clears the claim, never the reader's selections. A preset naming an unavailable
+clears the claim, never the reader's selections. The applied id itself is kept
+(`modifiedPreset`), so a changed preset shows as `Name*` with **Save changes**
+(overwrite it under its own name and scope, whatever the name box says),
+**Save as new…** and **Discard**; clicking the changed preset again asks before
+reloading it, because that would drop the edits. Presets also carry the shell
+approval mode (`developer_mode`) — see Developer Spaces below. A preset naming an unavailable
 model drops that reference and says so, because silently rewriting the model
 pair would be worse than a toast. `frontend_tools` is the one selection where
 nil and `[]` differ (shipped defaults vs. explicitly none), so normalization
@@ -4976,8 +4981,11 @@ observation on the turn's trace (`origin: developer_space`).
   which executes or refuses them in call order and stores `always` grants
   (and a clone's project) in the conversation config. A new message instead
   closes them as not approved.
-  **Approval modes** (`config.developer_mode`, per conversation, never in
-  presets; workbench → Developer Space, or the `ask`/`auto`/`allow all`
+  **Approval modes** (`config.developer_mode`, per conversation; named
+  presets carry it as `developer_mode` with the Developer Space tools on, the
+  account default never does — `PlaygroundDefaultsAPI` drops it and
+  `newWorkbenchSetup` resets it, so a new chat starts at `ask`;
+  workbench → Developer Space, or the `ask`/`auto`/`allow all`
   label in the composer status line, which cycles): `ask` is the above;
   `auto` runs commands unless `developerCommandRisk`
   (`helper/chat-developer.ts`) names a reason — push/publish, Git history

@@ -270,6 +270,12 @@ export interface PlaygroundDefaults {
   mcp_code_mode?: boolean;
   /** Offer the dev_* tools that work in the reader's Developer Space. */
   developer_tools?: boolean;
+  /**
+   * How shell commands are approved: 'ask' (default), 'auto' or 'all'.
+   * Named presets carry it; the account default never does, so a new chat
+   * always starts at 'ask'.
+   */
+  developer_mode?: 'ask' | 'auto' | 'all';
   /** Run each turn on the server so it continues after the page is closed. */
   background?: boolean;
   /** Model/tool steps per turn; 0 or absent means the default (20). */
@@ -317,7 +323,9 @@ export interface ChatPreset extends PlaygroundDefaults {
   owner_user_id?: string;
 }
 
-const PRESET_FIELDS = ['id', 'name', ...DEFAULTS_FIELDS] as const;
+/** A preset is a default with a name, plus the shell approval mode. */
+const PRESET_SETUP_FIELDS = [...DEFAULTS_FIELDS, 'developer_mode'] as const;
+const PRESET_FIELDS = ['id', 'name', ...PRESET_SETUP_FIELDS] as const;
 
 /** Never `null`: the page iterates the list without a nil check. */
 export async function listChatPresets(): Promise<ChatPreset[]> {
@@ -354,7 +362,7 @@ export async function listWorkspaceChatPresets(): Promise<ChatPreset[]> {
 function workspacePresetBody(preset: Pick<ChatPreset, 'name'> & PlaygroundDefaults): Record<string, unknown> {
   const source = preset as unknown as Record<string, unknown>;
   const out: Record<string, unknown> = { name: preset.name };
-  for (const field of DEFAULTS_FIELDS) {
+  for (const field of PRESET_SETUP_FIELDS) {
     const value = source[field];
     if (value !== undefined) out[field] = value;
   }

@@ -35,7 +35,8 @@ export function developerCommandApproved(approvals: readonly string[], command: 
 /**
  * How a conversation approves Developer Space commands. `ask` asks for every
  * command an approval does not cover; `auto` runs commands unless they look
- * risky; `all` never asks. Per conversation, never carried by presets.
+ * risky; `all` never asks. Per conversation; a named preset carries it too,
+ * but the account default for new chats never does.
  */
 export type DeveloperMode = 'ask' | 'auto' | 'all';
 

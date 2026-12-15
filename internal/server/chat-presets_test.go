@@ -149,6 +149,56 @@ func TestChatPresetsValidation(t *testing.T) {
 	}
 }
 
+// Presets carry the shell approval mode so a setup for unattended work keeps
+// it; the account default never stores one, so a new chat starts at "ask".
+func TestChatPresetsCarryDeveloperMode(t *testing.T) {
+	s, _, tokens := playgroundFixture(t)
+
+	w := chatPresetsRequest(s, tokens[0], "PUT", `{"presets":[
+		{"name":"Unattended","developer_tools":true,"developer_mode":"all"},
+		{"name":"Careful","developer_tools":true,"developer_mode":"ask"}
+	]}`)
+	if w.Code != 200 {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	presets := decodeChatPresets(t, w)
+	if presets[0].DeveloperMode != "all" {
+		t.Fatalf("mode was not kept: %+v", presets[0])
+	}
+	// "ask" is the default and is stored as absent.
+	if presets[1].DeveloperMode != "" {
+		t.Fatalf("ask was stored explicitly: %+v", presets[1])
+	}
+
+	if w := chatPresetsRequest(s, tokens[0], "PUT", `{"presets":[{"name":"Bad","developer_mode":"yolo"}]}`); w.Code != 400 {
+		t.Fatalf("accepted an unknown mode: %d %s", w.Code, w.Body)
+	}
+	if w := workspaceChatPresetRequest(s, tokens[0], "POST", "", `{"name":"Bad","developer_mode":"yolo"}`); w.Code != 400 {
+		t.Fatalf("workspace preset accepted an unknown mode: %d %s", w.Code, w.Body)
+	}
+	w = workspaceChatPresetRequest(s, tokens[0], "POST", "", `{"name":"Shared auto","developer_tools":true,"developer_mode":"auto"}`)
+	if w.Code != 201 {
+		t.Fatalf("workspace preset: %d %s", w.Code, w.Body)
+	}
+	var shared service.WorkspaceChatPreset
+	if err := json.Unmarshal(w.Body.Bytes(), &shared); err != nil {
+		t.Fatal(err)
+	}
+	if shared.DeveloperMode != "auto" {
+		t.Fatalf("workspace preset lost the mode: %+v", shared)
+	}
+
+	r := httptest.NewRequest("PUT", "/at/api/v1/chats/defaults", strings.NewReader(`{"developer_tools":true,"developer_mode":"all"}`))
+	r.Header.Set("Authorization", "Bearer "+tokens[0])
+	r.Header.Set("X-AT-Workspace-ID", "legacy-default")
+	r.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.server.ServeHTTP(rec, r)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "developer_mode") {
+		t.Fatalf("account default kept the mode: %d %s", rec.Code, rec.Body)
+	}
+}
+
 // A preset is a default with a name. If the two payloads could drift, a setup
 // saved through one surface would come back incomplete through the other.
 func TestChatPresetSharesDefaultsPayload(t *testing.T) {
