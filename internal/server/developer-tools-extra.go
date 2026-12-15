@@ -133,7 +133,7 @@ const developerJobDir = "/tmp/at-jobs"
 
 var developerJobIDPattern = regexp.MustCompile(`^[0-9a-z]{26}$`)
 
-func (s *Server) startDeveloperBackgroundJob(ctx context.Context, h *developerRuntimeHandle, project, command string) (string, error) {
+func (s *Server) startDeveloperBackgroundJob(ctx context.Context, h *developerRuntimeHandle, project, command string, extraEnv map[string]string) (string, error) {
 	id := strings.ToLower(ulid.Make().String())
 	script := developerShellPath + `set -e
 mkdir -p "$AT_JOB_DIR"
@@ -149,6 +149,9 @@ echo $! > "$AT_JOB_DIR/$AT_JOB_ID.pid"
 printf '%s\n' "$PWD" > "$AT_JOB_DIR/$AT_JOB_ID.cwd"
 printf '%s' "$AT_COMMAND" > "$AT_JOB_DIR/$AT_JOB_ID.cmd"`
 	env := map[string]string{"AT_COMMAND": command, "AT_JOB_DIR": developerJobDir, "AT_JOB_ID": id}
+	for k, v := range extraEnv {
+		env[k] = v
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	_, stderr, code, err := h.manager.ExecArgs(ctx, h.scope, h.cfg, service.DeveloperAbsolutePath(project), env, "sh", "-c", script)

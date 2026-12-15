@@ -136,6 +136,24 @@ func TestDeveloperMachineEndToEnd(t *testing.T) {
 	if r := call("dev_bash", `{"command":"cat main.txt && pwd"}`); r.Error != "" || !strings.Contains(r.Output, "hello from AT") || !strings.Contains(r.Output, filepath.Join(shared, "code", "app")) {
 		t.Fatalf("terminal did not keep its directory: %+v", r)
 	}
+	// A background job starts in the terminal's directory and is read back.
+	r := call("dev_bash", `{"command":"cat main.txt","background":true}`)
+	if r.Error != "" || !strings.Contains(r.Output, "Started background job") {
+		t.Fatalf("background: %+v", r)
+	}
+	job := strings.Fields(strings.TrimPrefix(r.Output, "Started background job "))[0]
+	job = strings.TrimSuffix(job, ".")
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		out := call("dev_bash_output", `{"job_id":"`+job+`"}`)
+		if strings.Contains(out.Output, "hello from AT") && strings.Contains(out.Output, "[exit 0]") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("background job output: %+v", out)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	// The page's file API reaches the same folder.
 	if w := developerAPIRequest(s, token, "GET", "/api/v1/developer-space/files?path=app", "", header); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "main.txt") {
 		t.Fatalf("list: %d %s", w.Code, w.Body)

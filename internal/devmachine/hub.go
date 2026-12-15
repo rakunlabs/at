@@ -258,6 +258,11 @@ func (d *Driver) Exec(ctx context.Context, handle string, req container.ExecRequ
 		case FrameStderr:
 			_, _ = stderr.Write(payload)
 		case FrameExit:
+			// A command killed because AT gave up on it is reported as
+			// that, not as an ordinary exit status.
+			if err := ctx.Err(); err != nil {
+				return -1, err
+			}
 			return ExitCode(payload), nil
 		case FrameError:
 			return -1, errors.New(string(payload))

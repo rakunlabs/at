@@ -44,7 +44,7 @@ func (s *Server) DeveloperToolListAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	usable := (space.Status == service.DeveloperSpaceReady || space.IsMachine()) && !space.ExecutionSuspended
 	if project := strings.TrimSpace(r.URL.Query().Get("project")); project != "" && usable {
-		if in := s.readDeveloperInstructions(r.Context(), project); in != nil {
+		if in := s.readDeveloperInstructions(ctx, project); in != nil {
 			out["instructions"] = in
 		}
 	}

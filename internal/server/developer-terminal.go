@@ -45,7 +45,8 @@ func (s *Server) DeveloperSpaceTerminalAPI(w http.ResponseWriter, r *http.Reques
 	// A folder deleted since the tab was opened falls back to the space root
 	// rather than failing the attach with an opaque docker error.
 	workDir := service.DeveloperAbsolutePath(cwd)
-	if cwd != "" {
+	// On a computer the agent falls back itself (and Windows has no test).
+	if cwd != "" && !h.space.IsMachine() {
 		if _, _, code, err := h.exec(ctx, s, service.DeveloperWorkspaceRoot, "test", "-d", workDir); err != nil || code != 0 {
 			workDir = service.DeveloperWorkspaceRoot
 		}

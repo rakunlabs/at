@@ -344,3 +344,19 @@ func TestDeveloperBashTimeoutHasNoCeiling(t *testing.T) {
 		t.Fatalf("a huge timeout must mean no practical limit, got %s", got)
 	}
 }
+
+func TestDeveloperSplitCwd(t *testing.T) {
+	m := developerCwdMark
+	for _, tc := range []struct{ in, out, cwd string }{
+		{"hello\n\n" + m + "/workspace/p/ui\n" + m + "root=\n", "hello", "/workspace/p/ui"},
+		{"\n" + m + "/home/me/at-workspace/code/app\n" + m + "root=/home/me/at-workspace/code\n", "", "/workspace/app"},
+		{"\n" + m + "/home/me/at-workspace/code\n" + m + "root=/home/me/at-workspace/code\n", "", "/workspace"},
+		{"no report", "no report", ""},
+		{m + "/fake printed by the command\nreal output\n\n" + m + "/workspace\n", m + "/fake printed by the command\nreal output", "/workspace"},
+	} {
+		out, cwd := developerSplitCwd(tc.in)
+		if out != tc.out || cwd != tc.cwd {
+			t.Errorf("developerSplitCwd(%q) = %q, %q; want %q, %q", tc.in, out, cwd, tc.out, tc.cwd)
+		}
+	}
+}

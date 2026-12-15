@@ -94,12 +94,9 @@ func developerShellSession(args map[string]any, project string) (string, error) 
 }
 
 // developerSessionPrelude enters a session's directory and variables for a
-// background job (dir and name are generated or validated, so they need no
-// quoting).
-func developerSessionPrelude(dir, session string) string {
-	d := dir + "/" + session
-	return "if [ -f " + d + ".env ]; then . " + d + ".env 2>/dev/null; fi; if [ -f " + d + ".cwd ]; then cd \"$(cat " + d + ".cwd)\" 2>/dev/null || true; fi; "
-}
+// background job. The state file travels in AT_SESSION_FILE (an environment
+// value, so a computer's agent maps it onto its own temp folder).
+const developerSessionPrelude = `if [ -f "$AT_SESSION_FILE.env" ]; then . "$AT_SESSION_FILE.env" 2>/dev/null; fi; if [ -f "$AT_SESSION_FILE.cwd" ]; then cd "$(cat "$AT_SESSION_FILE.cwd")" 2>/dev/null || true; fi; unset AT_SESSION_FILE; `
 
 // developerSessionScript wraps a command so it starts in the session's
 // directory with its variables, and saves both afterwards (also when the
@@ -118,7 +115,7 @@ if [ -f "$at_f.cwd" ]; then cd "$(cat "$at_f.cwd")" 2>/dev/null || true; fi
 eval "$AT_USER_COMMAND"
 at_rc=$?
 pwd > "$at_f.cwd" 2>/dev/null
-if [ -n "$AT_CWD_MARK" ]; then printf '\n%s%s\n' "$AT_CWD_MARK" "$(pwd)"; fi
+if [ -n "$AT_CWD_MARK" ]; then printf '\n%s%s\n%s%s\n' "$AT_CWD_MARK" "$(pwd)" "$AT_CWD_MARK" "root=${AT_SPACE_ROOT:-}"; fi
 for at_v in $(env | sed -n 's/^\(AT_[A-Za-z0-9_]*\)=.*/\1/p;s/^\(BASH_[A-Za-z0-9_%]*\)=.*/\1/p'); do unset "$at_v" 2>/dev/null; done
 unset PWD OLDPWD SHLVL _ HOSTNAME TERM SHELL 2>/dev/null
 export -p > "$at_f.env" 2>/dev/null
@@ -128,18 +125,37 @@ exit $at_rc`
 const developerCwdMark = "\x1eat-cwd:"
 
 // developerSplitCwd removes the directory report from a command's output.
+// The report is the trailing marker lines: the final directory and, on a
+// computer, the space folder (root=…), which maps the directory back onto
+// /workspace. Marker text the command itself printed earlier is left alone.
 func developerSplitCwd(output string) (string, string) {
-	i := strings.LastIndex(output, developerCwdMark)
-	if i < 0 {
+	lines := strings.Split(strings.TrimRight(output, "\n"), "\n")
+	end := len(lines)
+	var cwd, root string
+	for end > 0 {
+		value, ok := strings.CutPrefix(lines[end-1], developerCwdMark)
+		if !ok {
+			break
+		}
+		if r, isRoot := strings.CutPrefix(value, "root="); isRoot {
+			root = r
+		} else {
+			cwd = value
+		}
+		end--
+	}
+	if end == len(lines) {
 		return output, ""
 	}
-	cwd := strings.TrimSpace(output[i+len(developerCwdMark):])
-	if j := strings.IndexByte(cwd, '\n'); j >= 0 {
-		cwd = cwd[:j]
+	if root != "" {
+		if cwd == root {
+			cwd = service.DeveloperWorkspaceRoot
+		} else if rest, ok := strings.CutPrefix(cwd, root+"/"); ok {
+			cwd = service.DeveloperAbsolutePath(rest)
+		}
 	}
-	rest := output[:i]
-	rest = strings.TrimSuffix(rest, "\n")
-	return rest, cwd
+	// The script prints a newline before the report; drop that one.
+	return strings.TrimSuffix(strings.Join(lines[:end], "\n"), "\n"), cwd
 }
 
 // developerNumberedLines renders content like `cat -n`: a right-aligned line

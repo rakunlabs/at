@@ -202,3 +202,36 @@ func TestMapPath(t *testing.T) {
 		t.Fatal("ftp accepted")
 	}
 }
+
+// TestAgentKillsAbandonedCommands: when AT gives up on a command (its
+// context ends, e.g. the dev_bash timeout), the process on the computer and
+// its children end too instead of running on unseen.
+func TestAgentKillsAbandonedCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	hub, root := startPair(t)
+	m := hub.Manager("m1")
+	cfg := container.Config{Enabled: true, Image: "", KeepAlive: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	marker := filepath.Join(root, "still-running")
+	_, _, _, err := m.ExecArgs(ctx, "k", cfg, "/workspace", nil, "sh", "-c", "(sleep 2; touch '"+marker+"') & sleep 30")
+	if err == nil {
+		t.Fatal("abandoned command reported success")
+	}
+	time.Sleep(3 * time.Second)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the command's child kept running after AT gave up on it")
+	}
+	// A missing work folder is an error, not silently created.
+	if _, _, _, err := m.ExecArgs(context.Background(), "k", cfg, "/workspace/nope", nil, "pwd"); err == nil {
+		t.Fatal("missing work folder accepted")
+	}
+	if _, err := os.Stat(filepath.Join(root, "nope")); err == nil {
+		t.Fatal("missing work folder was created")
+	}
+}

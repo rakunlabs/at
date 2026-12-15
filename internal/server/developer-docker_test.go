@@ -99,7 +99,7 @@ func TestDeveloperPatchJobsAndFormatInDocker(t *testing.T) {
 	}
 
 	// Background job: starts, is listed, its output is readable, it finishes.
-	started, err := s.startDeveloperBackgroundJob(ctx, h, "proj", "echo started; sleep 1; echo done")
+	started, err := s.startDeveloperBackgroundJob(ctx, h, "proj", "echo started; sleep 1; echo done", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestDeveloperPatchJobsAndFormatInDocker(t *testing.T) {
 	if list, _ := s.developerJobOutput(ctx, h, map[string]any{}); !strings.Contains(list, id) {
 		t.Fatalf("job list: %q", list)
 	}
-	long, err := s.startDeveloperBackgroundJob(ctx, h, "proj", "sleep 60")
+	long, err := s.startDeveloperBackgroundJob(ctx, h, "proj", "sleep 60", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -234,8 +234,8 @@ func (s *Server) runDeveloperContainerTool(ctx context.Context, h *developerRunt
 			if err != nil {
 				return "", err
 			}
-			command = developerSessionPrelude(developerShellSessionDir+"/"+developerShellScope(ctx), session) + command
-			return s.startDeveloperBackgroundJob(ctx, h, project, command)
+			return s.startDeveloperBackgroundJob(ctx, h, project, developerSessionPrelude+command,
+				map[string]string{"AT_SESSION_FILE": developerShellSessionDir + "/" + developerShellScope(ctx) + "/" + session})
 		}
 		return s.runDeveloperBash(ctx, h, project, args)
 	case "dev_bash_output":

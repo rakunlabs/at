@@ -4836,6 +4836,13 @@ helper in-process (`at-devfs` argv[0]), and refuses roots outside the shared
 folder. Commands run as the account that started the agent, in a process
 group killed on timeout. Remove/Stop/Purge never delete files on a computer.
 An offline computer fails tools at once with an error the model reads.
+A command AT gives up on (timeout, cancelled call, lost stream) is killed
+with its process group and reported as an error, not an exit status. The
+terminal is a real PTY on Linux/macOS/BSD and a ConPTY pseudo console on
+Windows 10 1809+ (`agent_windows.go`, pipes only as a fallback), so vim and
+other full-screen programs work. dev_bash needs `sh`: on Windows that is Git
+for Windows, and its absence is reported as such. `/tmp/at-shells` and
+`/tmp/at-jobs` map onto the computer's own temp folder.
 Regressions: `internal/devmachine/devmachine_test.go` (real agent over
 httptest: exec, stdin, mapping, helper containment, PTY), store
 `TestDeveloperSpacesSeveralAndMachines`, `_ui/tests/developer-machines.test.mjs`.

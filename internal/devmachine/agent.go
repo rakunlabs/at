@@ -176,11 +176,17 @@ func (a *Agent) serveStream(ctx context.Context, stream net.Conn) {
 // spaceRoot is the space's folder on this computer: Root joined with the
 // request's relative root, which may not leave Root.
 func (a *Agent) spaceRoot(rel string) (string, error) {
-	clean := filepath.Clean(filepath.FromSlash("/" + rel))
-	if strings.Contains(rel, "..") {
+	// The server sends a cleaned relative path; refuse anything else rather
+	// than resolving it (absolute paths, drive letters, parent segments).
+	if strings.HasPrefix(rel, "/") || strings.ContainsAny(rel, "\\:\x00") {
 		return "", errors.New("space folder must stay inside the shared folder")
 	}
-	return filepath.Join(a.Root, clean), nil
+	for _, part := range strings.Split(rel, "/") {
+		if part == ".." {
+			return "", errors.New("space folder must stay inside the shared folder")
+		}
+	}
+	return filepath.Join(a.Root, filepath.FromSlash(rel)), nil
 }
 
 // MapPath turns a virtual /workspace path into a path on this computer.
@@ -198,6 +204,14 @@ func MapPath(spaceRoot, p string) string {
 // mapArgs rewrites /workspace paths in argv and env values (git clone
 // targets, FILE= for formatters, cd targets inside scripts).
 func mapValue(spaceRoot, v string) string {
+	// The dev_bash terminal state and background job logs live under /tmp
+	// in a container; on a computer they go to its own temp folder (which
+	// is also the right place on Windows and macOS).
+	for _, dir := range []string{"/tmp/at-shells", "/tmp/at-jobs"} {
+		if v == dir || strings.HasPrefix(v, dir+"/") {
+			return filepath.Join(os.TempDir(), filepath.FromSlash(strings.TrimPrefix(v, "/tmp/")))
+		}
+	}
 	if !strings.Contains(v, VirtualRoot) {
 		return v
 	}
@@ -274,6 +288,18 @@ func (a *Agent) serveExec(ctx context.Context, stream net.Conn, frames *FrameWri
 	for i, v := range req.Argv {
 		argv[i] = mapValue(root, v)
 	}
+	// dev_bash and Git hooks speak POSIX sh. On Windows that needs Git for
+	// Windows (sh.exe on PATH); say so instead of a bare "not found".
+	if _, err := exec.LookPath(argv[0]); err != nil && runtime.GOOS == "windows" && (argv[0] == "sh" || argv[0] == "bash") {
+		_ = frames.Write(FrameError, []byte("this Windows computer has no sh: install Git for Windows (it brings sh.exe and bash) and make sure it is on PATH, then restart `at machine connect`"))
+		return
+	}
+	// The space folder itself is created on first use (a computer has no
+	// volume that exists beforehand); a missing subfolder stays an error.
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		_ = frames.Write(FrameError, []byte(err.Error()))
+		return
+	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = workDir
 	cmd.Env = a.environment(root, req.Env)
@@ -290,7 +316,10 @@ func (a *Agent) serveExec(ctx context.Context, stream net.Conn, frames *FrameWri
 	}
 	go func() {
 		readInput(stream, stdin, nil)
-		// The stream closed: AT gave up on the command (timeout or cancel).
+		// The stream closed: AT gave up on the command (timeout, cancelled
+		// tool call, lost connection), so the command and everything it
+		// started end too. After a normal exit this cancels nothing.
+		cancel()
 	}()
 	done := make(chan struct{})
 	go func() {
@@ -321,7 +350,14 @@ func (a *Agent) serveExec(ctx context.Context, stream net.Conn, frames *FrameWri
 // environment is the agent's own environment plus the request's values,
 // with /workspace paths mapped.
 func (a *Agent) environment(root string, extra map[string]string) []string {
-	env := os.Environ()
+	// The agent's own AT_* variables never leak into commands; the request
+	// sets the ones a command needs.
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "AT_") {
+			env = append(env, kv)
+		}
+	}
 	for k, v := range extra {
 		env = append(env, k+"="+mapValue(root, v))
 	}
