@@ -2576,8 +2576,15 @@ LOCKED) as one `[message from chat "…" (id)]` user message before the
 recipient's next model call, in the page (`POST …/inbox`) and in background
 runs (`deliverAgentMessages`). It does not wake an idle chat. Limits: 20
 undelivered per recipient, 30 sent per sender in 10 minutes, 16 KiB each.
+`chat_agents` reports a state per peer: `running` (live background-run
+receipt), `active` (changed in the last 10 minutes — page turns hold no
+receipt, so this is a heuristic) or `idle`; working peers are listed first
+with a relative "last change", and idle peers older than 24 h are hidden
+behind a count unless the model passes `all: true`. `chat_send` to an idle
+peer says it will not be read until the user runs that chat, so models do
+not wait on finished chats (`renderChatAgentPeers`).
 Regressions: `TestChatAgentMessages`, `TestPlaygroundActivity`,
-`TestChatAgentMessagesText`.
+`TestChatAgentMessagesText`, `TestRenderChatAgentPeers`.
 
 `code_execute` reaches the dev_* tools when the conversation has them
 (`developer-code-mode.go`, `codeModeSelection.developer` from the page, the

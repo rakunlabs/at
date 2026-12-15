@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rakunlabs/at/internal/service"
 )
@@ -91,5 +92,41 @@ func TestChatAgentMessagesText(t *testing.T) {
 	}
 	if !strings.HasPrefix(chatAgentsPrompt(), "Other chats") || len(chatAgentToolDefs) != 2 {
 		t.Fatal("agent tools missing")
+	}
+}
+
+// TestRenderChatAgentPeers: finished chats must not look like colleagues.
+// Working ones come first, stale idle ones are hidden unless asked for.
+func TestRenderChatAgentPeers(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	at := func(ago time.Duration) string { return now.Add(-ago).Format(time.RFC3339) }
+	peers := []service.ChatAgentPeer{
+		{ID: "self", Title: "me", UpdatedAt: at(0)},
+		{ID: "old", Title: "Finished last week", UpdatedAt: at(7 * 24 * time.Hour)},
+		{ID: "recent", Title: "Idle this morning", UpdatedAt: at(3 * time.Hour)},
+		{ID: "page", Title: "Open page", UpdatedAt: at(2 * time.Minute)},
+		{ID: "bg", Title: "Background", Running: true, UpdatedAt: at(40 * time.Minute)},
+	}
+	out := renderChatAgentPeers(peers, "self", "at", false, now)
+	if strings.Contains(out, "self\t") || strings.Contains(out, "old\t") {
+		t.Fatalf("self or stale peer listed:\n%s", out)
+	}
+	bg, page, recent := strings.Index(out, "bg\trunning"), strings.Index(out, "page\tactive\t2m ago"), strings.Index(out, "recent\tidle\t3h ago")
+	if bg < 0 || page < 0 || recent < 0 || !(bg < page && page < recent) {
+		t.Fatalf("order/state wrong:\n%s", out)
+	}
+	if !strings.Contains(out, "1 idle chats older than 24 hours not shown") {
+		t.Fatalf("hidden count missing:\n%s", out)
+	}
+	if all := renderChatAgentPeers(peers, "self", "at", true, now); !strings.Contains(all, "old\tidle\t7d ago") || strings.Contains(all, "not shown") {
+		t.Fatalf("all=true:\n%s", all)
+	}
+
+	onlyIdle := renderChatAgentPeers(peers[:3], "self", "at", false, now)
+	if !strings.Contains(onlyIdle, "None of these is working now") {
+		t.Fatalf("idle-only note missing:\n%s", onlyIdle)
+	}
+	if none := renderChatAgentPeers(peers[:2], "self", "", false, now); !strings.HasPrefix(none, "No other chats are working on the whole space.") {
+		t.Fatalf("empty:\n%s", none)
 	}
 }
