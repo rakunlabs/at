@@ -238,6 +238,8 @@
     name: string;
     command: string;
     project: string;
+    /** The call's arguments, so a mode change can tell whether it still needs asking. */
+    args: Record<string, any>;
     /** In auto mode: why this command still asks. */
     reason: string;
     resolve: (answer: 'once' | 'always' | 'deny') => void;
@@ -3445,7 +3447,7 @@
         if (signal.aborted) { cancel(); return; }
         signal.addEventListener('abort', cancel, { once: true });
         pendingDeveloperApproval = {
-          callId: tc.id, name, command, project, reason,
+          callId: tc.id, name, command, project, args, reason,
           resolve: value => { signal.removeEventListener('abort', cancel); pendingDeveloperApproval = null; resolve(value); },
         };
         scrollToBottom();
@@ -3503,6 +3505,22 @@
     if (mode === developerMode) return;
     developerMode = mode;
     scheduleSettingsSave();
+    settleApprovalsForMode();
+  }
+
+  /**
+   * Commands already waiting for a yes when the reader switches to a mode
+   * that would not have asked (e.g. allow all) run at once, as if allowed
+   * once. Without this the turn stayed parked on the card — and a message
+   * written meanwhile waited behind it — although the reader had just said
+   * that nothing should ask.
+   */
+  function settleApprovalsForMode() {
+    const pending = pendingDeveloperApproval;
+    if (pending && !developerCallNeedsApproval(pending.name, pending.args, developerApprovals, developerMode)) pending.resolve('once');
+    for (const approval of storedApprovals) {
+      if (!developerCallNeedsApproval(approval.name, { command: approval.command }, developerApprovals, developerMode)) void decideStoredApproval(approval.toolCallId, 'once');
+    }
   }
 
   /** Short hint shown next to each mode in the composer's picker. */
@@ -5564,7 +5582,7 @@
   function storedApprovalRequest(approval: StoredApproval): PendingDeveloperApproval {
     const reason = developerMode === 'auto' && approval.name === 'dev_bash' ? developerCommandRisk(approval.command) : '';
     return {
-      callId: approval.toolCallId, name: approval.name, command: approval.command, project: approval.project || developerProject, reason,
+      callId: approval.toolCallId, name: approval.name, command: approval.command, project: approval.project || developerProject, args: { command: approval.command }, reason,
       resolve: answer => void decideStoredApproval(approval.toolCallId, answer),
     };
   }
