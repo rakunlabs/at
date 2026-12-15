@@ -105,6 +105,8 @@ export interface LLMConfig {
   token_expires_at?: string;
   proxy?: string;
   insecure_skip_verify?: boolean;
+  /** Personal OpenAI-compatible providers only: requests go into this Developer Space and reach base_url on its own 127.0.0.1. */
+  developer_space?: { space_id: string; workspace_id?: string };
   rate_limit?: RateLimitConfig;
 }
 

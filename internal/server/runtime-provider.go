@@ -107,7 +107,7 @@ func (s *Server) cachedWorkspaceProvider(record *service.ProviderRecord) (servic
 	if entry, ok := executionProviders.entries[cacheKey]; ok && entry.digest == digest {
 		return entry.provider, nil
 	}
-	created, err := s.providerFactory(record.Config)
+	created, err := s.providerFactory(s.providerFactoryConfig(record))
 	if err != nil {
 		return nil, err
 	}

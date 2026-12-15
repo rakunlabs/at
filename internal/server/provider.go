@@ -368,6 +368,11 @@ func (s *Server) CreateProviderAPI(w http.ResponseWriter, r *http.Request) {
 		httpResponse(w, fmt.Sprintf("unsupported config.type %q (supported: %s)", req.Config.Type, strings.Join(service.SupportedProviderTypes, ", ")), http.StatusBadRequest)
 		return
 	}
+	if req.Config.DeveloperSpace != nil && req.Config.DeveloperSpace.SpaceID != "" {
+		httpResponse(w, "only personal providers can run inside a Developer Space", http.StatusBadRequest)
+		return
+	}
+	req.Config.DeveloperSpace = nil
 
 	if msg := validateRateLimitConfig(req.Config.RateLimit); msg != "" {
 		httpResponse(w, msg, http.StatusBadRequest)
@@ -462,6 +467,11 @@ func (s *Server) UpdateProviderAPI(w http.ResponseWriter, r *http.Request) {
 		httpResponse(w, fmt.Sprintf("unsupported config.type %q (supported: %s)", req.Config.Type, strings.Join(service.SupportedProviderTypes, ", ")), http.StatusBadRequest)
 		return
 	}
+	if req.Config.DeveloperSpace != nil && req.Config.DeveloperSpace.SpaceID != "" {
+		httpResponse(w, "only personal providers can run inside a Developer Space", http.StatusBadRequest)
+		return
+	}
+	req.Config.DeveloperSpace = nil
 
 	if msg := validateRateLimitConfig(req.Config.RateLimit); msg != "" {
 		httpResponse(w, msg, http.StatusBadRequest)

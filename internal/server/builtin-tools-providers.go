@@ -148,6 +148,12 @@ func decodeLLMConfig(raw any) (config.LLMConfig, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("invalid config object: %w", err)
 	}
+	// These tools write workspace providers, which never run inside a
+	// Developer Space (that is a personal provider's setting).
+	if cfg.DeveloperSpace != nil && cfg.DeveloperSpace.SpaceID != "" {
+		return cfg, fmt.Errorf("only personal providers can run inside a Developer Space; add it from the Providers page")
+	}
+	cfg.DeveloperSpace = nil
 	return cfg, nil
 }
 

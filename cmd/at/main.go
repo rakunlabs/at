@@ -157,6 +157,11 @@ func versionString() string {
 }
 
 func newProvider(cfg config.LLMConfig) (service.LLMProvider, error) {
+	// A provider inside a Developer Space names the space's own 127.0.0.1.
+	// Built without its relay, that address would be this server's loopback.
+	if cfg.DeveloperSpace != nil && cfg.DeveloperSpace.SpaceID != "" && cfg.HTTPTransport == nil {
+		return nil, fmt.Errorf("this provider runs inside a Developer Space and is only reachable through it")
+	}
 	// Build the per-provider rate limiter once. It's safe to share with
 	// any of the provider types; nil means no limiting.
 	limiter := buildLimiter(cfg.RateLimit)
@@ -303,6 +308,9 @@ func newProvider(cfg config.LLMConfig) (service.LLMProvider, error) {
 
 		if limiter != nil {
 			opts = append(opts, openai.WithRateLimiter(limiter))
+		}
+		if cfg.HTTPTransport != nil {
+			opts = append(opts, openai.WithTransport(cfg.HTTPTransport))
 		}
 
 		return openai.New(cfg.APIKey, cfg.Model, cfg.BaseURL, cfg.Proxy, cfg.InsecureSkipVerify, headers, opts...)

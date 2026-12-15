@@ -61,6 +61,9 @@
   import VirtualProvidersDialog from '@/lib/components/VirtualProvidersDialog.svelte';
   import ProviderQuota from '@/lib/components/ProviderQuota.svelte';
   import FreeTierSetup from '@/lib/components/FreeTierSetup.svelte';
+  import { listDeveloperSpaces, type DeveloperSpace } from '@/lib/api/developer-spaces';
+  import { isFeatureEnabled } from '@/lib/store/features.svelte';
+  import { developerProviderAvailable, developerProviderURLProblem } from '@/lib/helper/developer-provider';
 
   storeNavbar.title = 'Providers';
 
@@ -1180,6 +1183,17 @@
   let formAuthType = $state('');
   let formProxy = $state('');
   let formInsecureSkipVerify = $state(false);
+  /** Personal OpenAI-compatible providers may run inside one of the account's Developer Spaces ('' = over the network). */
+  let formDeveloperSpace = $state('');
+  let developerSpaces = $state<DeveloperSpace[]>([]);
+  let developerSpacesLoaded = false;
+  let developerSpaceAllowed = $derived(developerProviderAvailable({ type: formType, authType: formAuthType, personal: !!editingPersonalId || formScope === 'personal', featureOn: isFeatureEnabled('developer_spaces') }));
+  let developerSpaceURLProblem = $derived(formDeveloperSpace ? developerProviderURLProblem(formBaseUrl) : '');
+  $effect(() => {
+    if (!developerSpaceAllowed || developerSpacesLoaded) return;
+    developerSpacesLoaded = true;
+    listDeveloperSpaces().then(spaces => { developerSpaces = spaces; }).catch(() => { /* the picker stays empty */ });
+  });
   // Compatibility: booleans are tri-state selects ('' = default).
   let formCompat = $state(emptyCompat());
   function emptyCompat() {
@@ -1328,6 +1342,7 @@
     formAuthType = '';
     formProxy = '';
     formInsecureSkipVerify = false;
+    formDeveloperSpace = '';
     formCompat = emptyCompat();
     showCompatSection = false;
     formHasStoredKey = false;
@@ -1520,6 +1535,7 @@
     formAuthType = cfg.auth_type || '';
     formProxy = cfg.proxy || '';
     formInsecureSkipVerify = cfg.insecure_skip_verify || false;
+    formDeveloperSpace = cfg.developer_space?.space_id || '';
     {
       const c = cfg.compatibility ?? {};
       formCompat = {
@@ -1566,7 +1582,14 @@
     if (isVertexType && formCredentialsJSON.trim()) cfg.credentials_json = formCredentialsJSON.trim();
     if (formBaseUrl) cfg.base_url = formBaseUrl;
     if (formAuthType) cfg.auth_type = formAuthType;
-    if (formProxy) cfg.proxy = formProxy;
+    if (developerSpaceAllowed && formDeveloperSpace) {
+      // The space is the whole network path: proxy and TLS do not apply.
+      cfg.developer_space = { space_id: formDeveloperSpace };
+    } else {
+      if (formProxy) cfg.proxy = formProxy;
+      // An explicit empty route clears a stored one.
+      if (editingPersonalId) cfg.developer_space = { space_id: '' };
+    }
 
     const models = formModels.filter(Boolean);
     if (models.length > 0) cfg.models = models;
@@ -2202,8 +2225,13 @@
       if (formApiKey) cfg.api_key = formApiKey;
       if (isVertexType && formCredentialsJSON.trim()) cfg.credentials_json = formCredentialsJSON.trim();
       if (formBaseUrl) cfg.base_url = formBaseUrl;
-    if (formProxy) cfg.proxy = formProxy;
-    if (formInsecureSkipVerify) cfg.insecure_skip_verify = true;
+      if (developerSpaceAllowed && formDeveloperSpace) {
+        cfg.developer_space = { space_id: formDeveloperSpace };
+      } else {
+        if (formProxy) cfg.proxy = formProxy;
+        if (formInsecureSkipVerify) cfg.insecure_skip_verify = true;
+        if (editingPersonalId) cfg.developer_space = { space_id: '' };
+      }
 
       const headers: Record<string, string> = {};
       for (const h of formExtraHeaders) {
@@ -3024,6 +3052,37 @@
           />
         </div>
 
+        {#if developerSpaceAllowed}
+          <!-- Developer Space -->
+          <div class="grid grid-cols-4 gap-3 items-start">
+            <label for="form-developer-space" class="text-sm font-medium text-dark-text-secondary pt-1.5">Runs in</label>
+            <div class="col-span-3 space-y-1">
+              <select
+                id="form-developer-space"
+                bind:value={formDeveloperSpace}
+                class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text"
+              >
+                <option value="">The network (Base URL as written)</option>
+                {#each developerSpaces as space (space.id)}
+                  <option value={space.id}>Developer Space: {space.name}{space.kind === 'machine' ? ' (computer)' : ''}</option>
+                {/each}
+                {#if formDeveloperSpace && !developerSpaces.some(s => s.id === formDeveloperSpace)}
+                  <option value={formDeveloperSpace}>A space that no longer exists</option>
+                {/if}
+              </select>
+              {#if formDeveloperSpace}
+                <p class="text-xs text-dark-text-muted">
+                  AT reaches the model server through the space, as if from its terminal: set Base URL to its address there, e.g.
+                  <span class="font-mono">http://127.0.0.1:11434/v1/chat/completions</span> for Ollama. No port is published. The provider stays
+                  personal, and the space must be running.
+                </p>
+                {#if developerSpaceURLProblem}<p class="text-xs text-[var(--oc-red)]">{developerSpaceURLProblem}</p>{/if}
+              {/if}
+            </div>
+          </div>
+        {/if}
+
+        {#if !(developerSpaceAllowed && formDeveloperSpace)}
         <!-- Proxy -->
         <div class="grid grid-cols-4 gap-3 items-center">
           <label for="form-proxy" class="text-sm font-medium text-dark-text-secondary">Proxy</label>
@@ -3048,6 +3107,7 @@
             <span class="text-sm text-dark-text-secondary">Disable certificate verification (insecure)</span>
           </label>
         </div>
+        {/if}
 
         {#if (formType === 'openai' && !formAuthType) || formType === 'anthropic'}
           {@const sel = 'col-span-3 border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text'}

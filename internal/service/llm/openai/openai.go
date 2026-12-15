@@ -37,6 +37,9 @@ type Provider struct {
 	embeddingMaxInputs int
 
 	compat Compatibility
+
+	// transport replaces the network path (see WithTransport).
+	transport http.RoundTripper
 }
 
 // Compatibility holds endpoint quirks (OpenCode's `compatibility`); the zero
@@ -87,6 +90,14 @@ func WithRateLimiter(l *ratelimit.Limiter) Option {
 	}
 }
 
+// WithTransport sends every request through rt instead of the network.
+// AT uses it to reach a model server inside a Developer Space.
+func WithTransport(rt http.RoundTripper) Option {
+	return func(p *Provider) {
+		p.transport = rt
+	}
+}
+
 // WithEmbeddingMaxInputs sets an optional operator-defined maximum batch
 // size. Zero leaves the provider unrestricted beyond upstream limits.
 func WithEmbeddingMaxInputs(limit int) Option {
@@ -115,6 +126,15 @@ func New(apiKey, model, baseURL, proxy string, insecureSkipVerify bool, extraHea
 		headers.Set(k, v)
 	}
 
+	p := &Provider{
+		APIKey:  apiKey,
+		Model:   model,
+		BaseURL: baseURL,
+	}
+	for _, o := range opts {
+		o(p)
+	}
+
 	clientOpts := []ok.OptionClientFn{
 		ok.WithBaseURL(baseURL),
 		ok.WithLogger(slog.Default()),
@@ -122,28 +142,24 @@ func New(apiKey, model, baseURL, proxy string, insecureSkipVerify bool, extraHea
 		ok.WithDisableRetry(true),
 		ok.WithEnableEnvValues(false),
 	}
-	if proxy != "" {
-		clientOpts = append(clientOpts, ok.WithProxy(proxy))
-	}
-	if insecureSkipVerify {
-		clientOpts = append(clientOpts, ok.WithInsecureSkipVerify(true))
+	if p.transport != nil {
+		// A custom transport (the Developer Space relay) is the whole
+		// network path: proxy and TLS settings do not apply to it.
+		clientOpts = append(clientOpts, ok.WithBaseTransport(p.transport))
+	} else {
+		if proxy != "" {
+			clientOpts = append(clientOpts, ok.WithProxy(proxy))
+		}
+		if insecureSkipVerify {
+			clientOpts = append(clientOpts, ok.WithInsecureSkipVerify(true))
+		}
 	}
 
 	client, err := ok.New(clientOpts...)
 	if err != nil {
 		return nil, err
 	}
-
-	p := &Provider{
-		APIKey:  apiKey,
-		Model:   model,
-		BaseURL: baseURL,
-		client:  client,
-	}
-
-	for _, o := range opts {
-		o(p)
-	}
+	p.client = client
 
 	return p, nil
 }

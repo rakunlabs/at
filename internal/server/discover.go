@@ -64,6 +64,9 @@ func (s *Server) discoverModelsAPI(w http.ResponseWriter, r *http.Request, perso
 	if !admitted {
 		return
 	}
+	if !s.discoveryDeveloperSpace(w, r, &req, existing, personal) {
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -278,6 +281,30 @@ func (s *Server) discoveryConfig(w http.ResponseWriter, r *http.Request, req *di
 		req.Key = existing.Reference
 	}
 	return existing, true
+}
+
+// discoveryDeveloperSpace attaches the Developer Space relay when a personal
+// provider runs inside one of the caller's spaces. An edit that leaves the
+// space unset keeps the stored one (the form may not send it). Workspace
+// providers cannot run inside a space.
+func (s *Server) discoveryDeveloperSpace(w http.ResponseWriter, r *http.Request, req *discoverRequest, existing *service.ProviderRecord, personal bool) bool {
+	if req.Config.DeveloperSpace == nil && existing != nil && existing.Config.DeveloperSpace != nil {
+		route := *existing.Config.DeveloperSpace
+		req.Config.DeveloperSpace = &route
+	}
+	if req.Config.DeveloperSpace == nil || req.Config.DeveloperSpace.SpaceID == "" {
+		req.Config.DeveloperSpace = nil
+		return true
+	}
+	if !personal {
+		httpResponse(w, "only personal providers can run inside a Developer Space", http.StatusBadRequest)
+		return false
+	}
+	if err := s.developerProviderDiscoveryConfig(r.Context(), &req.Config); err != nil {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
+		return false
+	}
+	return true
 }
 
 // filterEmbeddingModelIDs keeps model IDs that look like embedding models
@@ -840,6 +867,13 @@ func clientForConfig(cfg config.LLMConfig) (*ok.Client, error) {
 		ok.WithLogger(slog.Default()),
 		ok.WithDisableRetry(true),
 		ok.WithEnableEnvValues(false),
+	}
+	if cfg.HTTPTransport != nil {
+		return ok.New(append(clientOpts, ok.WithBaseTransport(cfg.HTTPTransport))...)
+	}
+	// Without its relay, a space provider's 127.0.0.1 would be this server.
+	if cfg.DeveloperSpace != nil && cfg.DeveloperSpace.SpaceID != "" {
+		return nil, fmt.Errorf("this provider runs inside a Developer Space and is only reachable through it")
 	}
 	if cfg.Proxy != "" {
 		clientOpts = append(clientOpts, ok.WithProxy(cfg.Proxy))

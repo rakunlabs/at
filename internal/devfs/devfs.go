@@ -54,6 +54,10 @@ func refuse(message string) error { return &refusal{message: message} }
 
 // Run executes one operation against workspace and returns the exit code.
 func Run(workspace string, argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// The streaming relay writes its own output as the answer arrives.
+	if len(argv) >= 2 && argv[0] == "http-stream" {
+		return relayHTTPStream(argv[2:], stdin, stdout)
+	}
 	result, err := run(workspace, argv, stdin)
 	if err != nil {
 		var r *refusal

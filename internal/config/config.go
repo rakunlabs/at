@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"path"
 	"strings"
 	"time"
@@ -361,6 +362,19 @@ type LLMConfig struct {
 	// or internal endpoints that don't have valid TLS certs.
 	InsecureSkipVerify bool `cfg:"insecure_skip_verify" json:"insecure_skip_verify"`
 
+	// DeveloperSpace sends the provider's requests into one of its owner's
+	// Developer Spaces instead of over the network: BaseURL then names a
+	// model server listening on that space's own 127.0.0.1 (for example
+	// http://127.0.0.1:11434/v1/chat/completions) and the request travels
+	// over the space's exec channel, so no port is published. Only personal
+	// providers may set it; the space is always looked up under the
+	// provider's owner. Set by AT, not read from the config file.
+	DeveloperSpace *DeveloperSpaceRoute `cfg:"-" json:"developer_space,omitempty"`
+
+	// HTTPTransport, when set, carries the provider's HTTP requests instead
+	// of the network (the Developer Space relay). Never stored.
+	HTTPTransport http.RoundTripper `cfg:"-" json:"-" log:"-"`
+
 	// RateLimit, if set, applies a per-provider rate limit to ALL traffic
 	// going through this provider (agent calls AND gateway proxy calls).
 	// Use it to keep within upstream per-account quotas like Anthropic
@@ -382,6 +396,15 @@ type LLMConfig struct {
 	Quota *ProviderQuotaConfig `cfg:"quota" json:"quota,omitempty"`
 	// FreeTier is catalog provenance, not proof that an account cannot be billed.
 	FreeTier string `cfg:"free_tier" json:"free_tier,omitempty"`
+}
+
+// DeveloperSpaceRoute names the Developer Space a personal provider reaches
+// its model server through. WorkspaceID (the workspace the space lives in)
+// is stamped by AT when the provider is saved. The owner is never part of
+// the route: it is always the provider record's owner.
+type DeveloperSpaceRoute struct {
+	SpaceID     string `json:"space_id"`
+	WorkspaceID string `json:"workspace_id,omitempty"`
 }
 
 // ModelLimit describes the token capacity advertised for one model. Context is

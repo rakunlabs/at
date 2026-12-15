@@ -139,6 +139,10 @@ func (s *Server) CreatePersonalProviderAPI(w http.ResponseWriter, r *http.Reques
 	if !validatePersonalProviderRequest(w, req.Config) {
 		return
 	}
+	if err := s.prepareDeveloperProvider(r.Context(), &req.Config, req.Scope); err != nil {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	actor, _ := service.AccessPrincipalFromContext(r.Context())
 	user := s.getUserEmail(r)
 	record, err := store.CreatePersonalProvider(r.Context(), service.ProviderRecord{
@@ -194,6 +198,11 @@ func (s *Server) UpdatePersonalProviderAPI(w http.ResponseWriter, r *http.Reques
 	preserveProviderManagedAuth(&req.Config, existing.Config)
 	preserveProviderCredentialsJSON(&req.Config, existing.Config, req.ClearCredentialsJSON)
 	preserveProviderAvailability(&req.Config, existing.Config)
+	// A writer that does not send the route keeps it; {"space_id": ""} clears it.
+	if req.Config.DeveloperSpace == nil && existing.Config.DeveloperSpace != nil {
+		route := *existing.Config.DeveloperSpace
+		req.Config.DeveloperSpace = &route
+	}
 	if err := s.applyProviderTemplateRequest(r.Context(), &req.Config, existing.Config, req.providerTemplateRequest); err != nil {
 		if !providerTemplateLinkError(w, err) && !workspaceBusinessError(w, err) {
 			httpResponse(w, fmt.Sprintf("failed to read provider template: %v", err), http.StatusInternalServerError)
@@ -201,6 +210,10 @@ func (s *Server) UpdatePersonalProviderAPI(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if !validatePersonalProviderRequest(w, req.Config) {
+		return
+	}
+	if err := s.prepareDeveloperProvider(r.Context(), &req.Config, existing.Scope); err != nil {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	record, err := store.UpdatePersonalProvider(r.Context(), id, service.ProviderRecord{Key: req.Key, Config: req.Config, UpdatedBy: s.getUserEmail(r)})
@@ -231,6 +244,9 @@ func (s *Server) SetPersonalProviderScopeAPI(w http.ResponseWriter, r *http.Requ
 		httpResponse(w, "scope must be personal, workspace or global", http.StatusBadRequest)
 		return
 	}
+	if !s.personalProviderShareable(w, r, store, req.Scope) {
+		return
+	}
 	record, err := store.SetPersonalProviderScope(r.Context(), r.PathValue("id"), req.Scope, s.getUserEmail(r))
 	if err != nil {
 		if workspaceBusinessError(w, err) {
@@ -246,6 +262,9 @@ func (s *Server) SetPersonalProviderScopeAPI(w http.ResponseWriter, r *http.Requ
 func (s *Server) MovePersonalProviderToWorkspaceAPI(w http.ResponseWriter, r *http.Request) {
 	store, ok := s.personalProviderStore(w)
 	if !ok {
+		return
+	}
+	if !s.personalProviderShareable(w, r, store, service.ProviderScopeWorkspace) {
 		return
 	}
 	record, err := store.MovePersonalProviderToWorkspace(r.Context(), r.PathValue("id"), s.getUserEmail(r))
@@ -266,6 +285,27 @@ func (s *Server) MovePersonalProviderToWorkspaceAPI(w http.ResponseWriter, r *ht
 	}
 	redactProviderRecord(record)
 	httpResponseJSON(w, record, http.StatusOK)
+}
+
+// personalProviderShareable refuses to share or move a provider that runs
+// inside its owner's Developer Space: the space, and what runs in it, belong
+// to one account.
+func (s *Server) personalProviderShareable(w http.ResponseWriter, r *http.Request, store service.PersonalProviderStorer, scope string) bool {
+	if scope == service.ProviderScopePersonal {
+		return true
+	}
+	existing, err := store.GetPersonalProvider(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if !workspaceBusinessError(w, err) {
+			httpResponse(w, fmt.Sprintf("failed to read personal provider: %v", err), http.StatusInternalServerError)
+		}
+		return false
+	}
+	if existing != nil && existing.Config.DeveloperSpace != nil && existing.Config.DeveloperSpace.SpaceID != "" {
+		httpResponse(w, "a provider inside your Developer Space stays personal: it cannot be shared or moved to a workspace", http.StatusBadRequest)
+		return false
+	}
+	return true
 }
 
 func (s *Server) SetPersonalProviderDisabledAPI(w http.ResponseWriter, r *http.Request) {

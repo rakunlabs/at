@@ -30,7 +30,7 @@ func (s *Server) workspaceProviderInfo(ctx context.Context, key, model string) (
 	if err != nil {
 		return ProviderInfo{}, err
 	}
-	provider, err := s.providerFactory(route.Record.Config)
+	provider, err := s.providerFactory(s.providerFactoryConfig(&route.Record))
 	if err != nil {
 		return ProviderInfo{}, fmt.Errorf("create scoped provider: %w", err)
 	}

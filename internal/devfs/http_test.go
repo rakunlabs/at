@@ -1,9 +1,11 @@
 package devfs
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -64,6 +66,63 @@ func TestHTTPRelay(t *testing.T) {
 	for _, bad := range [][]string{{"0", "GET", "/"}, {"80", "PUT", "/"}, {"80", "GET", "//evil/"}, {"80", "GET", "http://evil/"}} {
 		var out bytes.Buffer
 		if c := Run(t.TempDir(), append([]string{"http", ""}, bad...), nil, &out, &bytes.Buffer{}); c != 3 {
+			t.Fatalf("%v accepted: %d %s", bad, c, out.String())
+		}
+	}
+}
+
+// TestHTTPStreamRelay: http-stream writes a JSON head line, then the body
+// as it arrives (each chunk before the server writes the next), and refuses
+// bad arguments with a single error line.
+func TestHTTPStreamRelay(t *testing.T) {
+	next := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Seen", r.Header.Get("Authorization")+"|"+r.Method+"|"+r.URL.Path)
+		body := new(bytes.Buffer)
+		_, _ = body.ReadFrom(r.Body)
+		fmt.Fprintf(w, "data: first %s\n\n", body)
+		w.(http.Flusher).Flush()
+		<-next // the relay must pass the first chunk on before this one
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+
+	pr, pw := io.Pipe()
+	done := make(chan int, 1)
+	go func() {
+		done <- Run(t.TempDir(), []string{"http-stream", "", fmt.Sprint(port), "POST", "/v1/chat/completions"}, strings.NewReader(`{"headers":{"Authorization":"Bearer k"},"body":"hi"}`), pw, &bytes.Buffer{})
+		_ = pw.Close()
+	}()
+	reader := bufio.NewReader(pr)
+	head, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Status  int               `json:"status"`
+		Headers map[string]string `json:"headers"`
+	}
+	if err := json.Unmarshal([]byte(head), &doc); err != nil || doc.Status != 200 || doc.Headers["X-Seen"] != "Bearer k|POST|/v1/chat/completions" {
+		t.Fatalf("head: %q %v", head, err)
+	}
+	first, err := reader.ReadString('\n')
+	if err != nil || first != "data: first hi\n" {
+		t.Fatalf("first chunk not streamed: %q %v", first, err)
+	}
+	close(next)
+	rest, _ := io.ReadAll(reader)
+	if !strings.Contains(string(rest), "[DONE]") {
+		t.Fatalf("rest: %q", rest)
+	}
+	if code := <-done; code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+
+	for _, bad := range [][]string{{"0", "GET", "/"}, {"80", "PUT", "/"}, {"80", "GET", "//evil/"}} {
+		var out bytes.Buffer
+		if c := Run(t.TempDir(), append([]string{"http-stream", ""}, bad...), nil, &out, &bytes.Buffer{}); c != 3 || !strings.Contains(out.String(), `"error"`) {
 			t.Fatalf("%v accepted: %d %s", bad, c, out.String())
 		}
 	}

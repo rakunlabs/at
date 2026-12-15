@@ -4928,6 +4928,35 @@ tools). Regressions: `TestDeveloperSpaceMCPServers` (real agent, stdio and
 SSE-answering http servers built from `testdata/mcpecho`), `TestHTTPRelay`,
 `TestStartProcessStreamsAndCounts`, `_ui/tests/developer-mcp.test.mjs`.
 
+**Providers inside a space** (`config.developer_space`, `developer-provider.go`,
+UI: Providers → personal OpenAI-compatible provider → *Runs in*). A personal
+`openai` provider without an OAuth auth type may name one of its owner's
+spaces; its `base_url` is then a model server on that space's own loopback
+(`http://127.0.0.1:<port>/…`, http only, port required — Ollama, vLLM,
+llama.cpp, LM Studio). `developerProviderTransport` (an http.RoundTripper set
+through `config.LLMConfig.HTTPTransport` → `openai.WithTransport`, never
+stored) runs each request inside the space with the devfs `http-stream`
+operation: one JSON head line `{status, headers}`, then the raw body as it
+arrives, so the token stream is live (32 MiB request, 256 MiB answer, 60 min).
+Closing the body ends the relay. Unlike browser-local providers this is an
+ordinary server-side provider: background runs, channels, agents and the
+gateway use it, and usage/budgets apply. Rules: the save stamps the space's
+workspace (`DeveloperSpaceRoute.WorkspaceID`) after `GetDeveloperSpace`
+finds it among the *caller's* spaces; each request resolves the record owner
+live in that workspace (`ResolveWorkspaceAccess`), refuses a context whose
+principal is another account, and fails with a readable error when the space
+was deleted, is stopped or the feature `developer_spaces` is off. Such a
+provider stays personal: scope changes, move-to-workspace, workspace
+providers and the provider built-in tools refuse it. `providerFactoryConfig`
+attaches the relay where stored providers are built (`cachedWorkspaceProvider`,
+`workspaceProviderInfo`); the factory and the discovery client refuse a
+config naming a space without its relay, so its 127.0.0.1 is never the
+server's. Proxy/TLS settings are cleared (the space is the whole path).
+Regressions: `TestDeveloperSpaceProvider` (real agent, discovery and a
+chunk-by-chunk stream, sharing and foreign-space refusals),
+`TestValidateDeveloperProviderURL`, `TestHTTPStreamRelay`,
+`_ui/tests/developer-provider.test.mjs`.
+
 **dev_bash keeps a terminal per conversation.** Without `session`, every call
 of a conversation (and project) shares one terminal: the working directory
 and exported variables carry over, so the model `cd`s once. State lives in

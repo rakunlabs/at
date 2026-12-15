@@ -41,23 +41,9 @@ const developerFSHelperPath = "/usr/local/bin/at-devfs"
 // container's platform, so no tool is required in the image. Otherwise the
 // equivalent devfs.PythonScript runs through the image's python3.
 func (s *Server) runDeveloperFS(ctx context.Context, h *developerRuntimeHandle, stdin io.Reader, op, root string, args ...string) (json.RawMessage, error) {
-	command, argv := "python3", append([]string{"-c", devfs.PythonScript, op, root}, args...)
-	capabilities := h.manager.Capabilities()
-	if h.space.IsMachine() {
-		// The agent on the computer carries the helper itself.
-		command, argv = devmachine.HelperCommand, append([]string{op, root}, args...)
-	} else if capabilities.FileHelperPath != "" && capabilities.FileHelperPath != developerFSHelperPath {
-		// Kubernetes' versioned init image installs the helper independently of
-		// the host build. This also works when AT carries no embedded binaries.
-		command, argv = capabilities.FileHelperPath, append([]string{op, root}, args...)
-	} else if devfsbin.Available() {
-		installed, err := h.manager.EnsureFile(ctx, h.scope, h.cfg, developerFSHelperPath, 0o755, devfsbin.For)
-		if err != nil {
-			return nil, err
-		}
-		if installed {
-			command, argv = developerFSHelperPath, append([]string{op, root}, args...)
-		}
+	command, argv, err := s.developerFSCommand(ctx, h, op, root, args...)
+	if err != nil {
+		return nil, err
 	}
 	stdout, stderr, code, err := h.manager.ExecArgsInput(ctx, h.scope, h.cfg, service.DeveloperWorkspaceRoot, nil, stdin, command, argv...)
 	if err != nil {
@@ -75,6 +61,30 @@ func (s *Server) runDeveloperFS(ctx context.Context, h *developerRuntimeHandle, 
 		return nil, developerCommandFailure("file operation", stderr, nil)
 	}
 	return json.RawMessage(stdout), nil
+}
+
+// developerFSCommand is the command line of one helper operation in the
+// space: the embedded helper when it can be used, else the python3 fallback.
+func (s *Server) developerFSCommand(ctx context.Context, h *developerRuntimeHandle, op, root string, args ...string) (string, []string, error) {
+	command, argv := "python3", append([]string{"-c", devfs.PythonScript, op, root}, args...)
+	capabilities := h.manager.Capabilities()
+	if h.space.IsMachine() {
+		// The agent on the computer carries the helper itself.
+		command, argv = devmachine.HelperCommand, append([]string{op, root}, args...)
+	} else if capabilities.FileHelperPath != "" && capabilities.FileHelperPath != developerFSHelperPath {
+		// Kubernetes' versioned init image installs the helper independently of
+		// the host build. This also works when AT carries no embedded binaries.
+		command, argv = capabilities.FileHelperPath, append([]string{op, root}, args...)
+	} else if devfsbin.Available() {
+		installed, err := h.manager.EnsureFile(ctx, h.scope, h.cfg, developerFSHelperPath, 0o755, devfsbin.For)
+		if err != nil {
+			return "", nil, err
+		}
+		if installed {
+			command, argv = developerFSHelperPath, append([]string{op, root}, args...)
+		}
+	}
+	return command, argv, nil
 }
 
 func developerFSResponse(w http.ResponseWriter, raw json.RawMessage, err error) {

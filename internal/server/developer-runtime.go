@@ -230,18 +230,24 @@ func (s *Server) openDeveloperRuntime(ctx context.Context, control bool) (*devel
 	if err != nil {
 		return nil, bound, err
 	}
+	h, err := s.developerHandleFor(bound, store, space, manager)
+	return h, bound, err
+}
+
+// developerHandleFor builds the handle for an already admitted space.
+func (s *Server) developerHandleFor(ctx context.Context, store service.DeveloperSpaceStorer, space *service.DeveloperSpace, manager *container.Manager) (*developerRuntimeHandle, error) {
 	if space.IsMachine() {
 		h := &developerRuntimeHandle{store: store, space: space, cfg: developerMachineConfig(space), scope: developerContainerScope(space), manager: manager}
 		if session, ok := s.developerMachines.Session(space.MachineID); ok {
 			h.machineOS = session.Hello.OS
 		}
-		return h, bound, nil
+		return h, nil
 	}
-	home, err := s.loadDeveloperHome(bound, space.OwnerUserID)
+	home, err := s.loadDeveloperHome(ctx, space.OwnerUserID)
 	if err != nil {
-		return nil, bound, &developerRuntimeError{status: http.StatusServiceUnavailable, message: "home settings unavailable", err: err}
+		return nil, &developerRuntimeError{status: http.StatusServiceUnavailable, message: "home settings unavailable", err: err}
 	}
-	return &developerRuntimeHandle{store: store, space: space, cfg: developerContainerConfig(space, home, manager.Capabilities()), scope: developerContainerScope(space), manager: manager}, bound, nil
+	return &developerRuntimeHandle{store: store, space: space, cfg: developerContainerConfig(space, home, manager.Capabilities()), scope: developerContainerScope(space), manager: manager}, nil
 }
 
 // developerRuntime is openDeveloperRuntime for page handlers: the bound
