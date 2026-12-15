@@ -78,6 +78,8 @@ func (s *Server) registerChatWorkbenchRoutes(api *ada.Mux) {
 	api.PUT("/v1/chats/defaults", s.PlaygroundDefaultsAPI)
 	api.GET("/v1/chats/presets", s.ChatPresetsAPI)
 	api.PUT("/v1/chats/presets", s.ChatPresetsAPI)
+	api.GET("/v1/chats/start-preset", s.ChatStartPresetAPI)
+	api.PUT("/v1/chats/start-preset", s.ChatStartPresetAPI)
 	api.GET("/v1/chats/workspace-presets", s.WorkspaceChatPresetsAPI)
 	api.POST("/v1/chats/workspace-presets", s.WorkspaceChatPresetsAPI)
 	api.PUT("/v1/chats/workspace-presets/{id}", s.WorkspaceChatPresetsAPI)

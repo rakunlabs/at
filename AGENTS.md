@@ -1531,6 +1531,17 @@ a new entry with a minted one, so a client cannot claim an id it observed
 elsewhere or backdate `created_at`. Names are unique case-insensitively: the
 list is a picker, and two entries a reader cannot tell apart are a defect.
 
+**Start preset** (`GET/PUT /api/v1/chats/start-preset`, `models.use`,
+`user_preferences` key `playground_start_preset`) decides which setup a NEW
+chat starts with: `last` (default — the preset applied most recently, kept in
+`last_preset_id`), `default` (the account setup, which always asks before
+shell commands) or `preset` with `preset_id`. Picking Build or Plan once must
+not have to be repeated in every new chat. A start preset applies whole,
+**including its shell approval mode** (the owner chose this deliberately; the
+composer shows `allow all` in red), while the account default still never
+carries a mode. Ids naming a deleted preset fall back to the account setup;
+an opened conversation keeps its own config.
+
 Migration 65 adds `workspace_chat_presets` for the shared half of the same
 picker (`/api/v1/chats/workspace-presets`). Every member admitted to Chats may
 list and apply workspace presets or publish a new one; `owner_user_id` is stamped

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { Check, GitBranch, Pencil, Trash2, X } from 'lucide-svelte';
   import type { PlaygroundConversation } from '@/lib/api/playground';
   import type { ChatActivity } from '@/lib/api/chat-agents';
@@ -66,9 +67,63 @@
 
   function handleScroll(e: Event) {
     const el = e.currentTarget as HTMLElement;
+    showScrollThumb();
     if (!hasMore || loading) return;
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 48) onLoadMore();
   }
+
+  // Like the app and settings sidebars: the native scrollbar is hidden (so it
+  // never takes width from the titles) and an overlay thumb shows only while
+  // the list scrolls.
+  let scroller = $state<HTMLElement | null>(null);
+  let scrollThumbVisible = $state(false);
+  let scrollThumbHeight = $state(0);
+  let scrollThumbTop = $state(0);
+  let scrollHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function updateScrollThumb() {
+    if (!scroller) return;
+    const { clientHeight, scrollHeight, scrollTop } = scroller;
+    if (scrollHeight <= clientHeight + 1) {
+      scrollThumbHeight = 0;
+      scrollThumbTop = 0;
+      scrollThumbVisible = false;
+      return;
+    }
+    scrollThumbHeight = Math.max(24, (clientHeight / scrollHeight) * clientHeight);
+    const maxThumbTop = clientHeight - scrollThumbHeight;
+    scrollThumbTop = (scrollTop / (scrollHeight - clientHeight)) * maxThumbTop;
+  }
+
+  function showScrollThumb() {
+    updateScrollThumb();
+    if (scrollThumbHeight === 0) return;
+    scrollThumbVisible = true;
+    if (scrollHideTimer) clearTimeout(scrollHideTimer);
+    scrollHideTimer = setTimeout(() => {
+      scrollThumbVisible = false;
+      scrollHideTimer = null;
+    }, 700);
+  }
+
+  onMount(() => {
+    let frame = requestAnimationFrame(updateScrollThumb);
+    const refresh = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(updateScrollThumb);
+    };
+    const observer = new ResizeObserver(refresh);
+    if (scroller) observer.observe(scroller);
+    // Rows arrive with paging, search results and activity updates.
+    const mutations = new MutationObserver(refresh);
+    if (scroller) mutations.observe(scroller, { childList: true, subtree: true });
+    return () => {
+      mutations.disconnect();
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      if (scrollHideTimer) clearTimeout(scrollHideTimer);
+    };
+  });
 
   function relativeTime(iso: string): string {
     const at = Date.parse(iso);
@@ -171,8 +226,10 @@
     </label>
   </div>
 
+  <div class="relative flex flex-1 min-h-0 flex-col">
   <nav
-    class="flex-1 min-h-0 overflow-y-auto pb-3"
+    bind:this={scroller}
+    class="sidebar-scroller flex-1 min-h-0 overflow-y-auto overscroll-contain pb-3"
     aria-label="Chats conversations"
     onscroll={handleScroll}
   >
@@ -262,6 +319,14 @@
       </button>
     {/if}
   </nav>
+  {#if scrollThumbHeight > 0}
+    <div
+      aria-hidden="true"
+      class={['pointer-events-none absolute top-0 right-0 z-10 w-1 bg-dark-text-muted/70 transition-opacity duration-200', scrollThumbVisible ? 'opacity-100' : 'opacity-0']}
+      style={`height: ${scrollThumbHeight}px; transform: translateY(${scrollThumbTop}px);`}
+    ></div>
+  {/if}
+  </div>
 </aside>
 
 <style>

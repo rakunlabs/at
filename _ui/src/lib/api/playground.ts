@@ -301,6 +301,35 @@ export async function savePlaygroundDefaults(input: PlaygroundDefaults): Promise
   return res.data || {};
 }
 
+// ─── Which preset a new chat starts with ───
+
+/**
+ * `last` starts a new chat with the preset applied most recently (the
+ * default), `default` with the account's remembered setup, `preset` always
+ * with `preset_id`. A preset that no longer exists falls back to the account
+ * setup. Starting with a preset keeps its shell approval mode.
+ */
+export type ChatStartMode = 'last' | 'default' | 'preset';
+
+export interface ChatStartPreset {
+  mode: ChatStartMode;
+  preset_id?: string;
+  last_preset_id?: string;
+}
+
+export async function getChatStartPreset(): Promise<ChatStartPreset> {
+  const res = await api.get<ChatStartPreset>('/chats/start-preset');
+  return res.data?.mode ? res.data : { mode: 'last' };
+}
+
+export async function saveChatStartPreset(input: ChatStartPreset): Promise<ChatStartPreset> {
+  const body: Record<string, string> = { mode: input.mode };
+  if (input.preset_id) body.preset_id = input.preset_id;
+  if (input.last_preset_id) body.last_preset_id = input.last_preset_id;
+  const res = await api.put<ChatStartPreset>('/chats/start-preset', body);
+  return res.data?.mode ? res.data : { mode: 'last' };
+}
+
 // ─── Named presets ───
 
 /**

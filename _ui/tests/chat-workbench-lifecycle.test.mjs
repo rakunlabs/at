@@ -7,7 +7,7 @@ import { moduleURL } from './typescript-module.mjs';
 const page = await readFile(new URL('../src/pages/Chat.svelte', import.meta.url), 'utf8');
 const script = page.slice(page.indexOf('>') + 1, page.indexOf('</script>'));
 const ast = ts.createSourceFile('Chat.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-const methods = ['currentSetup', 'currentConfig', 'applySetup', 'applyConfig', 'openConversation', 'loadDefaults', 'saveDefaults', 'workbenchChanged'];
+const methods = ['currentSetup', 'currentConfig', 'applySetup', 'applyConfig', 'openConversation', 'loadDefaults', 'saveDefaults', 'workbenchChanged', 'startingPreset', 'applyStartPreset', 'rememberLastPreset', 'writeStartPreset'];
 const functions = ast.statements.filter(node => ts.isFunctionDeclaration(node) && methods.includes(node.name?.text)).map(node => node.getText(ast));
 assert.equal(functions.length, methods.length);
 const destroyCall = ast.statements.find(node => ts.isExpressionStatement(node)
@@ -66,14 +66,20 @@ export function fixture() {
   const resetBuffer = () => { resets++; systemPrompt = ''; messages = []; };
   const addToast = message => { throw new Error(message); };
   const playgroundErrorMessage = (error, fallback) => fallback + ': ' + (error?.message ?? error);
+  let presets = [], startPreset = { mode: 'last' }, startPresetLoaded = true, presetSaveScope = 'personal', presetDraftName = '';
+  const startWrites = [];
+  const saveChatStartPreset = async value => { startWrites.push(value); return value; };
   ${functions.join('\n')}
   const destroy = ${destroy};
   return {
     openConversation, loadDefaults, workbenchChanged, currentSetup, currentConfig, destroy,
+    rememberLastPreset,
+    setPresets(value) { presets = value; },
+    setStartPreset(value) { startPreset = value; },
     setDefaults(value) { storedDefaults = value; },
     setConversation(value) { storedConversation = value; },
     change(value) { applySetup(normalizeWorkbenchSetup(value)); workbenchChanged(); },
-    snapshot() { return { setup: currentSetup(), accountDefaults, conversationId, historyLoading, discoveries, resets, settingsSaves, timers: timers.size, writes, disposed }; },
+    snapshot() { return { setup: currentSetup(), accountDefaults, conversationId, historyLoading, discoveries, resets, settingsSaves, timers: timers.size, writes, disposed, appliedPresetId, developerMode, startPreset, startWrites, presetDraftName }; },
   };
 }
 `;
@@ -125,6 +131,51 @@ test('conversation serialization preserves legacy MCP records only in that conve
   assert.deepEqual(chat.currentConfig().mcp_urls, []);
   assert.deepEqual(chat.currentConfig().mcp_headers, {});
   assert.deepEqual(chat.currentConfig().builtin_tools, ['whoami']);
+});
+
+test('a new chat starts with the last applied preset, shell mode included; opened chats keep their own', async () => {
+  const chat = fixture();
+  chat.setDefaults({ model: 'p/first', system_prompt: 'Account prompt', builtin_tools: [] });
+  await chat.loadDefaults(0);
+  const build = { id: 'build', name: 'Build', scope: 'personal', can_edit: true, model: 'p/saved', system_prompt: 'Build mode', developer_tools: true, developer_mode: 'all', builtin_tools: ['whoami'], frontend_tools: [] };
+  chat.setPresets([build]);
+
+  // Nothing applied yet: the account setup, asking before shell commands.
+  await chat.openConversation('');
+  assert.equal(chat.currentSetup().system_prompt, 'Account prompt');
+  assert.equal(chat.snapshot().appliedPresetId, '');
+
+  chat.rememberLastPreset('build');
+  assert.deepEqual(chat.snapshot().startWrites, [{ mode: 'last', last_preset_id: 'build' }]);
+  chat.rememberLastPreset('build');
+  assert.equal(chat.snapshot().startWrites.length, 1, 'an unchanged choice is not written again');
+
+  await chat.openConversation('');
+  assert.equal(chat.currentSetup().system_prompt, 'Build mode');
+  assert.equal(chat.currentSetup().model, 'p/saved');
+  assert.equal(chat.snapshot().appliedPresetId, 'build');
+  assert.equal(chat.snapshot().developerMode, 'all');
+  assert.equal(chat.snapshot().presetDraftName, 'Build');
+  assert.equal(chat.currentConfig().preset_id, 'build');
+
+  // An opened conversation keeps its own stored setup.
+  chat.setConversation({ id: 'old', provider_key: 'p', model: 'first', system_prompt: 'Old prompt', config: { builtin_tools: [], frontend_tools: [] } });
+  await chat.openConversation('old');
+  assert.equal(chat.currentSetup().system_prompt, 'Old prompt');
+  assert.equal(chat.snapshot().developerMode, 'ask');
+
+  // "default" ignores presets; a deleted preset falls back to the account setup.
+  chat.setStartPreset({ mode: 'default', last_preset_id: 'build' });
+  await chat.openConversation('');
+  assert.equal(chat.currentSetup().system_prompt, 'Account prompt');
+  assert.equal(chat.snapshot().developerMode, 'ask');
+  chat.setStartPreset({ mode: 'preset', preset_id: 'gone', last_preset_id: 'build' });
+  await chat.openConversation('');
+  assert.equal(chat.currentSetup().system_prompt, 'Account prompt');
+  assert.equal(chat.snapshot().appliedPresetId, '');
+  chat.setStartPreset({ mode: 'preset', preset_id: 'build' });
+  await chat.openConversation('');
+  assert.equal(chat.snapshot().appliedPresetId, 'build');
 });
 
 test('late defaults cannot undo a user edit', async () => {

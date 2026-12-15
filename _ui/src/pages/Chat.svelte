@@ -128,6 +128,9 @@
     type PlaygroundBranch,
     getPlaygroundDefaults,
     savePlaygroundDefaults,
+    getChatStartPreset,
+    saveChatStartPreset,
+    type ChatStartPreset,
     listChatPresets,
     saveChatPresets,
     listWorkspaceChatPresets,
@@ -878,6 +881,13 @@
   let presetDraftName = $state('');
   let presetSaveScope = $state<'personal' | 'workspace'>('personal');
   let presetSaving = $state(false);
+  /**
+   * Which preset a NEW chat starts with (`last` by default), and the preset
+   * applied most recently. Without it every new chat began from the account
+   * setup and Build/Plan had to be picked again each time.
+   */
+  let startPreset = $state<ChatStartPreset>({ mode: 'last' });
+  let startPresetLoaded = false;
 
   // Built-in server tools
   let builtinTools = $state<BuiltinToolDef[]>([]);
@@ -2046,6 +2056,9 @@
       const setup = newWorkbenchSetup(accountDefaults, models);
       selectedModel = setup.model;
       applySetup(setup);
+      // The account setup always asks before shell commands; a start preset
+      // (by default the one applied last) replaces it whole, mode included.
+      applyStartPreset();
       void discoverTools();
       return;
     }
@@ -2580,6 +2593,7 @@
     }
     void refreshTools();
     scheduleSettingsSave();
+    rememberLastPreset(preset.id);
   }
 
   /** Whether the current setup is the captured unsaved one. */
@@ -2592,6 +2606,75 @@
     appliedPresetId = '';
     void refreshTools();
     scheduleSettingsSave();
+    // Going back to an unsaved setup on purpose: the next chat starts from
+    // the account setup, which already remembers these selections.
+    rememberLastPreset('');
+  }
+
+  // ─── Which preset a new chat starts with ───
+
+  async function loadStartPreset() {
+    try {
+      const loaded = await getChatStartPreset();
+      if (disposed) return;
+      startPreset = loaded;
+      startPresetLoaded = true;
+    } catch {
+      // Without the preference a new chat starts from the account setup.
+    }
+  }
+
+  function writeStartPreset(next: ChatStartPreset) {
+    startPreset = next;
+    if (!startPresetLoaded) return;
+    void saveChatStartPreset(next).catch(() => {});
+  }
+
+  /** Records the preset applied last; best-effort like the account setup. */
+  function rememberLastPreset(id: string) {
+    if ((startPreset.last_preset_id ?? '') === id) return;
+    writeStartPreset({ ...startPreset, last_preset_id: id || undefined });
+  }
+
+  /** The preset a new chat should start with, if it still exists. */
+  function startingPreset(): ChatPreset | undefined {
+    if (startPreset.mode === 'default') return undefined;
+    const id = startPreset.mode === 'preset' ? startPreset.preset_id : startPreset.last_preset_id;
+    return id ? presets.find(p => p.id === id) : undefined;
+  }
+
+  /**
+   * Starts the new chat in front of the reader with its start preset. The
+   * preset applies whole, including its shell approval mode — the composer
+   * shows that mode in red when it allows everything. Returns whether a
+   * preset was applied.
+   */
+  function applyStartPreset(): boolean {
+    const preset = startingPreset();
+    if (!preset) return false;
+    if (preset.model && models.includes(preset.model)) selectedModel = preset.model;
+    applySetup(normalizeWorkbenchSetup(preset, FRONTEND_TOOL_NAMES));
+    appliedPresetId = preset.id;
+    if (preset.scope === 'workspace' && !preset.can_edit) {
+      presetSaveScope = 'personal';
+      presetDraftName = `${preset.name} copy`;
+    } else {
+      presetSaveScope = preset.scope;
+      presetDraftName = preset.name;
+    }
+    return true;
+  }
+
+  /** The workbench picker's value: 'last', 'default' or 'preset:<id>'. */
+  let startPresetChoice = $derived(startPreset.mode === 'preset' && startPreset.preset_id ? `preset:${startPreset.preset_id}` : startPreset.mode);
+  let lastPresetName = $derived(presets.find(p => p.id === startPreset.last_preset_id)?.name ?? '');
+
+  function chooseStartPreset(value: string) {
+    if (value.startsWith('preset:')) {
+      writeStartPreset({ ...startPreset, mode: 'preset', preset_id: value.slice('preset:'.length) });
+    } else {
+      writeStartPreset({ ...startPreset, mode: value === 'default' ? 'default' : 'last', preset_id: undefined });
+    }
   }
 
   /**
@@ -2648,6 +2731,7 @@
         appliedPresetId = personalPresets.find(p => p.name.toLowerCase() === name.toLowerCase())?.id ?? '';
       }
       scheduleSettingsSave();
+      if (appliedPresetId) rememberLastPreset(appliedPresetId);
     } catch (e) {
       addToast(playgroundErrorMessage(e, 'Failed to save the preset'), 'alert');
     } finally {
@@ -2678,6 +2762,14 @@
         personalPresets = await saveChatPresets(personalPresets.filter(p => p.id !== preset.id));
       }
       if (appliedPresetId === preset.id) appliedPresetId = '';
+      // A start choice naming the deleted preset falls back to "last used".
+      if (startPreset.preset_id === preset.id || startPreset.last_preset_id === preset.id) {
+        writeStartPreset({
+          mode: startPreset.preset_id === preset.id ? 'last' : startPreset.mode,
+          preset_id: startPreset.preset_id === preset.id ? undefined : startPreset.preset_id,
+          last_preset_id: startPreset.last_preset_id === preset.id ? undefined : startPreset.last_preset_id,
+        });
+      }
       presetDraftName = '';
     } catch (e) {
       addToast(playgroundErrorMessage(e, 'Failed to delete the preset'), 'alert');
@@ -2706,9 +2798,19 @@
   loadConversations();
   void pollActivity();
   const initialSetupRevision = setupRevision;
-  loadInfo().then(() => loadDefaults(initialSetupRevision));
+  const presetsReady = Promise.all([loadPresets(), loadStartPreset()]);
+  loadInfo()
+    .then(() => loadDefaults(initialSetupRevision))
+    .then(() => presetsReady)
+    .then(() => {
+      // A page opened on a new chat starts with its start preset, unless the
+      // reader already changed something while it was loading.
+      if (disposed || conversationId || params.id || appliedPresetId || setupRevision !== initialSetupRevision) return;
+      if (!applyStartPreset()) return;
+      applyDeveloperLink();
+      void discoverTools();
+    });
   loadLocalProviders();
-  loadPresets();
   loadCommands();
   const catalogsReady = Promise.all([loadSkills(), loadBuiltinTools(), loadMCPSets(), loadLocalServers()]);
 
@@ -6277,6 +6379,22 @@
           {#if draftPreset && !draftPreset.can_edit}
             <p class="mt-1.5 text-xs text-amber-300">This workspace preset belongs to another member. Change the name to save a derived preset; the original stays unchanged.</p>
           {/if}
+          <!-- Which setup a NEW chat starts with. Opened chats keep their own. -->
+          <label class="mt-2 flex flex-wrap items-center gap-2 text-xs text-dark-text-muted">
+            <span>New chats start with</span>
+            <select
+              value={startPresetChoice}
+              onchange={(e) => chooseStartPreset(e.currentTarget.value)}
+              aria-label="Setup new chats start with"
+              class="min-w-0 max-w-full border border-dark-border-subtle bg-dark-elevated px-2 py-1 text-xs text-dark-text focus:outline-none focus:ring-2 focus:ring-accent/10"
+            >
+              <option value="last">the last applied preset{lastPresetName ? ` (${lastPresetName})` : ''}</option>
+              <option value="default">my remembered setup (asks before shell commands)</option>
+              {#each presets as preset (preset.id)}
+                <option value={`preset:${preset.id}`}>always "{preset.name}"{preset.scope === 'workspace' ? ' · workspace' : ''}</option>
+              {/each}
+            </select>
+          </label>
         </div>
 
         <div

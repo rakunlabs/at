@@ -282,6 +282,9 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		// default, so they ride the same entry capability.
 		{"GET", "/chats/presets", "models.use", "", ""},
 		{"PUT", "/chats/presets", "models.use", "", ""},
+		// Which preset a new chat starts with: the same per-account choice.
+		{"GET", "/chats/start-preset", "models.use", "", ""},
+		{"PUT", "/chats/start-preset", "models.use", "", ""},
 		// Team channels: talking is workspace participation; the store scopes
 		// every channel by membership, and agent runs are admitted by the
 		// run's own execution checks (agents.run, providers.use, budgets).
