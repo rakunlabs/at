@@ -3,6 +3,24 @@ import { authFetch, workspaceTransport } from './transport';
 
 const api = axios.create({ baseURL: 'api/v1' });
 
+/**
+ * The space the Developer Spaces page works in. Every /developer-space/*
+ * request carries it as X-AT-Developer-Space (WebSockets and downloads as
+ * ?space=); empty means the account's default space. Chats does not use it:
+ * a conversation sends its own space with each tool call.
+ */
+export const developerSpaceSelection = { id: '' };
+
+api.interceptors.request.use(config => {
+  // A caller that names a space itself (Chats, even with '' for the default)
+  // keeps it: only requests that name none get the page's selection.
+  if (developerSpaceSelection.id && config.url?.startsWith('/developer-space') && !config.url.startsWith('/developer-spaces') && config.headers?.['X-AT-Developer-Space'] === undefined) {
+    config.headers = config.headers ?? {};
+    config.headers['X-AT-Developer-Space'] = developerSpaceSelection.id;
+  }
+  return config;
+});
+
 export interface DeveloperSpaceConfig { disable_formatter?: boolean; isolation?: '' | 'microvm' | 'sysbox'; docker_inside?: boolean }
 
 export const DEFAULT_DEVELOPER_IMAGE = 'debian:13.8-slim';
@@ -18,6 +36,11 @@ export interface DeveloperRuntime {
 
 export interface DeveloperSpace {
   id: string; workspace_id: string; owner_user_id: string;
+  name: string;
+  /** "container" runs on the server; "machine" on one of your computers. */
+  kind: 'container' | 'machine';
+  machine_id?: string; root_path?: string;
+  is_default: boolean;
   status: 'pending' | 'ready' | 'stopped' | 'error'; image?: string;
   cpu_limit?: string; memory_limit?: string; disk_limit_bytes?: number;
   config: DeveloperSpaceConfig; error?: string; last_active_at?: string;
@@ -48,6 +71,41 @@ export async function updateDeveloperSpace(body: Partial<DeveloperSpace>) { retu
 export async function startDeveloperSpace() { return (await api.post<DeveloperSpace>('/developer-space/start')).data; }
 export async function stopDeveloperSpace() { return (await api.post<DeveloperSpace>('/developer-space/stop')).data; }
 export async function resetDeveloperSpace() { return (await api.post<{ deleted: string; cleanup_warning?: string }>('/developer-space/reset', { confirm: true })).data; }
+
+// ─── Several spaces ───
+
+export async function listDeveloperSpaces() { return (await api.get<{ spaces: DeveloperSpace[] }>('/developer-spaces')).data.spaces; }
+export async function createDeveloperSpace(body: { name: string; kind: 'container' | 'machine'; machine_id?: string; root_path?: string; image?: string }) {
+  return (await api.post<DeveloperSpace>('/developer-spaces', body)).data;
+}
+export async function updateDeveloperSpaceMeta(id: string, body: { name?: string; default?: boolean }) {
+  return (await api.patch<DeveloperSpace>(`/developer-spaces/${encodeURIComponent(id)}`, body)).data;
+}
+export async function deleteDeveloperSpace(id: string) {
+  return (await api.delete<{ deleted: string }>(`/developer-spaces/${encodeURIComponent(id)}`, { params: { confirm: true } })).data;
+}
+
+// ─── Computers (`at machine connect`) ───
+
+export interface DeveloperMachine {
+  id: string; name: string; os?: string; arch?: string; hostname?: string; agent_version?: string;
+  /** The folder the computer shares; spaces use folders inside it. */
+  default_root?: string;
+  paired: boolean; online: boolean;
+  pairing_expires_at?: string; last_seen_at?: string; created_at: string;
+}
+
+export interface DeveloperMachinePairing {
+  machine: DeveloperMachine; token: string; server: string; expires_at?: string;
+  /** Ready to paste on the computer. */
+  command: string;
+}
+
+export async function listDeveloperMachines() { return (await api.get<{ machines: DeveloperMachine[] }>('/developer-machines')).data.machines; }
+export async function createDeveloperMachine(name: string) { return (await api.post<DeveloperMachinePairing>('/developer-machines', { name })).data; }
+export async function renewDeveloperMachinePairing(id: string) { return (await api.post<DeveloperMachinePairing>(`/developer-machines/${encodeURIComponent(id)}/pairing`)).data; }
+export async function renameDeveloperMachine(id: string, name: string) { return (await api.patch<DeveloperMachine>(`/developer-machines/${encodeURIComponent(id)}`, { name })).data; }
+export async function deleteDeveloperMachine(id: string) { await api.delete(`/developer-machines/${encodeURIComponent(id)}`); }
 
 // ─── Home (per account, shared by the account's spaces in every workspace) ───
 
@@ -84,7 +142,9 @@ export async function cloneDeveloperProject(remote: string, name = '', branch = 
 
 /** Raw bytes for images/downloads. Fetched (not linked) so the workspace header is sent. */
 export async function fetchDeveloperFileBlob(path: string): Promise<Blob> {
-  const response = await authFetch(new URL(`api/v1/developer-space/files/raw?path=${encodeURIComponent(path)}`, document.baseURI));
+  const url = new URL(`api/v1/developer-space/files/raw?path=${encodeURIComponent(path)}`, document.baseURI);
+  if (developerSpaceSelection.id) url.searchParams.set('space', developerSpaceSelection.id);
+  const response = await authFetch(url);
   if (!response.ok) throw new Error((await response.text()) || `download failed (${response.status})`);
   return response.blob();
 }
@@ -116,7 +176,9 @@ export interface DeveloperToolDef {
 
 export interface DeveloperToolsInfo {
   tools: DeveloperToolDef[];
-  space: { status: DeveloperSpace['status']; execution_suspended: boolean };
+  space: { id?: string; name?: string; kind?: DeveloperSpace['kind']; status: DeveloperSpace['status']; execution_suspended: boolean; online?: boolean };
+  /** How the system prompt should describe the space; empty for containers. */
+  environment?: string;
   /** The project's AGENTS.md (or CLAUDE.md) when a project was asked for and has one. */
   instructions?: DeveloperInstructions;
 }
@@ -134,16 +196,20 @@ export interface DeveloperToolResult {
   changed?: string[]; diff?: string; diff_truncated?: boolean;
 }
 
-export async function listDeveloperTools(project = '', signal?: AbortSignal) { return (await api.get<DeveloperToolsInfo>('/developer-space/tools', { params: project ? { project } : undefined, signal })).data; }
+/** Chats passes its conversation's space; empty is the default space. */
+export async function listDeveloperTools(project = '', signal?: AbortSignal, space = '') {
+  return (await api.get<DeveloperToolsInfo>('/developer-space/tools', { params: project ? { project } : undefined, signal, headers: { 'X-AT-Developer-Space': space } })).data;
+}
 
-export async function callDeveloperTool(body: { name: string; arguments: Record<string, unknown>; project: string; trace_id?: string; session_id?: string }, signal?: AbortSignal) {
-  return (await api.post<DeveloperToolResult>('/developer-space/tools/call', body, { signal })).data;
+export async function callDeveloperTool(body: { name: string; arguments: Record<string, unknown>; project: string; space?: string; trace_id?: string; session_id?: string }, signal?: AbortSignal) {
+  return (await api.post<DeveloperToolResult>('/developer-space/tools/call', body, { signal, headers: { 'X-AT-Developer-Space': body.space ?? '' } })).data;
 }
 
 /** WebSockets cannot send X-AT-Workspace-ID, so the selection rides the query. */
 export function developerTerminalURL(cwd: string) {
   const url = new URL(`api/v1/developer-space/terminal`, document.baseURI);
   if (cwd) url.searchParams.set('cwd', cwd);
+  if (developerSpaceSelection.id) url.searchParams.set('space', developerSpaceSelection.id);
   if (workspaceTransport.selected) url.searchParams.set('workspace_id', workspaceTransport.selected);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   return url.href;

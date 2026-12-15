@@ -89,7 +89,7 @@ export interface CodeModeSelection {
   builtin_tools: string[];
   mcp_sets: string[];
   /** The conversation's Developer Space setup, when dev_* tools are on. */
-  developer?: { project: string; mode: string; approvals?: string[] };
+  developer?: { project: string; space?: string; mode: string; approvals?: string[] };
 }
 
 /**

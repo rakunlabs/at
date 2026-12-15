@@ -57,8 +57,10 @@ type chatRunSetup struct {
 	// DeveloperTools offers the dev_* tools; DeveloperProject is the
 	// conversation's project. DeveloperMode and DeveloperApprovals decide
 	// which shell commands wait for the reader, as in the browser loop.
-	DeveloperTools     bool     `json:"developer_tools"`
-	DeveloperProject   string   `json:"developer_project"`
+	DeveloperTools   bool   `json:"developer_tools"`
+	DeveloperProject string `json:"developer_project"`
+	// DeveloperSpace is the conversation's space; empty is the default one.
+	DeveloperSpace     string   `json:"developer_space"`
 	DeveloperMode      string   `json:"developer_mode"`
 	DeveloperApprovals []string `json:"developer_approvals"`
 	// MaxIterations is the conversation's step budget (same as the browser loop).
@@ -327,6 +329,7 @@ type chatRun struct {
 	todos              any
 	developerProject   string
 	developerMode      string
+	developerSpace     string
 	developerApprovals []string
 	// canvas is the conversation's artifacts, rebuilt from the transcript.
 	canvas *chatArtifactState
@@ -363,6 +366,8 @@ func (c *chatRun) execute(ctx context.Context) error {
 	}
 	c.subagentStore, _ = s.chatSubagentStore()
 	ctx = contextWithChatMediaRefs(contextWithChatTraceID(contextWithSessionID(ctx, c.conversationID), c.traceID))
+	// Every dev_* call of this run works in the conversation's space.
+	ctx = contextWithDeveloperSpace(ctx, setup.DeveloperSpace)
 
 	if _, _, err := c.resolveProvider(ctx); err != nil {
 		return err
@@ -1076,6 +1081,7 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 	// allow on its own wait for the reader: the run ends with the call open
 	// and the reader's decision starts the next run.
 	c.developerProject = setup.DeveloperProject
+	c.developerSpace = setup.DeveloperSpace
 	c.developerMode = parseDeveloperMode(setup.DeveloperMode)
 	c.developerApprovals = setup.DeveloperApprovals
 	if setup.DeveloperTools {
@@ -1083,7 +1089,7 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 			for _, tool := range developerToolDefs {
 				add(tool, chatRunTool{kind: "developer"})
 			}
-			prompts = append(prompts, developerToolsPrompt(setup.DeveloperProject, true))
+			prompts = append(prompts, developerToolsPromptFor(setup.DeveloperProject, s.developerSpaceLabel(ctx), true))
 			if in := s.readDeveloperInstructions(ctx, setup.DeveloperProject); in != nil {
 				prompts = append(prompts, developerInstructionsPrompt(in))
 			}
@@ -1290,7 +1296,7 @@ func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, 
 				if s.channelDeveloperExec != nil {
 					exec = s.channelDeveloperExec
 				}
-				provider = withDeveloperCodeMode(provider, &codeModeDeveloper{Project: c.developerProject, Mode: c.developerMode, Approvals: c.developerApprovals}, exec)
+				provider = withDeveloperCodeMode(provider, &codeModeDeveloper{Project: c.developerProject, Space: c.developerSpace, Mode: c.developerMode, Approvals: c.developerApprovals}, exec)
 			}
 			toolCtx = service.ContextWithCodeModeTools(toolCtx, provider)
 		}

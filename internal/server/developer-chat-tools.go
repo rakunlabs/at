@@ -105,7 +105,8 @@ var developerToolDefs = []service.Tool{
 		"timeout":     map[string]any{"type": "integer", "description": "Optional timeout in milliseconds (default 120000, no upper limit); set what the command really needs"},
 		"background":  map[string]any{"type": "boolean"},
 		"description": map[string]any{"type": "string", "description": "Five to ten words saying what the command does"},
-		"session":     map[string]any{"type": "string", "description": "Optional terminal session name; the working directory and exported variables carry over between calls with the same session"},
+		"session":     map[string]any{"type": "string", "description": "Optional name of a separate terminal tab; without it the conversation's terminal for this project is used. Directory and exported variables carry over within a terminal"},
+		"reset":       map[string]any{"type": "boolean", "description": "Start this terminal fresh in the project folder before running the command"},
 	}, "command")},
 	{Name: "dev_bash_output", Description: "Read the output of a background dev_bash job and whether it is still running. Without job_id, list the jobs.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 		"job_id": map[string]any{"type": "string"},
@@ -171,7 +172,10 @@ func (s *Server) executeDeveloperTool(ctx context.Context, name string, args map
 		}
 		return developerToolResult{}, err
 	}
-	if h.space.Status != service.DeveloperSpaceReady {
+	if h.space.IsMachine() && (s.developerMachines == nil || !s.developerMachines.Online(h.space.MachineID)) {
+		return developerToolResult{}, fmt.Errorf("the computer behind the Developer Space %q is offline; ask the user to run `at machine connect` on it", h.space.Name)
+	}
+	if h.space.Status != service.DeveloperSpaceReady && !h.space.IsMachine() {
 		return developerToolResult{}, errors.New("your Developer Space is not running; ask the user to press Start on the Developer Spaces page")
 	}
 	project, err := developerToolProject(args, defaultProject)
@@ -224,14 +228,13 @@ func (s *Server) runDeveloperContainerTool(ctx context.Context, h *developerRunt
 			if strings.TrimSpace(command) == "" {
 				return "", errors.New("command is required")
 			}
-			// A background job started in a session runs in that session's
-			// directory with its variables (it does not change them).
-			if session := strings.TrimSpace(stringArg(args, "session")); session != "" {
-				if !developerSessionNamePattern.MatchString(session) {
-					return "", errors.New("session must be 1-40 letters, digits, '.', '_' or '-'")
-				}
-				command = developerSessionPrelude(session) + command
+			// A background job starts in its terminal's directory with its
+			// variables (it does not change them), like a command typed there.
+			session, err := developerShellSession(args, project)
+			if err != nil {
+				return "", err
 			}
+			command = developerSessionPrelude(developerShellSessionDir+"/"+developerShellScope(ctx), session) + command
 			return s.startDeveloperBackgroundJob(ctx, h, project, command)
 		}
 		return s.runDeveloperBash(ctx, h, project, args)
@@ -659,7 +662,7 @@ func (s *Server) developerCommit(ctx context.Context, h *developerRuntimeHandle,
 		return "", err
 	}
 	env := s.developerCommitIdentity(ctx, h, dir)
-	stdout, stderr, code, err := s.containerManager.ExecArgs(ctx, h.scope, h.cfg, dir, env, "git", "commit", "-m", message)
+	stdout, stderr, code, err := h.manager.ExecArgs(ctx, h.scope, h.cfg, dir, env, "git", "commit", "-m", message)
 	if err != nil {
 		return "", err
 	}
@@ -767,15 +770,25 @@ func developerResultStoredText(result developerToolResult) string {
 // page sends the same text (helper/chat-developer.ts); in background runs
 // commands that need approval wait for the reader.
 func developerToolsPrompt(project string, shell bool) string {
+	return developerToolsPromptFor(project, "", shell)
+}
+
+// developerToolsPromptFor names the space when it is not the default one, and
+// says when it is the user's own computer rather than a container.
+func developerToolsPromptFor(project, spaceLabel string, shell bool) string {
 	where := "the whole space (/workspace)"
 	if project != "" {
 		where = fmt.Sprintf("the project %q (/workspace/%s)", project, project)
 	}
-	commands := "The user approves each dev_bash command. Give dev_bash a session name (e.g. \"api\") to keep the working directory between commands instead of repeating cd."
+	commands := "The user approves each dev_bash command. dev_bash works like a terminal kept for this conversation: the directory and exported variables carry over between calls, so cd once and do not repeat it in every command; pass session for a separate tab."
 	if !shell {
 		commands = "Shell commands are not available while the conversation runs in the background."
 	}
-	return "You have Developer Space tools (dev_*). They work in the user's own persistent Linux container, currently on " + where +
+	environment := "the user's own persistent Linux container"
+	if spaceLabel != "" {
+		environment = spaceLabel
+	}
+	return "You have Developer Space tools (dev_*). They work in " + environment + ", currently on " + where +
 		"; pass project to address another one, and use dev_projects to list them. Use dev_clone to bring a Git repository in, " +
 		"dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, dev_lsp to check a change for errors or follow definitions and references, and dev_git_commit to commit. " +
 		"Commits are made as the user. " + commands +

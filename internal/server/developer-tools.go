@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,13 +33,14 @@ const (
 	developerSearchDefaultMatches = 200
 )
 
-const developerBashDescription = "Run a shell command in the project folder with `bash -c` (falls back to `sh` when bash is missing). " +
-	"Pipes, redirection, `&&`, environment variables and globbing work. Without session each call is a fresh shell in the project folder. " +
-	"Pass session (a short name like \"api\" or \"ui\") to work like a terminal tab: the working directory and exported variables carry over between calls with the same session, so `cd` once and keep going; use separate sessions for separate folders or tasks. " +
+const developerBashDescription = "Run a shell command with `bash -c` (falls back to `sh` when bash is missing). " +
+	"It works like one terminal per conversation and project: the working directory and exported variables carry over between calls, so `cd` once and keep going — never repeat `cd` in every command. The first call starts in the project folder; when a command leaves you elsewhere the result ends with [cwd: …]. " +
+	"Pipes, redirection, `&&`, environment variables and globbing work. " +
+	"Pass session (a short name like \"api\" or \"ui\") for a separate terminal tab with its own directory and variables, e.g. one per folder or task; pass reset: true to start the terminal fresh in the project folder. " +
 	"PATH already includes ~/.local/bin, ~/go/bin, /usr/local/go/bin and ~/.cargo/bin, where tools installed into the persistent home survive a restart. " +
 	"The default timeout is 2 minutes; pass timeout in milliseconds for anything longer (no upper limit, so set what the command really needs). A command that runs longer is killed and you get the error, the conversation goes on. stdout and stderr are combined, and long output is truncated in the middle. " +
 	"Do not use it for reading, searching or editing files: use dev_read_file, dev_glob, dev_search and dev_edit_file instead. " +
-	"For servers, watchers or anything that runs long, pass background: true: the command keeps running after the call, and dev_bash_output / dev_bash_kill read and stop it."
+	"For servers, watchers or anything that runs long, pass background: true: the command starts in the terminal's directory and keeps running after the call, and dev_bash_output / dev_bash_kill read and stop it."
 
 // developerShellPath puts the usual per-user tool directories in front of the
 // exec's PATH. `docker exec` starts with the image's minimal PATH and no login
@@ -46,18 +49,55 @@ const developerBashDescription = "Run a shell command in the project folder with
 // Directories that do not exist are harmless in PATH.
 const developerShellPath = `h="${HOME:-/root}"; export PATH="$h/.local/bin:$h/go/bin:/usr/local/go/bin:$h/.cargo/bin:${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"; unset h` + "\n"
 
-// developerShellSessionDir holds the state of named dev_bash sessions in
-// the container: <name>.cwd (working directory) and <name>.env (exported
-// variables, as `export -p` prints them). /tmp lives as long as the
-// container, like a terminal.
+// developerShellSessionDir holds the state of dev_bash terminals in the
+// container, one folder per conversation (developerShellScope):
+// <name>.cwd (working directory) and <name>.env (exported variables, as
+// `export -p` prints them). /tmp lives as long as the container, like a
+// terminal.
 const developerShellSessionDir = "/tmp/at-shells"
 
 var developerSessionNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$`)
 
+// developerShellScope names the folder of one conversation's terminals: a
+// Chats conversation (its ID travels as the session ID), a channel thread, or
+// "shared" when the caller carries neither. It is a hash, so it never needs
+// quoting and reveals nothing about the conversation.
+func developerShellScope(ctx context.Context) string {
+	key := sessionIDFromContext(ctx)
+	if d := channelDeveloperFromContext(ctx); d != nil {
+		key = "channel:" + d.channelID + ":" + d.threadID
+	}
+	if key == "" {
+		return "shared"
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:8])
+}
+
+// developerShellSession resolves the terminal a dev_bash call runs in. A
+// named session is the model's own tab; without one each project gets its
+// default terminal, so switching projects starts in the new project's folder
+// instead of wherever the other one was left.
+func developerShellSession(args map[string]any, project string) (string, error) {
+	session := strings.TrimSpace(stringArg(args, "session"))
+	if session != "" {
+		if !developerSessionNamePattern.MatchString(session) {
+			return "", fmt.Errorf("session must be 1-40 letters, digits, '.', '_' or '-'")
+		}
+		return session, nil
+	}
+	if project == "" {
+		return "_default", nil
+	}
+	sum := sha256.Sum256([]byte(project))
+	return "_p" + hex.EncodeToString(sum[:6]), nil
+}
+
 // developerSessionPrelude enters a session's directory and variables for a
-// background job (the name is validated, so it needs no quoting).
-func developerSessionPrelude(session string) string {
-	d := developerShellSessionDir + "/" + session
+// background job (dir and name are generated or validated, so they need no
+// quoting).
+func developerSessionPrelude(dir, session string) string {
+	d := dir + "/" + session
 	return "if [ -f " + d + ".env ]; then . " + d + ".env 2>/dev/null; fi; if [ -f " + d + ".cwd ]; then cd \"$(cat " + d + ".cwd)\" 2>/dev/null || true; fi; "
 }
 
@@ -68,17 +108,39 @@ func developerSessionPrelude(session string) string {
 // line — a multi-line value would leave its continuation lines behind, and
 // the next call's `.` of that broken file made dash exit silently (empty
 // output, status 2) for every later command in the session.
+// AT_SESSION_RESET drops the saved state first. The final directory is
+// printed after a marker line so the result can say where the terminal is.
 const developerSessionScript = `d="$AT_SESSION_DIR"; mkdir -p "$d" 2>/dev/null
 at_f="$d/$AT_SESSION"
+if [ -n "$AT_SESSION_RESET" ]; then rm -f "$at_f.env" "$at_f.cwd"; fi
 if [ -f "$at_f.env" ]; then . "$at_f.env" 2>/dev/null; fi
 if [ -f "$at_f.cwd" ]; then cd "$(cat "$at_f.cwd")" 2>/dev/null || true; fi
 eval "$AT_USER_COMMAND"
 at_rc=$?
 pwd > "$at_f.cwd" 2>/dev/null
+if [ -n "$AT_CWD_MARK" ]; then printf '\n%s%s\n' "$AT_CWD_MARK" "$(pwd)"; fi
 for at_v in $(env | sed -n 's/^\(AT_[A-Za-z0-9_]*\)=.*/\1/p;s/^\(BASH_[A-Za-z0-9_%]*\)=.*/\1/p'); do unset "$at_v" 2>/dev/null; done
 unset PWD OLDPWD SHLVL _ HOSTNAME TERM SHELL 2>/dev/null
 export -p > "$at_f.env" 2>/dev/null
 exit $at_rc`
+
+// developerCwdMark precedes the terminal's final directory in the output.
+const developerCwdMark = "\x1eat-cwd:"
+
+// developerSplitCwd removes the directory report from a command's output.
+func developerSplitCwd(output string) (string, string) {
+	i := strings.LastIndex(output, developerCwdMark)
+	if i < 0 {
+		return output, ""
+	}
+	cwd := strings.TrimSpace(output[i+len(developerCwdMark):])
+	if j := strings.IndexByte(cwd, '\n'); j >= 0 {
+		cwd = cwd[:j]
+	}
+	rest := output[:i]
+	rest = strings.TrimSuffix(rest, "\n")
+	return rest, cwd
+}
 
 // developerNumberedLines renders content like `cat -n`: a right-aligned line
 // number, a tab, then the line. offset is 1-based.
@@ -268,24 +330,31 @@ exec 2>&1
 if command -v timeout >/dev/null 2>&1; then exec timeout -s KILL "$AT_TIMEOUT" "$sh" -c "$AT_COMMAND"; fi
 exec "$sh" -c "$AT_COMMAND"`
 	env := map[string]string{"AT_COMMAND": command, "AT_TIMEOUT": fmt.Sprint(seconds)}
-	session := strings.TrimSpace(stringArg(args, "session"))
-	if session != "" {
-		if !developerSessionNamePattern.MatchString(session) {
-			return "", fmt.Errorf("session must be 1-40 letters, digits, '.', '_' or '-'")
-		}
-		env["AT_COMMAND"] = developerSessionScript
-		env["AT_USER_COMMAND"] = command
-		env["AT_SESSION"] = session
-		env["AT_SESSION_DIR"] = developerShellSessionDir
+	session, err := developerShellSession(args, project)
+	if err != nil {
+		return "", err
 	}
-	stdout, stderr, code, err := s.containerManager.ExecArgs(ctx, h.scope, h.cfg, service.DeveloperAbsolutePath(project), env, "sh", "-c", script)
+	env["AT_COMMAND"] = developerSessionScript
+	env["AT_USER_COMMAND"] = command
+	env["AT_SESSION"] = session
+	env["AT_SESSION_DIR"] = developerShellSessionDir + "/" + developerShellScope(ctx)
+	env["AT_CWD_MARK"] = developerCwdMark
+	if boolArg(args, "reset") {
+		env["AT_SESSION_RESET"] = "1"
+	}
+	projectDir := service.DeveloperAbsolutePath(project)
+	stdout, stderr, code, err := h.manager.ExecArgs(ctx, h.scope, h.cfg, projectDir, env, "sh", "-c", script)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return "", fmt.Errorf("command timed out after %s", timeout)
 		}
 		return "", err
 	}
-	output := developerClipOutput(stdout + stderr)
+	raw, cwd := developerSplitCwd(stdout + stderr)
+	output := developerClipOutput(raw)
+	if cwd != "" && cwd != projectDir {
+		output = strings.TrimRight(output, "\n") + "\n[cwd: " + cwd + "]"
+	}
 	switch {
 	case code == 137 && seconds > 0:
 		return output, fmt.Errorf("command was killed after the %s timeout (pass a larger timeout if it needs longer)", timeout)

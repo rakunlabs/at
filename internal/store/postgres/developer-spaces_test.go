@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/rakunlabs/muz"
 
@@ -193,5 +194,98 @@ INSERT INTO %[1]sstorage_objects(id,workspace_id,namespace,path,backend,storage_
 	var objects []string
 	if err := p.goqu.From(prefix+"storage_objects").Select("id").ScanValsContext(t.Context(), &objects); err != nil || len(objects) != 1 || objects[0] != "o2" {
 		t.Fatalf("storage objects after migration: %v %v", objects, err)
+	}
+}
+
+// TestDeveloperSpacesSeveralAndMachines: an account keeps several spaces with
+// one default, a space can live on the account's own computer, and pairing
+// tokens and computer credentials work exactly once / until replaced.
+func TestDeveloperSpacesSeveralAndMachines(t *testing.T) {
+	p, ownerCtx, workspace, _ := workspaceFixture(t)
+	def, err := p.EnsureDeveloperSpace(ownerCtx)
+	if err != nil || !def.IsDefault || def.Kind != service.DeveloperSpaceKindContainer {
+		t.Fatalf("default: %+v %v", def, err)
+	}
+	second, err := p.CreateDeveloperSpace(ownerCtx, service.DeveloperSpace{Name: "Experiments"})
+	if err != nil || second.IsDefault || second.WorkspaceID != workspace.ID {
+		t.Fatalf("second: %+v %v", second, err)
+	}
+	if _, err := p.CreateDeveloperSpace(ownerCtx, service.DeveloperSpace{Name: "experiments"}); !errors.Is(err, service.ErrDeveloperSpaceConflict) {
+		t.Fatalf("duplicate name: %v", err)
+	}
+	if got, err := p.ResolveDeveloperSpace(ownerCtx, ""); err != nil || got.ID != def.ID {
+		t.Fatalf("resolve default: %+v %v", got, err)
+	}
+	if got, err := p.ResolveDeveloperSpace(ownerCtx, second.ID); err != nil || got.ID != second.ID {
+		t.Fatalf("resolve by id: %+v %v", got, err)
+	}
+	// A machine space needs one of the caller's own computers.
+	if _, err := p.CreateDeveloperSpace(ownerCtx, service.DeveloperSpace{Name: "Home", Kind: service.DeveloperSpaceKindMachine, MachineID: "nope"}); !errors.Is(err, service.ErrDeveloperMachineNotFound) {
+		t.Fatalf("foreign computer: %v", err)
+	}
+	machine, err := p.CreateDeveloperMachine(ownerCtx, "Laptop", "pairhash", time.Now().Add(time.Minute))
+	if err != nil || machine.Paired {
+		t.Fatalf("machine: %+v %v", machine, err)
+	}
+	home, err := p.CreateDeveloperSpace(ownerCtx, service.DeveloperSpace{Name: "Home", Kind: service.DeveloperSpaceKindMachine, MachineID: machine.ID, RootPath: "code"})
+	if err != nil || !home.IsMachine() || home.RootPath != "code" {
+		t.Fatalf("machine space: %+v %v", home, err)
+	}
+	if _, err := p.CreateDeveloperSpace(ownerCtx, service.DeveloperSpace{Name: "Bad", Kind: service.DeveloperSpaceKindMachine, MachineID: machine.ID, RootPath: "../x"}); err == nil {
+		t.Fatal("escaping root accepted")
+	}
+	// Make another space the default; exactly one default remains.
+	if _, err := p.RenameDeveloperSpace(ownerCtx, second.ID, "Lab", true); err != nil {
+		t.Fatal(err)
+	}
+	spaces, err := p.ListDeveloperSpaces(ownerCtx)
+	if err != nil || len(spaces) != 3 || spaces[0].ID != second.ID || spaces[0].Name != "Lab" {
+		t.Fatalf("list: %+v %v", spaces, err)
+	}
+	defaults := 0
+	for _, s := range spaces {
+		if s.IsDefault {
+			defaults++
+		}
+	}
+	if defaults != 1 {
+		t.Fatalf("%d defaults", defaults)
+	}
+	// Deleting the default promotes the oldest remaining space.
+	if err := p.DeleteDeveloperSpace(ownerCtx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.EnsureDeveloperSpace(ownerCtx); err != nil || got.ID != def.ID || !got.IsDefault {
+		t.Fatalf("promoted default: %+v %v", got, err)
+	}
+
+	// Computers belong to the account: another account cannot see them.
+	other := workspaceUser(t, p, "machine-other")
+	otherCtx := service.WithAccessPrincipal(t.Context(), service.AccessPrincipal{UserID: other.ID, WorkspaceID: workspace.ID})
+	if _, err := p.GetDeveloperMachine(otherCtx, machine.ID); !errors.Is(err, service.ErrDeveloperMachineNotFound) {
+		t.Fatalf("foreign computer: %v", err)
+	}
+	// Pairing works once, and only before it expires.
+	paired, err := p.PairDeveloperMachine(t.Context(), "pairhash", "cred1", service.DeveloperMachineInfo{OS: "linux", Arch: "amd64", Hostname: "box"})
+	if err != nil || !paired.Paired || paired.OS != "linux" {
+		t.Fatalf("pair: %+v %v", paired, err)
+	}
+	if _, err := p.PairDeveloperMachine(t.Context(), "pairhash", "cred2", service.DeveloperMachineInfo{}); !errors.Is(err, service.ErrDeveloperMachinePairingInvalid) {
+		t.Fatalf("token reused: %v", err)
+	}
+	if got, err := p.AuthenticateDeveloperMachine(t.Context(), "cred1"); err != nil || got.ID != machine.ID {
+		t.Fatalf("authenticate: %+v %v", got, err)
+	}
+	if _, err := p.RenewDeveloperMachinePairing(ownerCtx, machine.ID, "pair2", time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.PairDeveloperMachine(t.Context(), "pair2", "cred3", service.DeveloperMachineInfo{}); !errors.Is(err, service.ErrDeveloperMachinePairingInvalid) {
+		t.Fatalf("expired token accepted: %v", err)
+	}
+	if err := p.DeleteDeveloperMachine(ownerCtx, machine.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.AuthenticateDeveloperMachine(t.Context(), "cred1"); !errors.Is(err, service.ErrDeveloperMachineNotFound) {
+		t.Fatalf("removed computer still authenticates: %v", err)
 	}
 }

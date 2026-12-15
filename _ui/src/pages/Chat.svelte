@@ -144,7 +144,7 @@
   import { X, Check, SquareTerminal, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight, CornerDownLeft } from 'lucide-svelte';
   import { onDestroy, untrack, tick } from 'svelte';
   import { push, router } from 'svelte-spa-router';
-  import { callDeveloperTool, listDeveloperTools, type DeveloperInstructions, type DeveloperToolDef } from '@/lib/api/developer-spaces';
+  import { callDeveloperTool, listDeveloperSpaces, listDeveloperTools, type DeveloperInstructions, type DeveloperSpace, type DeveloperToolDef, type DeveloperToolsInfo } from '@/lib/api/developer-spaces';
   import { DEVELOPER_MODES, developerApprovalFor, developerCallNeedsApproval, developerCommandRisk, developerInstructionsPrompt, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperMode, parseDeveloperResult, type DeveloperMode } from '@/lib/helper/chat-developer';
   import { developerFileLink } from '@/lib/helper/developer-space';
   import { FEATURE_DEVELOPER_SPACES } from '@/lib/api/features';
@@ -820,11 +820,14 @@
   /** Model/tool steps per turn; 0 = default. Part of the setup (presets, defaults). */
   let maxIterations = $state(0);
   let developerProject = $state('');
+  /** The conversation's Developer Space; '' is the account's default space. */
+  let developerSpace = $state('');
+  let developerSpaces = $state<DeveloperSpace[]>([]);
   let developerApprovals = $state<string[]>([]);
   /** How shell commands are approved in this conversation; never in presets. */
   let developerMode = $state<DeveloperMode>('ask');
   let developerToolDefs = $state<DeveloperToolDef[]>([]);
-  let developerSpaceStatus = $state<{ status: string; execution_suspended: boolean } | null>(null);
+  let developerSpaceStatus = $state<DeveloperToolsInfo['space'] | null>(null);
   /** The project's AGENTS.md/CLAUDE.md the system prompt carries, if any. */
   let developerInstructions = $state<DeveloperInstructions | null>(null);
   let developerToolsError = $state('');
@@ -1637,6 +1640,7 @@
       ...(background ? { background } : {}),
       // Per conversation: presets and account defaults never carry these.
       ...(developerProject ? { developer_project: developerProject } : {}),
+      ...(developerSpace ? { developer_space: developerSpace } : {}),
       ...(developerApprovals.length ? { developer_approvals: [...developerApprovals] } : {}),
       ...(developerMode !== 'ask' ? { developer_mode: developerMode } : {}),
       ...(warmCache ? { warm_cache: true } : {}),
@@ -1651,6 +1655,7 @@
     backgroundMode = isBackgroundConfig(c);
     warmCache = c.warm_cache === true;
     developerProject = typeof c.developer_project === 'string' ? c.developer_project : '';
+    developerSpace = typeof c.developer_space === 'string' ? c.developer_space : '';
     developerApprovals = names(c.developer_approvals);
     developerMode = parseDeveloperMode(c.developer_mode);
     appliedPresetId = typeof c.preset_id === 'string' ? c.preset_id : '';
@@ -1849,6 +1854,7 @@
     editingIndex = -1;
     pendingDeveloperApproval = null;
     developerProject = '';
+    developerSpace = '';
     developerApprovals = [];
     developerMode = 'ask';
     storedQuestionCallId = '';
@@ -2528,6 +2534,7 @@
     if (query.get('developer') !== '1' || !developerAvailable) return;
     developerTools = true;
     developerProject = query.get('project') ?? '';
+    developerSpace = query.get('space') ?? '';
   }
 
   // Defaults are applied after the model list so a saved model can be matched
@@ -3013,8 +3020,9 @@
       // 5b. Developer Space tools. Their names carry a dev_ prefix, so they
       // never take a name from the sources above.
       if (developerTools && developerAvailable) {
+        if (!developerSpaces.length) void loadDeveloperSpaces();
         try {
-          const info = await listDeveloperTools(developerProject);
+          const info = await listDeveloperTools(developerProject, undefined, developerSpace);
           if (version !== toolDiscoveryVersion) return;
           developerToolDefs = info.tools;
           developerSpaceStatus = info.space;
@@ -3025,7 +3033,7 @@
             newTools.push({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.input_schema } });
             newSourceMap[tool.name] = { type: 'developer' };
           }
-          newSkillPrompts.push(developerSystemPrompt(developerProject));
+          newSkillPrompts.push(developerSystemPrompt(developerProject, info.environment));
           const instructionsPrompt = developerInstructionsPrompt(info.instructions);
           if (instructionsPrompt) newSkillPrompts.push(instructionsPrompt);
           // Chats on the same project can message each other.
@@ -3134,7 +3142,7 @@
         // dev_* tools are reachable from the script under this conversation's
         // approval mode; commands that would ask are refused there.
         if (codeMode && Object.values(turn.sources).some(s => s.type === 'developer')) {
-          codeMode = { ...codeMode, developer: { project: developerProject, mode: developerMode, approvals: [...developerApprovals] } };
+          codeMode = { ...codeMode, developer: { project: developerProject, ...(developerSpace ? { space: developerSpace } : {}), mode: developerMode, approvals: [...developerApprovals] } };
         }
         const res = await callBuiltinTool(tc.function.name, args, '', turn.traceId, turn.sessionId, turn.controller.signal, codeMode);
         turnLifecycle.assert(turn);
@@ -3187,7 +3195,7 @@
         scheduleSettingsSave();
       }
     }
-    const result = await callDeveloperTool({ name, arguments: args, project: developerProject, trace_id: turn.traceId, session_id: turn.sessionId }, turn.controller.signal);
+    const result = await callDeveloperTool({ name, arguments: args, project: developerProject, space: developerSpace, trace_id: turn.traceId, session_id: turn.sessionId }, turn.controller.signal);
     turnLifecycle.assert(turn);
     // A clone makes that project the conversation's, so later calls need no argument.
     if (name === 'dev_clone' && !result.error && result.project && result.project !== developerProject) {
@@ -3201,6 +3209,18 @@
   function setDeveloperTools(on: boolean) {
     developerTools = on;
     refreshTools();
+  }
+
+  function setDeveloperSpace(value: string) {
+    developerSpace = value;
+    // Projects are folders of a space; another space has its own.
+    developerProject = '';
+    scheduleSettingsSave();
+    void discoverTools();
+  }
+
+  async function loadDeveloperSpaces() {
+    try { developerSpaces = await listDeveloperSpaces(); } catch { /* the picker stays hidden */ }
   }
 
   function setDeveloperProject(value: string) {
@@ -5222,6 +5242,7 @@
       if (disposed || conversationId !== id) return;
       const config = (conversation.config ?? {}) as Record<string, unknown>;
       if (typeof config.developer_project === 'string') developerProject = config.developer_project;
+      if (typeof config.developer_space === 'string') developerSpace = config.developer_space;
       if (Array.isArray(config.developer_approvals)) developerApprovals = config.developer_approvals.filter((g): g is string => typeof g === 'string');
     } catch { /* The page keeps its copy. */ }
   }
@@ -6319,6 +6340,20 @@
               <span>Work in my Developer Space <span class="text-dark-text-muted">— the model gets dev_* tools that clone, read, search, edit and commit files in your own persistent container. File edits run directly and show a diff; shell commands follow the approval mode below. Pushing has no tool of its own.</span></span>
             </label>
             {#if developerTools}
+              {#if developerSpaces.length > 1}
+                <label class="block text-xs text-dark-text-muted">Space for this chat
+                  <select
+                    value={developerSpace}
+                    onchange={e => setDeveloperSpace(e.currentTarget.value)}
+                    class="mt-1 block w-full border border-dark-border-subtle bg-dark-elevated px-3 py-1.5 text-sm text-dark-text"
+                  >
+                    {#each developerSpaces as s (s.id)}
+                      <option value={s.is_default ? '' : s.id}>{s.name}{s.kind === 'machine' ? ' (my computer)' : ''}{s.is_default ? ' — default' : ''}</option>
+                    {/each}
+                  </select>
+                  <span class="mt-1 block">A space is a container on the server or a folder on one of your computers. <a href="#/developer-spaces" class="underline underline-offset-2">Manage spaces</a></span>
+                </label>
+              {/if}
               <label class="block text-xs text-dark-text-muted">Project for this chat
                 <input
                   value={developerProject}
@@ -6331,8 +6366,10 @@
               </label>
               {#if developerToolsError}
                 <p role="alert" class="text-xs text-red-400">{developerToolsError}</p>
-              {:else if developerSpaceStatus && (developerSpaceStatus.status !== 'ready' || developerSpaceStatus.execution_suspended)}
-                <p role="status" class="text-xs text-[var(--oc-peach)]">Your Developer Space is not running, so these tools will fail until you <a href="#/developer-spaces" class="underline underline-offset-2">start it</a>.</p>
+              {:else if developerSpaceStatus?.kind === 'machine' && !developerSpaceStatus.online}
+                <p role="status" class="text-xs text-[var(--oc-peach)]">The computer behind {developerSpaceStatus.name || 'this space'} is offline, so these tools will fail until you run <code class="font-mono">at machine connect</code> on it.</p>
+              {:else if developerSpaceStatus && developerSpaceStatus.kind !== 'machine' && (developerSpaceStatus.status !== 'ready' || developerSpaceStatus.execution_suspended)}
+                <p role="status" class="text-xs text-[var(--oc-peach)]">Your Developer Space is not running, so these tools will fail until you <a href={developerSpace ? `#/developer-spaces?space=${encodeURIComponent(developerSpace)}` : '#/developer-spaces'} class="underline underline-offset-2">start it</a>.</p>
               {:else if developerInstructions}
                 <p class="text-xs text-dark-text-muted">
                   The model reads <a href={developerFileLink(developerInstructions.project, developerInstructions.path)} class="text-accent underline-offset-2 hover:underline">{developerInstructions.path}</a> of {developerInstructions.project}{developerInstructions.truncated ? ` (the first ${formatTokens(estimateTokens(developerInstructions.content))} tokens of a longer file)` : ''} with every message.

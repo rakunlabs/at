@@ -85,6 +85,64 @@ func TestDeveloperShellSession(t *testing.T) {
 	}
 }
 
+// TestDeveloperDefaultTerminal: without a session name every call of a
+// conversation shares one terminal per project, the final directory is
+// reported when it is not the project folder, reset starts over, and two
+// conversations never share a terminal.
+func TestDeveloperDefaultTerminal(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "proj", "ui"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectDir := filepath.Join(root, "proj")
+	run := func(ctx context.Context, args map[string]any) string {
+		session, err := developerShellSession(args, "proj")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", developerSessionScript)
+		cmd.Dir = projectDir
+		env := append(os.Environ(), "AT_USER_COMMAND="+stringArg(args, "command"), "AT_SESSION="+session,
+			"AT_SESSION_DIR="+filepath.Join(root, "shells", developerShellScope(ctx)), "AT_CWD_MARK="+developerCwdMark)
+		if boolArg(args, "reset") {
+			env = append(env, "AT_SESSION_RESET=1")
+		}
+		cmd.Env = env
+		out, _ := cmd.CombinedOutput()
+		text, cwd := developerSplitCwd(string(out))
+		if cwd != "" && cwd != projectDir {
+			text += "[cwd: " + cwd + "]"
+		}
+		return strings.TrimSpace(text)
+	}
+	one := contextWithSessionID(context.Background(), "conv-1")
+	two := contextWithSessionID(context.Background(), "conv-2")
+	if out := run(one, map[string]any{"command": "cd ui"}); !strings.HasSuffix(out, "/proj/ui]") {
+		t.Fatalf("cwd note missing: %q", out)
+	}
+	if out := run(one, map[string]any{"command": "pwd"}); !strings.HasPrefix(out, filepath.Join(projectDir, "ui")) {
+		t.Fatalf("default terminal did not keep cwd: %q", out)
+	}
+	if out := run(two, map[string]any{"command": "pwd"}); out != projectDir {
+		t.Fatalf("conversations share a terminal: %q", out)
+	}
+	if out := run(one, map[string]any{"command": "pwd", "reset": true}); out != projectDir {
+		t.Fatalf("reset did not start over: %q", out)
+	}
+	if developerShellScope(one) == developerShellScope(two) || developerShellScope(context.Background()) != "shared" {
+		t.Fatal("shell scopes")
+	}
+	if a, _ := developerShellSession(map[string]any{}, "a"); a == "_default" {
+		t.Fatal("project terminal")
+	}
+	if _, err := developerShellSession(map[string]any{"session": "../x"}, ""); err == nil {
+		t.Fatal("invalid session accepted")
+	}
+}
+
 // TestDeveloperShellPath runs the PATH prefix through sh: the per-user tool
 // folders come first and the inherited PATH is kept.
 func TestDeveloperShellPath(t *testing.T) {

@@ -16,6 +16,12 @@ const (
 	// runtime image from it that adds bash/git/python3/coreutils.
 	DefaultDeveloperImage = "debian:13.8-slim"
 
+	// DeveloperSpaceKindContainer runs on the server's sandbox backend;
+	// DeveloperSpaceKindMachine runs on one of the account's own computers
+	// through `at machine connect`.
+	DeveloperSpaceKindContainer = "container"
+	DeveloperSpaceKindMachine   = "machine"
+
 	DeveloperSpacePending = "pending"
 	DeveloperSpaceReady   = "ready"
 	DeveloperSpaceStopped = "stopped"
@@ -23,8 +29,11 @@ const (
 )
 
 var (
-	ErrDeveloperSpaceNotFound = errors.New("developer space not found")
-	ErrDeveloperSpaceBusy     = errors.New("developer space has an unresolved control operation")
+	ErrDeveloperSpaceNotFound   = errors.New("developer space not found")
+	ErrDeveloperSpaceBusy       = errors.New("developer space has an unresolved control operation")
+	ErrDeveloperSpaceConflict   = errors.New("a developer space with this name already exists")
+	ErrDeveloperMachineNotFound = errors.New("computer not found")
+	ErrDeveloperMachineConflict = errors.New("a computer with this name already exists")
 
 	developerMemoryPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?[bkmgBKMG]?$`)
 	containerImagePattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]*$`)
@@ -85,13 +94,38 @@ type DeveloperSpace struct {
 	MemoryLimit        string               `json:"memory_limit,omitempty"`
 	DiskLimitBytes     int64                `json:"disk_limit_bytes,omitempty"`
 	Config             DeveloperSpaceConfig `json:"config"`
-	Error              string               `json:"error,omitempty"`
-	LastActiveAt       string               `json:"last_active_at,omitempty"`
-	CreatedAt          string               `json:"created_at"`
-	UpdatedAt          string               `json:"updated_at"`
+	// Kind is "container" (the default) or "machine". A machine space runs
+	// on MachineID, in RootPath relative to the folder the computer shares.
+	Kind      string `json:"kind"`
+	MachineID string `json:"machine_id,omitempty"`
+	RootPath  string `json:"root_path,omitempty"`
+	// IsDefault marks the space used when a request names none.
+	IsDefault    bool   `json:"is_default"`
+	Error        string `json:"error,omitempty"`
+	LastActiveAt string `json:"last_active_at,omitempty"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
+// IsMachine reports whether the space runs on one of the account's computers.
+func (v DeveloperSpace) IsMachine() bool { return v.Kind == DeveloperSpaceKindMachine }
+
 func (v DeveloperSpace) Validate() error {
+	switch v.Kind {
+	case "", DeveloperSpaceKindContainer:
+	case DeveloperSpaceKindMachine:
+		if strings.TrimSpace(v.MachineID) == "" {
+			return errors.New("machine_id is required for a space on a computer")
+		}
+		if _, err := CleanDeveloperPath(v.RootPath); err != nil {
+			return errors.New("root_path must be a folder relative to the computer's shared folder")
+		}
+	default:
+		return errors.New(`kind must be "container" or "machine"`)
+	}
+	if name := strings.TrimSpace(v.Name); len(name) > 64 {
+		return errors.New("name must be at most 64 characters")
+	}
 	if v.DiskLimitBytes < 0 {
 		return errors.New("disk_limit_bytes must not be negative")
 	}
@@ -121,9 +155,19 @@ func IsDeveloperHostLimit(value string) bool {
 }
 
 type DeveloperSpaceStorer interface {
-	// EnsureDeveloperSpace returns the caller's single space in the selected
+	// EnsureDeveloperSpace returns the caller's default space in the selected
 	// workspace, creating it on first use.
 	EnsureDeveloperSpace(ctx context.Context) (*DeveloperSpace, error)
+	// ResolveDeveloperSpace returns the caller's space with id, or the
+	// default space (EnsureDeveloperSpace) when id is empty.
+	ResolveDeveloperSpace(ctx context.Context, id string) (*DeveloperSpace, error)
+	ListDeveloperSpaces(ctx context.Context) ([]DeveloperSpace, error)
+	// CreateDeveloperSpace adds a space; owner and workspace come from the
+	// caller. It is never the default: the default space is created first.
+	CreateDeveloperSpace(ctx context.Context, space DeveloperSpace) (*DeveloperSpace, error)
+	// RenameDeveloperSpace changes the name and, when makeDefault is set,
+	// makes the space the default one.
+	RenameDeveloperSpace(ctx context.Context, id, name string, makeDefault bool) (*DeveloperSpace, error)
 	GetDeveloperSpace(ctx context.Context, id string) (*DeveloperSpace, error)
 	UpdateDeveloperSpace(ctx context.Context, space DeveloperSpace) (*DeveloperSpace, error)
 	SetDeveloperSpaceRuntime(ctx context.Context, id, status, runtimeError string) (*DeveloperSpace, error)

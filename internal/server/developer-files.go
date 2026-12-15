@@ -13,6 +13,7 @@ import (
 
 	"github.com/rakunlabs/at/internal/devfs"
 	"github.com/rakunlabs/at/internal/devfs/devfsbin"
+	"github.com/rakunlabs/at/internal/devmachine"
 	"github.com/rakunlabs/at/internal/service"
 )
 
@@ -41,13 +42,16 @@ const developerFSHelperPath = "/usr/local/bin/at-devfs"
 // equivalent devfs.PythonScript runs through the image's python3.
 func (s *Server) runDeveloperFS(ctx context.Context, h *developerRuntimeHandle, stdin io.Reader, op, root string, args ...string) (json.RawMessage, error) {
 	command, argv := "python3", append([]string{"-c", devfs.PythonScript, op, root}, args...)
-	capabilities := s.containerManager.Capabilities()
-	if capabilities.FileHelperPath != "" && capabilities.FileHelperPath != developerFSHelperPath {
+	capabilities := h.manager.Capabilities()
+	if h.space.IsMachine() {
+		// The agent on the computer carries the helper itself.
+		command, argv = devmachine.HelperCommand, append([]string{op, root}, args...)
+	} else if capabilities.FileHelperPath != "" && capabilities.FileHelperPath != developerFSHelperPath {
 		// Kubernetes' versioned init image installs the helper independently of
 		// the host build. This also works when AT carries no embedded binaries.
 		command, argv = capabilities.FileHelperPath, append([]string{op, root}, args...)
 	} else if devfsbin.Available() {
-		installed, err := s.containerManager.EnsureFile(ctx, h.scope, h.cfg, developerFSHelperPath, 0o755, devfsbin.For)
+		installed, err := h.manager.EnsureFile(ctx, h.scope, h.cfg, developerFSHelperPath, 0o755, devfsbin.For)
 		if err != nil {
 			return nil, err
 		}
@@ -55,7 +59,7 @@ func (s *Server) runDeveloperFS(ctx context.Context, h *developerRuntimeHandle, 
 			command, argv = developerFSHelperPath, append([]string{op, root}, args...)
 		}
 	}
-	stdout, stderr, code, err := s.containerManager.ExecArgsInput(ctx, h.scope, h.cfg, service.DeveloperWorkspaceRoot, nil, stdin, command, argv...)
+	stdout, stderr, code, err := h.manager.ExecArgsInput(ctx, h.scope, h.cfg, service.DeveloperWorkspaceRoot, nil, stdin, command, argv...)
 	if err != nil {
 		return nil, err
 	}

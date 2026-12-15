@@ -3,6 +3,7 @@
   import {
     ChevronDown, Download, FilePlus, FolderGit2, FolderPlus, GitBranch, LoaderCircle, MessageSquare,
     PanelBottom, PanelLeft, PanelRight, Power, RefreshCw, Search, Settings, Trash2, Upload, X, FileText, GitCompare,
+    Monitor, Plus, Star, Server,
   } from 'lucide-svelte';
   import SquareAlert from '@/lib/components/icons/SquareAlert.svelte';
   import { storeNavbar } from '@/lib/store/store.svelte';
@@ -12,8 +13,11 @@
     fetchDeveloperFileBlob, getDeveloperGitDiff, getDeveloperGitStatus, getDeveloperSpace, listDeveloperFiles,
     readDeveloperFile, renameDeveloperFile, resetDeveloperSpace, searchDeveloperFiles, startDeveloperSpace, stopDeveloperSpace,
     updateDeveloperSpace, uploadDeveloperFile, writeDeveloperFile, DEFAULT_DEVELOPER_IMAGE,
-    type DeveloperFileEntry, type DeveloperSearchMatch, type DeveloperSpace,
+    listDeveloperSpaces, createDeveloperSpace, updateDeveloperSpaceMeta, deleteDeveloperSpace, listDeveloperMachines, developerSpaceSelection,
+    type DeveloperFileEntry, type DeveloperSearchMatch, type DeveloperSpace, type DeveloperMachine,
   } from '@/lib/api/developer-spaces';
+  import MachinesPanel from '@/lib/components/developer/MachinesPanel.svelte';
+  import { developerSpaceLabel } from '@/lib/helper/developer-machines';
   import { dockerInsideAllowed, isolationDescription, isolationOptions, type DeveloperIsolation } from '@/lib/helper/developer-isolation';
   import FileTree from '@/lib/components/developer/FileTree.svelte';
   import CodeEditor from '@/lib/components/developer/CodeEditor.svelte';
@@ -35,8 +39,21 @@
   type Tab = FileTab | DiffTab;
 
   const LAYOUT_KEY = 'at.developer-space.layout';
+  const SPACE_KEY = 'at.developer-space.selected';
 
   let space = $state<DeveloperSpace | null>(null);
+  // Several spaces: the picker in the top bar switches between them.
+  let spaces = $state<DeveloperSpace[]>([]);
+  let machines = $state<DeveloperMachine[]>([]);
+  let spaceMenu = $state(false);
+  let machinesOpen = $state(false);
+  let newSpaceOpen = $state(false);
+  let newSpace = $state<{ name: string; kind: 'container' | 'machine'; machineId: string; root: string }>({ name: '', kind: 'container', machineId: '', root: '' });
+  let creatingSpace = $state(false);
+  const machineName = (id = '') => machines.find(m => m.id === id)?.name ?? '';
+  const spaceMachine = $derived(space?.kind === 'machine' ? machines.find(m => m.id === space!.machine_id) : undefined);
+  const isMachine = $derived(space?.kind === 'machine');
+  const machineOnline = $derived(!!spaceMachine?.online);
   let loadError = $state('');
   let project = $state('');
   let projects = $state<DeveloperFileEntry[]>([]);
@@ -105,6 +122,8 @@
     const linkedProject = query.get('project');
     if (linkedProject !== null) project = linkedProject;
     pendingFile = query.get('file') || '';
+    // ?space= (from Chats) wins over the remembered choice.
+    developerSpaceSelection.id = query.get('space') || localStorage.getItem(SPACE_KEY) || '';
     void boot();
     const beforeUnload = (event: BeforeUnloadEvent) => { if (dirty.size) event.preventDefault(); };
     window.addEventListener('beforeunload', beforeUnload);
@@ -123,18 +142,95 @@
     void tick().then(() => document.querySelector(`[data-tab-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
   });
 
+  async function loadSpaces() {
+    try {
+      [spaces, machines] = await Promise.all([listDeveloperSpaces(), listDeveloperMachines().catch(() => [] as DeveloperMachine[])]);
+    } catch { /* the picker keeps its last list */ }
+  }
+
   async function boot() {
     loadError = '';
     try {
       space = await getDeveloperSpace();
     } catch (e: any) {
+      // A remembered space that was deleted falls back to the default one.
+      if (developerSpaceSelection.id && e?.response?.status === 404) {
+        developerSpaceSelection.id = '';
+        localStorage.removeItem(SPACE_KEY);
+        return boot();
+      }
       loadError = e?.response?.data?.message || 'Could not open your developer space';
       return;
     }
+    await loadSpaces();
     // Opening the page loads metadata only; starting the container is explicit.
     // A space that is already running (started earlier, or used from Chats)
     // is attached to without starting anything.
-    if (space.status === 'ready' && !space.execution_suspended && !space.active_control_id) await attach();
+    // A computer that is offline has nothing to attach to yet.
+    const reachable = space.kind !== 'machine' || !!machines.find(m => m.id === space!.machine_id)?.online;
+    if (reachable && space.status === 'ready' && !space.execution_suspended && !space.active_control_id) await attach();
+  }
+
+  /** Switches the page to another space; unsaved files block it. */
+  async function switchSpace(id: string) {
+    spaceMenu = false;
+    if (id === space?.id) return;
+    if (dirty.size && !confirm('You have unsaved files in this space. Switch anyway? Unsaved edits are lost.')) return;
+    const target = spaces.find(s => s.id === id);
+    developerSpaceSelection.id = target?.is_default ? '' : id;
+    if (developerSpaceSelection.id) localStorage.setItem(SPACE_KEY, id); else localStorage.removeItem(SPACE_KEY);
+    tabs = []; activeKey = ''; terminals = []; listings = {}; expanded = {}; projects = []; project = '';
+    runtimeConnected = false; settingsOpen = false;
+    await boot();
+  }
+
+  async function submitNewSpace(event: SubmitEvent) {
+    event.preventDefault();
+    if (creatingSpace || !newSpace.name.trim()) return;
+    if (newSpace.kind === 'machine' && !newSpace.machineId) {
+      addToast('Choose a computer, or add one under Computers first.', 'alert');
+      return;
+    }
+    creatingSpace = true;
+    try {
+      const created = await createDeveloperSpace({
+        name: newSpace.name.trim(), kind: newSpace.kind,
+        ...(newSpace.kind === 'machine' ? { machine_id: newSpace.machineId, root_path: newSpace.root.trim() } : {}),
+      });
+      newSpaceOpen = false;
+      newSpace = { name: '', kind: 'container', machineId: '', root: '' };
+      await loadSpaces();
+      await switchSpace(created.id);
+    } catch (e: any) {
+      addToast(e?.response?.data?.message || 'Could not create the space', 'alert');
+    } finally {
+      creatingSpace = false;
+    }
+  }
+
+  async function renameSpace() {
+    if (!space) return;
+    const name = prompt('Name of this space', space.name)?.trim();
+    if (!name || name === space.name) return;
+    try {
+      space = { ...space, ...(await updateDeveloperSpaceMeta(space.id, { name })) };
+      await loadSpaces();
+    } catch (e: any) {
+      addToast(e?.response?.data?.message || 'Could not rename the space', 'alert');
+    }
+  }
+
+  async function makeDefault() {
+    if (!space) return;
+    try {
+      space = { ...space, ...(await updateDeveloperSpaceMeta(space.id, { default: true })) };
+      developerSpaceSelection.id = '';
+      localStorage.removeItem(SPACE_KEY);
+      await loadSpaces();
+      addToast(`${space.name} is now your default space; Chats uses it unless a chat picks another.`, 'info');
+    } catch (e: any) {
+      addToast(e?.response?.data?.message || 'Could not change the default space', 'alert');
+    }
   }
 
   /** Connects the page to a container that is already running. */
@@ -238,11 +334,26 @@
   }
 
   async function reset() {
+    if (isMachine && space) {
+      if (!confirm(`Remove the space "${space.name}"? Its files stay on ${spaceMachine?.name || 'the computer'}; only the space is removed from AT.`)) return;
+      try {
+        await deleteDeveloperSpace(space.id);
+        developerSpaceSelection.id = '';
+        localStorage.removeItem(SPACE_KEY);
+        tabs = []; activeKey = ''; terminals = []; listings = {}; expanded = {}; project = ''; runtimeConnected = false;
+        await boot();
+      } catch (e: any) {
+        addToast(e?.response?.data?.message || 'Could not remove the space', 'alert');
+      }
+      return;
+    }
     const answer = prompt('This permanently deletes every file and project in your developer space. Type "delete" to confirm.');
     if (answer !== 'delete') return;
     try {
       const result = await resetDeveloperSpace();
       if (result.cleanup_warning) addToast(result.cleanup_warning, 'alert');
+      developerSpaceSelection.id = '';
+      localStorage.removeItem(SPACE_KEY);
       tabs = []; activeKey = ''; terminals = []; listings = {}; expanded = {}; project = ''; runtimeConnected = false;
       await boot();
     } catch (e: any) {
@@ -616,7 +727,7 @@
       showTerminal = !showTerminal;
       if (showTerminal && !terminals.length) newTerminal();
     }
-    if (event.key === 'Escape') { menu = null; projectMenu = false; }
+    if (event.key === 'Escape') { menu = null; projectMenu = false; spaceMenu = false; }
   }
 
   function tabLabel(tab: Tab) {
@@ -626,7 +737,7 @@
 </script>
 
 <svelte:head><title>AT | Developer Space</title></svelte:head>
-<svelte:window onkeydown={keydown} onclick={() => { menu = null; }} />
+<svelte:window onkeydown={keydown} onclick={() => { menu = null; spaceMenu = false; }} />
 
 <input bind:this={uploadInput} type="file" multiple class="hidden" onchange={event => { const files = event.currentTarget.files; if (files) void uploadFiles(uploadFolder, files); event.currentTarget.value = ''; }} />
 
@@ -637,6 +748,37 @@
   <!-- Top bar -->
   <div class="flex h-10 shrink-0 items-center gap-2 border-b border-dark-border bg-dark-surface px-2">
     <button type="button" onclick={() => (showLeft = !showLeft)} class={['p-1.5 hover:bg-dark-elevated', showLeft ? 'text-dark-text' : 'text-dark-text-muted']} title="Toggle side bar" aria-label="Toggle side bar" aria-pressed={showLeft}><PanelLeft size={15} /></button>
+
+    {#if space}
+      <div class="relative">
+        <button type="button" onclick={event => { event.stopPropagation(); spaceMenu = !spaceMenu; projectMenu = false; }} class="inline-flex max-w-64 items-center gap-1.5 border border-dark-border-subtle bg-dark-base px-2.5 py-1 text-xs hover:bg-dark-elevated" aria-haspopup="menu" aria-expanded={spaceMenu} title="Switch space">
+          {#if isMachine}<Monitor size={13} class={machineOnline ? 'shrink-0 text-green-400' : 'shrink-0 text-dark-text-muted'} />{:else}<Server size={13} class="shrink-0 text-dark-text-muted" />{/if}
+          <span class="truncate font-medium">{space.name || 'Workspace'}</span>
+          <ChevronDown size={12} class="shrink-0 text-dark-text-muted" />
+        </button>
+        {#if spaceMenu}
+          <div role="menu" tabindex="-1" class="absolute left-0 top-full z-30 mt-1 w-80 border border-dark-border bg-dark-surface py-1 text-xs shadow-lg" onclick={event => event.stopPropagation()} onkeydown={() => {}}>
+            {#each spaces as s (s.id)}
+              <button type="button" role="menuitem" onclick={() => switchSpace(s.id)} class={['flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-dark-elevated', space.id === s.id ? 'font-semibold' : '']}>
+                {#if s.kind === 'machine'}<Monitor size={13} class={machines.find(m => m.id === s.machine_id)?.online ? 'text-green-400' : 'text-dark-text-muted'} />{:else}<Server size={13} class="text-dark-text-muted" />{/if}
+                <span class="truncate">{developerSpaceLabel(s, machineName(s.machine_id))}</span>
+                {#if s.is_default}<span class="ml-auto shrink-0 text-dark-text-faint">default</span>{/if}
+              </button>
+            {/each}
+            <div class="my-1 border-t border-dark-border"></div>
+            <button type="button" role="menuitem" onclick={() => { newSpaceOpen = true; spaceMenu = false; }} class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-dark-elevated"><Plus size={13} /> New space</button>
+            <button type="button" role="menuitem" onclick={() => { machinesOpen = true; spaceMenu = false; }} class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-dark-elevated"><Monitor size={13} /> Computers…</button>
+            {#if space}
+              <div class="my-1 border-t border-dark-border"></div>
+              <button type="button" role="menuitem" onclick={() => { spaceMenu = false; void renameSpace(); }} class="block w-full px-3 py-1.5 text-left hover:bg-dark-elevated">Rename this space</button>
+              {#if !space.is_default}
+                <button type="button" role="menuitem" onclick={() => { spaceMenu = false; void makeDefault(); }} class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-dark-elevated"><Star size={13} /> Make default (used by Chats)</button>
+              {/if}
+            {/if}
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     <div class="relative">
       <button type="button" disabled={!runtimeAvailable} onclick={event => { event.stopPropagation(); projectMenu = !projectMenu; }} class="inline-flex max-w-72 items-center gap-1.5 border border-dark-border-subtle bg-dark-base px-2.5 py-1 text-xs hover:bg-dark-elevated disabled:opacity-50" aria-haspopup="menu" aria-expanded={projectMenu}>
@@ -663,20 +805,72 @@
 
     {#if space}
       <span class="hidden items-center gap-1.5 text-xs text-dark-text-muted sm:inline-flex" title={space.error || ''}>
-        <span class={['size-2', starting ? 'bg-blue-500 animate-pulse motion-reduce:animate-none' : space.status === 'ready' ? 'bg-green-500' : space.status === 'error' ? 'bg-red-500' : 'bg-dark-text-faint']}></span>
-        {starting ? 'Starting…' : space.status === 'ready' ? 'Running' : space.status === 'error' ? 'Error' : space.status === 'stopped' ? 'Stopped' : 'Not started'}
+        {#if isMachine}
+          <span class={['size-2', machineOnline ? 'bg-green-500' : 'bg-dark-text-faint']}></span>
+          {spaceMachine ? `${spaceMachine.name} · ${machineOnline ? 'online' : 'offline'}` : 'computer removed'}
+        {:else}
+          <span class={['size-2', starting ? 'bg-blue-500 animate-pulse motion-reduce:animate-none' : space.status === 'ready' ? 'bg-green-500' : space.status === 'error' ? 'bg-red-500' : 'bg-dark-text-faint']}></span>
+          {starting ? 'Starting…' : space.status === 'ready' ? 'Running' : space.status === 'error' ? 'Error' : space.status === 'stopped' ? 'Stopped' : 'Not started'}
+        {/if}
       </span>
       {#if runtimeConnected && space.status === 'ready' && !starting}
-        <button type="button" onclick={stop} class="p-1.5 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title="Stop the container (files are kept)" aria-label="Stop the space"><Power size={14} /></button>
+        <button type="button" onclick={stop} class="p-1.5 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title={isMachine ? 'Disconnect the page (the computer stays connected)' : 'Stop the container (files are kept)'} aria-label="Stop the space"><Power size={14} /></button>
       {:else if !starting}
-        <button type="button" onclick={start} disabled={starting || !!space.active_control_id} class="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-dark-base hover:bg-dark-highest bg-accent disabled:opacity-50" title="Start the container">Start</button>
+        <button type="button" onclick={start} disabled={starting || !!space.active_control_id || (isMachine && !machineOnline)} class="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-dark-base hover:bg-dark-highest bg-accent disabled:opacity-50" title={isMachine ? (machineOnline ? 'Open the folder on your computer' : 'Run `at machine connect` on the computer first') : 'Start the container'}>{isMachine ? 'Open' : 'Start'}</button>
       {/if}
-      <button type="button" onclick={() => (settingsOpen ? (settingsOpen = false) : openSettings())} class={['p-1.5 hover:text-dark-text hover:bg-dark-elevated', settingsOpen ? 'text-dark-text' : 'text-dark-text-muted']} title="Space settings (image and resource limits)" aria-label="Space settings" aria-expanded={settingsOpen}><Settings size={14} /></button>
-      <button type="button" onclick={reset} class="p-1.5 text-dark-text-muted hover:text-red-300 hover:bg-dark-elevated" title="Reset the space (deletes everything)" aria-label="Reset the space"><Trash2 size={14} /></button>
+      {#if !isMachine}
+        <button type="button" onclick={() => (settingsOpen ? (settingsOpen = false) : openSettings())} class={['p-1.5 hover:text-dark-text hover:bg-dark-elevated', settingsOpen ? 'text-dark-text' : 'text-dark-text-muted']} title="Space settings (image and resource limits)" aria-label="Space settings" aria-expanded={settingsOpen}><Settings size={14} /></button>
+      {/if}
+      <button type="button" onclick={reset} class="p-1.5 text-dark-text-muted hover:text-red-300 hover:bg-dark-elevated" title={isMachine ? 'Remove this space (files stay on the computer)' : 'Reset the space (deletes everything)'} aria-label={isMachine ? 'Remove the space' : 'Reset the space'}><Trash2 size={14} /></button>
     {/if}
     <button type="button" onclick={() => { showTerminal = !showTerminal; if (showTerminal && !terminals.length) newTerminal(); }} class={['p-1.5 hover:bg-dark-elevated', showTerminal ? 'text-dark-text' : 'text-dark-text-muted']} title="Toggle terminal (Ctrl+`)" aria-label="Toggle terminal" aria-pressed={showTerminal}><PanelBottom size={15} /></button>
     <button type="button" onclick={() => (rightView = rightView === 'git' ? 'none' : 'git')} class={['p-1.5 hover:bg-dark-elevated', rightView !== 'none' ? 'text-dark-text' : 'text-dark-text-muted']} title="Toggle source control" aria-label="Toggle source control" aria-pressed={rightView !== 'none'}><PanelRight size={15} /></button>
   </div>
+
+  {#if machinesOpen}
+    <MachinesPanel onclose={() => (machinesOpen = false)} onchange={list => (machines = list)} />
+  {/if}
+
+  {#if newSpaceOpen}
+    <form class="border-b border-dark-border bg-dark-surface px-3 py-2 text-xs" onsubmit={submitNewSpace}>
+      <div class="flex flex-wrap items-end gap-2">
+        <label class="w-52">Name
+          <input bind:value={newSpace.name} required maxlength="64" placeholder="e.g. Experiments" class="mt-1 block w-full border border-dark-border bg-dark-base px-2 py-1.5 text-sm text-dark-text" />
+        </label>
+        <div role="radiogroup" aria-label="Where the space runs" class="flex items-center gap-3 py-1.5">
+          <label class="flex items-center gap-1.5"><input type="radio" name="space-kind" checked={newSpace.kind === 'container'} onchange={() => (newSpace.kind = 'container')} /> Container on the server</label>
+          <label class="flex items-center gap-1.5"><input type="radio" name="space-kind" checked={newSpace.kind === 'machine'} onchange={() => (newSpace.kind = 'machine')} /> One of my computers</label>
+        </div>
+        {#if newSpace.kind === 'machine'}
+          <label class="w-48">Computer
+            <select bind:value={newSpace.machineId} class="mt-1 block w-full border border-dark-border bg-dark-base px-2 py-1.5 text-sm text-dark-text">
+              <option value="">Choose…</option>
+              {#each machines.filter(m => m.paired) as m (m.id)}<option value={m.id}>{m.name}{m.online ? '' : ' (offline)'}</option>{/each}
+            </select>
+          </label>
+          <label class="w-56" title="Relative to the folder the computer shares; empty = the whole shared folder">Folder
+            <input bind:value={newSpace.root} placeholder="e.g. code (empty = all)" spellcheck="false" class="mt-1 block w-full border border-dark-border bg-dark-base px-2 py-1.5 font-mono text-sm text-dark-text" />
+          </label>
+        {/if}
+        <button type="submit" disabled={creatingSpace || !newSpace.name.trim()} class="inline-flex items-center gap-1.5 bg-accent px-3 py-1.5 font-medium text-dark-base disabled:opacity-50">{#if creatingSpace}<LoaderCircle size={13} class="animate-spin motion-reduce:animate-none" />{/if}Create</button>
+        <button type="button" onclick={() => (newSpaceOpen = false)} class="px-2 py-1.5 text-dark-text-secondary hover:bg-dark-elevated">Cancel</button>
+      </div>
+      {#if newSpace.kind === 'machine'}
+        <p class="mt-1.5 text-dark-text-muted">
+          {#if !machines.some(m => m.paired)}No computer is connected yet. <button type="button" class="underline underline-offset-2" onclick={() => { machinesOpen = true; }}>Add one</button> first.{:else}The space is a folder on that computer; commands run there directly, as the account running <code class="font-mono">at machine connect</code>.{/if}
+        </p>
+      {:else}
+        <p class="mt-1.5 text-dark-text-muted">A new, empty container with its own <code class="font-mono">/workspace</code>. Change its image and limits under settings after creating it.</p>
+      {/if}
+    </form>
+  {/if}
+
+  {#if isMachine && !machineOnline}
+    <p role="status" class="flex items-start gap-2 border-b border-dark-border px-3 py-2 text-xs text-dark-text-secondary">
+      <SquareAlert size={14} class="mt-0.5 shrink-0" />
+      <span>{spaceMachine ? `${spaceMachine.name} is offline.` : 'The computer of this space was removed.'} Run <code class="font-mono">at machine connect</code> on it, then press Open. <button type="button" class="underline underline-offset-2" onclick={() => (machinesOpen = true)}>Computers…</button></span>
+    </p>
+  {/if}
 
   {#if space?.status === 'error' && !starting}
     <p role="alert" class="flex items-start gap-2 border-b border-red-900 bg-red-950/40 px-3 py-2 text-xs text-red-300"><SquareAlert size={14} class="mt-0.5 shrink-0" /> {space.error || 'The space could not start.'} Files in your space are safe; try Start again.</p>

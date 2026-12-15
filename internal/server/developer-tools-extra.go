@@ -151,7 +151,7 @@ printf '%s' "$AT_COMMAND" > "$AT_JOB_DIR/$AT_JOB_ID.cmd"`
 	env := map[string]string{"AT_COMMAND": command, "AT_JOB_DIR": developerJobDir, "AT_JOB_ID": id}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	_, stderr, code, err := s.containerManager.ExecArgs(ctx, h.scope, h.cfg, service.DeveloperAbsolutePath(project), env, "sh", "-c", script)
+	_, stderr, code, err := h.manager.ExecArgs(ctx, h.scope, h.cfg, service.DeveloperAbsolutePath(project), env, "sh", "-c", script)
 	if err != nil {
 		return "", err
 	}
@@ -185,7 +185,7 @@ tail -c +$((AT_OFFSET + 1)) "$log" | head -c "$AT_MAX"`
 	env := map[string]string{"AT_JOB_DIR": developerJobDir, "AT_JOB_ID": id, "AT_OFFSET": fmt.Sprint(offset), "AT_MAX": fmt.Sprint(developerBashOutputMaxBytes * 4)}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	stdout, stderr, code, err := s.containerManager.ExecArgs(ctx, h.scope, h.cfg, service.DeveloperWorkspaceRoot, env, "sh", "-c", script)
+	stdout, stderr, code, err := h.manager.ExecArgs(ctx, h.scope, h.cfg, service.DeveloperWorkspaceRoot, env, "sh", "-c", script)
 	if err != nil {
 		return "", err
 	}
@@ -223,7 +223,7 @@ for f in *.pid; do [ -e "$f" ] || continue; id=${f%.pid}; pid=$(cat "$f"); s=fin
   printf '%s\t%s\t%s\n' "$id" "$s" "$(head -c 200 "$id.cmd" 2>/dev/null)"; done`
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	stdout, _, _, err := s.containerManager.ExecArgs(ctx, h.scope, h.cfg, service.DeveloperWorkspaceRoot, map[string]string{"AT_JOB_DIR": developerJobDir}, "sh", "-c", script)
+	stdout, _, _, err := h.manager.ExecArgs(ctx, h.scope, h.cfg, service.DeveloperWorkspaceRoot, map[string]string{"AT_JOB_DIR": developerJobDir}, "sh", "-c", script)
 	if err != nil {
 		return "", err
 	}
@@ -246,7 +246,7 @@ kill -KILL -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
 echo stopped`
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	stdout, stderr, code, err := s.containerManager.ExecArgs(ctx, h.scope, h.cfg, service.DeveloperWorkspaceRoot, map[string]string{"AT_JOB_DIR": developerJobDir, "AT_JOB_ID": id}, "sh", "-c", script)
+	stdout, stderr, code, err := h.manager.ExecArgs(ctx, h.scope, h.cfg, service.DeveloperWorkspaceRoot, map[string]string{"AT_JOB_DIR": developerJobDir, "AT_JOB_ID": id}, "sh", "-c", script)
 	if err != nil {
 		return "", err
 	}
@@ -302,7 +302,7 @@ func (s *Server) formatDeveloperFiles(ctx context.Context, h *developerRuntimeHa
 			}
 			fctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			script := developerShellPath + `before=$(cksum < "$FILE" 2>/dev/null); ` + f.command + `; rc=$?; [ $rc -eq 0 ] || exit $rc; after=$(cksum < "$FILE" 2>/dev/null); [ "$before" = "$after" ] && exit 0 || exit 10`
-			_, _, code, err := s.containerManager.ExecArgs(fctx, h.scope, h.cfg, service.DeveloperAbsolutePath(project), map[string]string{"FILE": service.DeveloperAbsolutePath(developerJoin(project, rel))}, "sh", "-c", script)
+			_, _, code, err := h.manager.ExecArgs(fctx, h.scope, h.cfg, service.DeveloperAbsolutePath(project), map[string]string{"FILE": service.DeveloperAbsolutePath(developerJoin(project, rel))}, "sh", "-c", script)
 			cancel()
 			if err != nil || code == 127 {
 				continue // not installed: try the next formatter for this type

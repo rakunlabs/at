@@ -58,6 +58,16 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"POST", "/developer-space/git/push", "agents.execute", "", ""},
 		{"GET", "/developer-space/tools", "agents.read", "", ""},
 		{"POST", "/developer-space/tools/call", "agents.execute", "", ""},
+		{"GET", "/developer-spaces", "agents.read", "", ""},
+		{"POST", "/developer-spaces", "agents.execute", "", ""},
+		{"PATCH", "/developer-spaces/{id}", "agents.execute", "", ""},
+		{"DELETE", "/developer-spaces/{id}", "agents.execute", "", ""},
+		// Computers belong to the account; the store scopes them by owner.
+		{"GET", "/developer-machines", "agents.read", "", ""},
+		{"POST", "/developer-machines", "agents.execute", "", ""},
+		{"PATCH", "/developer-machines/{id}", "agents.execute", "", ""},
+		{"DELETE", "/developer-machines/{id}", "agents.execute", "", ""},
+		{"POST", "/developer-machines/{id}/pairing", "agents.execute", "", ""},
 		// Memory notes: agents.read reads, agents.execute changes; which
 		// vaults may be read or changed is decided per agent in memory-api.go.
 		{"GET", "/memory/vaults", "agents.read", "", ""},

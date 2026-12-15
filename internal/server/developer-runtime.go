@@ -127,6 +127,62 @@ type developerRuntimeHandle struct {
 	space *service.DeveloperSpace
 	cfg   container.Config
 	scope string
+	// manager runs the space: the server's sandbox manager for a container
+	// space, the computer's manager for a machine space.
+	manager *container.Manager
+}
+
+// developerSpaceKey carries the space a request or a Chats turn works in.
+// Empty means the caller's default space.
+type developerSpaceKey struct{}
+
+func contextWithDeveloperSpace(ctx context.Context, id string) context.Context {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, developerSpaceKey{}, id)
+}
+
+func developerSpaceFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(developerSpaceKey{}).(string)
+	return id
+}
+
+// developerSpaceFromRequest reads the space a page request names: the
+// X-AT-Developer-Space header, or ?space= (WebSockets and downloads cannot
+// set headers).
+func developerSpaceFromRequest(r *http.Request) string {
+	if id := strings.TrimSpace(r.Header.Get("X-AT-Developer-Space")); id != "" {
+		return id
+	}
+	return strings.TrimSpace(r.URL.Query().Get("space"))
+}
+
+// resolveDeveloperSpace finds the space named by the context (or the
+// default one).
+func resolveDeveloperSpace(ctx context.Context, store service.DeveloperSpaceStorer) (*service.DeveloperSpace, error) {
+	return store.ResolveDeveloperSpace(ctx, developerSpaceFromContext(ctx))
+}
+
+// developerMachineConfig is the "container" configuration of a machine
+// space. The computer's driver reads the space folder from Image.
+func developerMachineConfig(space *service.DeveloperSpace) container.Config {
+	return container.Config{Enabled: true, Image: space.RootPath, KeepAlive: true, RetainWhenIdle: true}
+}
+
+// developerManagerFor returns the manager that runs space.
+func (s *Server) developerManagerFor(space *service.DeveloperSpace) (*container.Manager, error) {
+	if space.IsMachine() {
+		if s.developerMachines == nil {
+			return nil, &developerRuntimeError{status: http.StatusServiceUnavailable, message: "computers are not available on this server"}
+		}
+		return s.developerMachines.Manager(space.MachineID), nil
+	}
+	if s.containerManager == nil {
+		return nil, &developerRuntimeError{status: http.StatusServiceUnavailable, message: "container runtime unavailable"}
+	}
+	return s.containerManager, nil
 }
 
 // developerRuntimeError carries the HTTP status an admission failure maps to,
@@ -154,7 +210,7 @@ func (s *Server) openDeveloperRuntime(ctx context.Context, control bool) (*devel
 	if !ok {
 		return nil, ctx, &developerRuntimeError{status: http.StatusServiceUnavailable, message: "developer spaces unavailable"}
 	}
-	space, err := store.EnsureDeveloperSpace(ctx)
+	space, err := resolveDeveloperSpace(ctx, store)
 	if err != nil {
 		return nil, ctx, err
 	}
@@ -168,14 +224,18 @@ func (s *Server) openDeveloperRuntime(ctx context.Context, control bool) (*devel
 	if err := service.CheckExecution(bound, service.ExecutionAction{Kind: "resource", Name: "execution.run", ResourceID: space.ID}); err != nil {
 		return nil, ctx, &developerRuntimeError{status: http.StatusForbidden, message: "file access denied", err: err}
 	}
-	if s.containerManager == nil {
-		return nil, bound, &developerRuntimeError{status: http.StatusServiceUnavailable, message: "container runtime unavailable"}
+	manager, err := s.developerManagerFor(space)
+	if err != nil {
+		return nil, bound, err
+	}
+	if space.IsMachine() {
+		return &developerRuntimeHandle{store: store, space: space, cfg: developerMachineConfig(space), scope: developerContainerScope(space), manager: manager}, bound, nil
 	}
 	home, err := s.loadDeveloperHome(bound, space.OwnerUserID)
 	if err != nil {
 		return nil, bound, &developerRuntimeError{status: http.StatusServiceUnavailable, message: "home settings unavailable", err: err}
 	}
-	return &developerRuntimeHandle{store: store, space: space, cfg: developerContainerConfig(space, home, s.containerManager.Capabilities()), scope: developerContainerScope(space)}, bound, nil
+	return &developerRuntimeHandle{store: store, space: space, cfg: developerContainerConfig(space, home, manager.Capabilities()), scope: developerContainerScope(space), manager: manager}, bound, nil
 }
 
 // developerRuntime is openDeveloperRuntime for page handlers: the bound
@@ -185,7 +245,7 @@ func (s *Server) developerRuntime(w http.ResponseWriter, r *http.Request) (*deve
 }
 
 func (s *Server) developerRuntimeAdmission(w http.ResponseWriter, r *http.Request, control bool) (*developerRuntimeHandle, bool) {
-	h, ctx, err := s.openDeveloperRuntime(r.Context(), control)
+	h, ctx, err := s.openDeveloperRuntime(contextWithDeveloperSpace(r.Context(), developerSpaceFromRequest(r)), control)
 	*r = *r.WithContext(ctx)
 	if err != nil {
 		var runtimeErr *developerRuntimeError
@@ -200,7 +260,7 @@ func (s *Server) developerRuntimeAdmission(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *developerRuntimeHandle) exec(ctx context.Context, s *Server, workDir string, command string, args ...string) (string, string, int, error) {
-	return s.containerManager.ExecArgs(ctx, h.scope, h.cfg, workDir, nil, command, args...)
+	return h.manager.ExecArgs(ctx, h.scope, h.cfg, workDir, nil, command, args...)
 }
 
 // GetDeveloperSpaceAPI returns (creating on first use) the caller's space.
@@ -209,7 +269,7 @@ func (s *Server) GetDeveloperSpaceAPI(w http.ResponseWriter, r *http.Request) {
 	if store == nil {
 		return
 	}
-	space, err := store.EnsureDeveloperSpace(r.Context())
+	space, err := store.ResolveDeveloperSpace(r.Context(), developerSpaceFromRequest(r))
 	if err != nil {
 		developerSpaceError(w, err)
 		return
@@ -225,7 +285,7 @@ func (s *Server) UpdateDeveloperSpaceAPI(w http.ResponseWriter, r *http.Request)
 	if store == nil {
 		return
 	}
-	current, err := store.EnsureDeveloperSpace(r.Context())
+	current, err := store.ResolveDeveloperSpace(r.Context(), developerSpaceFromRequest(r))
 	if err != nil {
 		developerSpaceError(w, err)
 		return
@@ -238,6 +298,7 @@ func (s *Server) UpdateDeveloperSpaceAPI(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	req.ID, req.WorkspaceID, req.OwnerUserID, req.Name = current.ID, current.WorkspaceID, current.OwnerUserID, current.Name
+	req.Kind, req.MachineID, req.RootPath, req.IsDefault = current.Kind, current.MachineID, current.RootPath, current.IsDefault
 	if err := req.Validate(); err != nil {
 		httpResponse(w, err.Error(), http.StatusBadRequest)
 		return
@@ -284,23 +345,35 @@ func (s *Server) ResetDeveloperSpaceAPI(w http.ResponseWriter, r *http.Request) 
 		httpResponse(w, "resetting a space deletes all of its files; send {\"confirm\": true}", http.StatusBadRequest)
 		return
 	}
-	space, err := store.EnsureDeveloperSpace(r.Context())
+	space, err := store.ResolveDeveloperSpace(r.Context(), developerSpaceFromRequest(r))
 	if err != nil {
 		developerSpaceError(w, err)
 		return
 	}
+	s.deleteDeveloperSpace(w, r, store, space)
+}
+
+// deleteDeveloperSpace removes a space. A container space loses its volume;
+// a space on a computer only loses its record: the files stay on the
+// computer, which AT never deletes.
+func (s *Server) deleteDeveloperSpace(w http.ResponseWriter, r *http.Request, store service.DeveloperSpaceStorer, space *service.DeveloperSpace) {
 	finish, ok := s.developerSpaceControl(w, r, space.ID, "reset")
 	if !ok {
 		return
 	}
 	defer finish(true) //nolint:errcheck
-	if s.containerManager == nil {
+	manager, err := s.developerManagerFor(space)
+	if err != nil && !space.IsMachine() {
 		httpResponse(w, "container runtime unavailable; space retained", http.StatusServiceUnavailable)
 		return
 	}
-	if err := s.containerManager.RemoveScope(r.Context(), developerContainerScope(space)); err != nil {
-		httpResponse(w, fmt.Sprintf("could not reset the runtime; space retained: %v", err), http.StatusServiceUnavailable)
-		return
+	// A machine space on a server without computer support has nothing
+	// running, so only its record is removed.
+	if manager != nil {
+		if err := manager.RemoveScope(r.Context(), developerContainerScope(space)); err != nil {
+			httpResponse(w, fmt.Sprintf("could not reset the runtime; space retained: %v", err), http.StatusServiceUnavailable)
+			return
+		}
 	}
 	if err := store.DeleteDeveloperSpace(r.Context(), space.ID); err != nil {
 		developerSpaceError(w, err)
@@ -324,7 +397,7 @@ func (s *Server) StartDeveloperSpaceAPI(w http.ResponseWriter, r *http.Request) 
 			_ = finish(true)
 		}
 	}()
-	if _, err := s.containerManager.EnsureContainer(r.Context(), h.scope, h.cfg); err != nil {
+	if _, err := h.manager.EnsureContainer(r.Context(), h.scope, h.cfg); err != nil {
 		_, _ = h.store.SetDeveloperSpaceRuntime(r.Context(), h.space.ID, service.DeveloperSpaceError, err.Error())
 		httpResponse(w, fmt.Sprintf("could not start the space: %v", err), http.StatusServiceUnavailable)
 		return
@@ -354,7 +427,7 @@ func (s *Server) StopDeveloperSpaceAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer finish(true) //nolint:errcheck
-	if err := s.containerManager.StopContainer(r.Context(), h.scope); err != nil {
+	if err := h.manager.StopContainer(r.Context(), h.scope); err != nil {
 		httpResponse(w, fmt.Sprintf("could not stop the space: %v", err), http.StatusInternalServerError)
 		return
 	}

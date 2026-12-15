@@ -72,7 +72,7 @@ func (s *Server) DeveloperHomeAPI(w http.ResponseWriter, r *http.Request) {
 		httpResponse(w, "preference storage unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	space, err := store.EnsureDeveloperSpace(r.Context())
+	space, err := store.ResolveDeveloperSpace(r.Context(), developerSpaceFromRequest(r))
 	if err != nil {
 		developerSpaceError(w, err)
 		return
@@ -153,12 +153,16 @@ func (s *Server) UploadDeveloperHomeFileAPI(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	if h.space.IsMachine() {
+		httpResponse(w, "a computer keeps its own home folder; copy files there directly", http.StatusConflict)
+		return
+	}
 	if h.cfg.HomeScope == "" {
 		httpResponse(w, "enable the persistent home first", http.StatusConflict)
 		return
 	}
 	dest := path.Join(h.cfg.HomePath, rel)
-	if err := s.containerManager.CopyFile(r.Context(), h.scope, h.cfg, dest, data, mode); err != nil {
+	if err := h.manager.CopyFile(r.Context(), h.scope, h.cfg, dest, data, mode); err != nil {
 		httpResponse(w, "could not write into the home: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -189,6 +193,10 @@ func (s *Server) ResetDeveloperHomeAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	h, ok := s.developerRuntime(w, r)
 	if !ok {
+		return
+	}
+	if h.space.IsMachine() || s.containerManager == nil {
+		httpResponse(w, "the persistent home belongs to container spaces; a computer keeps its own home folder", http.StatusConflict)
 		return
 	}
 	if err := s.containerManager.RemoveHome(r.Context(), developerHomeScope(h.space.OwnerUserID), h.scope); err != nil {

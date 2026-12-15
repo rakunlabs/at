@@ -51,7 +51,7 @@ type developerInstructions struct {
 // case, and a stopped space is already explained by the dev_* tools.
 func (s *Server) readDeveloperInstructions(ctx context.Context, project string) *developerInstructions {
 	project = strings.TrimSpace(project)
-	if project == "" || s.containerManager == nil {
+	if project == "" {
 		return nil
 	}
 	if enabled, err := s.isFeatureEnabled(ctx, service.FeatureDeveloperSpaces); err != nil || !enabled {
@@ -62,7 +62,7 @@ func (s *Server) readDeveloperInstructions(ctx context.Context, project string) 
 		return nil
 	}
 	h, ctx, err := s.openDeveloperRuntime(ctx, false)
-	if err != nil || h.space.Status != service.DeveloperSpaceReady {
+	if err != nil || (h.space.Status != service.DeveloperSpaceReady && !h.space.IsMachine()) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, developerInstructionsTimeout)

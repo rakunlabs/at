@@ -50,7 +50,7 @@ func (s *Server) DeveloperSpaceTerminalAPI(w http.ResponseWriter, r *http.Reques
 			workDir = service.DeveloperWorkspaceRoot
 		}
 	}
-	term, err := s.containerManager.AttachShell(ctx, h.scope, h.cfg, workDir, 120, 30)
+	term, err := h.manager.AttachShell(ctx, h.scope, h.cfg, workDir, 120, 30)
 	if err != nil {
 		_ = ws.WriteJSON(map[string]string{"type": "error", "message": err.Error()})
 		return

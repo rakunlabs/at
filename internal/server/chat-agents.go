@@ -239,7 +239,8 @@ func (s *Server) ChatAgentToolAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project, _ := conversation.Config["developer_project"].(string)
-	result, err := s.execChatAgentTool(r.Context(), owner, id, project, req.Name, req.Arguments)
+	space, _ := conversation.Config["developer_space"].(string)
+	result, err := s.execChatAgentTool(contextWithDeveloperSpace(r.Context(), space), owner, id, project, req.Name, req.Arguments)
 	out := map[string]any{"result": result}
 	if err != nil {
 		out["error"] = err.Error()

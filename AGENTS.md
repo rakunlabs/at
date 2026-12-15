@@ -4802,12 +4802,52 @@ Regression: `TestChannelHistoryIncludesThreadAnswers`.
 
 ## Developer Spaces
 
-A Developer Space is **one persistent coding environment per account and
-workspace** (`/api/v1/developer-space*`, UI `#/developer-spaces`). There is no
-space ID in any path: every handler resolves the caller's own space through
-`EnsureDeveloperSpace`, which creates it on first use
-(unique `(workspace_id, owner_user_id)` index, so concurrent first visits
-converge). Migration 83 replaced the old space → repository → worktree model:
+A Developer Space is **a persistent coding environment owned by an account in
+a workspace** (`/api/v1/developer-space*`, UI `#/developer-spaces`). An account
+may keep **several spaces** (migration 135, no limit); exactly one is its
+**default** (partial unique index `WHERE is_default`). The `/developer-space/*`
+routes take the space from the `X-AT-Developer-Space` header or `?space=` (the
+terminal WebSocket and downloads) and fall back to the default space, which
+`EnsureDeveloperSpace` creates on first use; `ResolveDeveloperSpace` is the
+single lookup, always scoped to the caller. `GET/POST /developer-spaces`,
+`PATCH/DELETE /developer-spaces/{id}` list, create, rename / make default and
+delete. Deleting the default promotes the oldest remaining space. Chats stores
+the conversation's space as `config.developer_space` ('' = default) and sends
+it with every tool call (`developerToolCallRequest.Space`, code mode
+`codeModeDeveloper.Space`, background runs `chatRunSetup.DeveloperSpace` →
+`contextWithDeveloperSpace`).
+
+**Spaces on the person's own computer** (kind `machine`). `at machine connect`
+(`cmd/at/machine.go`, `internal/devmachine`) shares one folder (default
+`~/at-workspace`) of any Linux/macOS/Windows computer. The agent dials out
+(`GET /gateway/v1/developer-machines/connect`, WebSocket + yamux; AT is the
+yamux client, so only AT opens streams), so no port is opened. Pairing: the
+page creates a computer with a one-time token (15 min, `POST
+/api/v1/developer-machines`), the agent trades it at `POST
+/gateway/v1/developer-machines/pair` for a credential (only its SHA-256 is
+stored, saved owner-only in `~/.config/at/machine.json`). Deleting the
+computer closes its session at once. Computers belong to the account, not a
+workspace (`developer_machines`). A machine space is `machine_id` + `root_path`
+(a folder inside the shared one); `devmachine.Driver` implements
+`container.Driver`, one `container.Manager` per computer (`Hub.Manager`), so
+every tool, the terminal and Git run unchanged: the agent maps `/workspace`
+in work dirs, argv and env onto the space folder, runs the embedded devfs
+helper in-process (`at-devfs` argv[0]), and refuses roots outside the shared
+folder. Commands run as the account that started the agent, in a process
+group killed on timeout. Remove/Stop/Purge never delete files on a computer.
+An offline computer fails tools at once with an error the model reads.
+Regressions: `internal/devmachine/devmachine_test.go` (real agent over
+httptest: exec, stdin, mapping, helper containment, PTY), store
+`TestDeveloperSpacesSeveralAndMachines`, `_ui/tests/developer-machines.test.mjs`.
+
+**dev_bash keeps a terminal per conversation.** Without `session`, every call
+of a conversation (and project) shares one terminal: the working directory
+and exported variables carry over, so the model `cd`s once. State lives in
+`/tmp/at-shells/<hash of conversation>/`, so conversations never share a
+terminal (`developerShellScope`: Chats session ID, channel thread, else
+`shared`). A result ends with `[cwd: …]` when the command left the project
+folder; `reset: true` starts over; background jobs start in the terminal's
+directory. Regression: `TestDeveloperDefaultTerminal`. Migration 83 replaced the old space → repository → worktree model:
 each account keeps its oldest space, the repository/worktree tables are dropped,
 **Upgrade note**: the dropped rows are gone; files already in the kept volume
 stay.

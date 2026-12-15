@@ -117,6 +117,7 @@ type Postgres struct {
 	tableMediaObjects               exp.IdentifierExpression
 	tableStorageObjects             exp.IdentifierExpression
 	tableDeveloperSpaces            exp.IdentifierExpression
+	tableDeveloperMachines          exp.IdentifierExpression
 
 	// encKey is the AES-256 key used to encrypt/decrypt sensitive provider
 	// fields. nil means encryption is disabled. Protected by encKeyMu.
@@ -234,6 +235,7 @@ func New(ctx context.Context, cfg *config.StorePostgres, encKey []byte) (*Postgr
 		tableMediaObjects:               goqu.T(tablePrefix + "storage_objects"),
 		tableStorageObjects:             goqu.T(tablePrefix + "storage_objects"),
 		tableDeveloperSpaces:            goqu.T(tablePrefix + "developer_spaces"),
+		tableDeveloperMachines:          goqu.T(tablePrefix + "developer_machines"),
 		tableProviders:                  goqu.T(tablePrefix + "providers"),
 		tableAPITokens:                  goqu.T(tablePrefix + "tokens"),
 		tableWorkflows:                  goqu.T(tablePrefix + "workflows"),

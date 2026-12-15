@@ -22,7 +22,9 @@ func (s *Server) DeveloperToolListAPI(w http.ResponseWriter, r *http.Request) {
 	if store == nil {
 		return
 	}
-	space, err := store.EnsureDeveloperSpace(r.Context())
+	ctx := contextWithDeveloperSpace(r.Context(), developerSpaceFromRequest(r))
+	*r = *r.WithContext(ctx)
+	space, err := resolveDeveloperSpace(ctx, store)
 	if err != nil {
 		developerSpaceError(w, err)
 		return
@@ -36,9 +38,12 @@ func (s *Server) DeveloperToolListAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{
 		"tools": tools,
-		"space": map[string]any{"status": space.Status, "execution_suspended": space.ExecutionSuspended},
+		"space": s.developerToolSpaceInfo(ctx, space),
+		// The machine wording for the system prompt; empty for containers.
+		"environment": s.developerSpaceLabel(ctx),
 	}
-	if project := strings.TrimSpace(r.URL.Query().Get("project")); project != "" && space.Status == service.DeveloperSpaceReady && !space.ExecutionSuspended {
+	usable := (space.Status == service.DeveloperSpaceReady || space.IsMachine()) && !space.ExecutionSuspended
+	if project := strings.TrimSpace(r.URL.Query().Get("project")); project != "" && usable {
 		if in := s.readDeveloperInstructions(r.Context(), project); in != nil {
 			out["instructions"] = in
 		}
@@ -51,7 +56,9 @@ type developerToolCallRequest struct {
 	Arguments map[string]any `json:"arguments"`
 	// Project is the conversation's selected project; an explicit project
 	// argument wins over it.
-	Project   string `json:"project"`
+	Project string `json:"project"`
+	// Space is the conversation's Developer Space; empty is the default.
+	Space     string `json:"space"`
 	TraceID   string `json:"trace_id"`
 	SessionID string `json:"session_id"`
 }
@@ -76,7 +83,13 @@ func (s *Server) DeveloperToolCallAPI(w http.ResponseWriter, r *http.Request) {
 		req.Arguments = map[string]any{}
 	}
 	started := time.Now()
-	result, err := s.executeDeveloperTool(r.Context(), req.Name, req.Arguments, strings.TrimSpace(req.Project))
+	// The conversation's ID keeps its dev_bash terminals apart from other
+	// conversations' (developerShellScope).
+	ctx := contextWithDeveloperSpace(r.Context(), req.Space)
+	if id := strings.TrimSpace(req.SessionID); id != "" {
+		ctx = contextWithSessionID(ctx, id)
+	}
+	result, err := s.executeDeveloperTool(ctx, req.Name, req.Arguments, strings.TrimSpace(req.Project))
 	if err != nil {
 		var runtimeErr *developerRuntimeError
 		switch {

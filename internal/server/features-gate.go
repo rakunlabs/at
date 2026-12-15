@@ -317,7 +317,7 @@ func featureKeyForRoute(path, method, basePath string) string {
 		}
 
 		return service.FeatureAgents
-	case "developer-space":
+	case "developer-space", "developer-spaces", "developer-machines":
 		return service.FeatureDeveloperSpaces
 	case "memory":
 		return service.FeatureMemory

@@ -121,6 +121,11 @@ func main() {
 		fmt.Println(versionString())
 		return
 	}
+	// `at machine …` connects this computer to AT; like --version it needs
+	// no server configuration and starts no server.
+	if machineCommandRequested(os.Args[1:]) {
+		os.Exit(runMachineCommand(os.Args[1:], os.Stdout, os.Stderr))
+	}
 
 	config.Service = name + "/" + version
 

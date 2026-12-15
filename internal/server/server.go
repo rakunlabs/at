@@ -22,6 +22,7 @@ import (
 	"github.com/rakunlabs/at/internal/clientip"
 	"github.com/rakunlabs/at/internal/cluster"
 	"github.com/rakunlabs/at/internal/config"
+	"github.com/rakunlabs/at/internal/devmachine"
 	"github.com/rakunlabs/at/internal/nativeauth"
 	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/at/internal/service/container"
@@ -411,6 +412,10 @@ type Server struct {
 	// containerManager manages per-org and per-user Docker containers for isolated execution.
 	containerManager *container.Manager
 
+	// developerMachines tracks the people's own computers connected with
+	// `at machine connect`; Developer Spaces of kind "machine" run on them.
+	developerMachines *devmachine.Hub
+
 	// loopGov enforces context-window, iteration, and tool-result limits
 	// on the three agentic loops (org delegation, chat sessions, the
 	// workflow agent_call node). Always non-nil; pass-through mode is
@@ -661,6 +666,8 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 		todos:            newTodoStore(),
 		lspManager:       newLSPManager(),
 		containerManager: sandboxes,
+
+		developerMachines: devmachine.NewHub(),
 	}
 	if native != nil {
 		native.OnUserDeleted = func(ctx context.Context, userID string) {
@@ -855,6 +862,10 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 		})
 	})
 	gatewayGroup.POST("/v1/chat/completions", s.ChatCompletions)
+	// `at machine connect`: pairing and the computer's own connection. The
+	// pairing token or the computer credential is the proof, not a session.
+	gatewayGroup.POST("/v1/developer-machines/pair", s.PairDeveloperMachineAPI)
+	gatewayGroup.GET("/v1/developer-machines/connect", s.DeveloperMachineConnectAPI)
 	// Run an agent on behalf of a person proven by an identity-provider token.
 	gatewayGroup.POST("/v1/agents/{agent}/chat", s.AgentGatewayChatAPI)
 	// Native Anthropic Messages. A client with its Anthropic base URL set to
@@ -1223,6 +1234,18 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	// User-owned coding environments. Repository/worktree/session execution is
 	// layered onto these opaque space IDs; callers never select host paths.
 	// Developer space: one per account and workspace, so no space ID in paths.
+	// Several spaces per account; /developer-space/* takes ?space= or the
+	// X-AT-Developer-Space header and defaults to the account's default space.
+	apiGroup.GET("/v1/developer-spaces", s.ListDeveloperSpacesAPI)
+	apiGroup.POST("/v1/developer-spaces", s.CreateDeveloperSpaceAPI)
+	apiGroup.PATCH("/v1/developer-spaces/{id}", s.UpdateDeveloperSpaceMetaAPI)
+	apiGroup.DELETE("/v1/developer-spaces/{id}", s.DeleteDeveloperSpaceAPI)
+	// The account's own computers (Developer Spaces → Computers).
+	apiGroup.GET("/v1/developer-machines", s.ListDeveloperMachinesAPI)
+	apiGroup.POST("/v1/developer-machines", s.CreateDeveloperMachineAPI)
+	apiGroup.PATCH("/v1/developer-machines/{id}", s.UpdateDeveloperMachineAPI)
+	apiGroup.DELETE("/v1/developer-machines/{id}", s.DeleteDeveloperMachineAPI)
+	apiGroup.POST("/v1/developer-machines/{id}/pairing", s.PairDeveloperMachineAgainAPI)
 	apiGroup.GET("/v1/developer-space", s.GetDeveloperSpaceAPI)
 	apiGroup.PUT("/v1/developer-space", s.UpdateDeveloperSpaceAPI)
 	apiGroup.POST("/v1/developer-space/reset", s.ResetDeveloperSpaceAPI)
