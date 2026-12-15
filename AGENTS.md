@@ -3460,6 +3460,40 @@ deletes it (`can_edit`). Routes `/api/v1/chats/workspace-local-mcp-servers`
 installation key and rotated with it. Shared headers are deliberately visible
 to every member. Regression: `TestWorkspaceLocalMCPServerSharing`.
 
+**OAuth sign-in for local MCP servers** (migration 136, `chat-local-mcp-oauth.go`,
+`_ui/src/lib/helper/local-mcp-oauth.ts`). A record may carry `auth`
+(`service.LocalMCPAuth`: `type: oauth2`, optional `scopes`, `client_id` of a
+pre-registered *public* client, `authorization_server` issuer override) instead
+of a static token; the editor offers *Headers / API token* or *OAuth sign-in*.
+`auth` holds no secret, so a workspace record stores it in plain JSON (column
+`auth`) and every member signs in with their own account. An `Authorization`
+header beside `auth` is refused; other headers are still sent.
+
+The whole ceremony runs in the browser, like every request to a local MCP
+server: 401 challenge → protected-resource metadata (resource must match) →
+authorization-server metadata (issuer must match, PKCE S256 required) →
+dynamic registration (`token_endpoint_auth_method: none`; a previous
+`client_id` for the same issuer and redirect URI is reused) → popup with PKCE,
+`resource` and `state` → static `mcp-oauth-callback.html` (served beside the
+app, `no-cache`), which only hands `{state, code}` back to the opener tab
+(postMessage to its own origin + a state-scoped BroadcastChannel) and strips
+the code from history → code exchange. The verifier never leaves the tab. The
+token is refreshed in the browser before expiry or after a 401 (the client
+retries once with the renewed token); `invalid_grant` marks the sign-in
+`needs_reauth`. The MCP server and its authorization server must allow AT's
+origin (CORS); failures say so (`OAUTH_CORS_HINT`).
+
+AT stores the tokens per account in `user_preferences` key `local_mcp_oauth`
+(`Secret: true`): `GET /chats/local-mcp-oauth` (status only, never tokens),
+`PUT|DELETE /chats/local-mcp-oauth/{id}`, `POST …/{id}/reveal` (tokens, at dial
+time), all `models.use` + feature `chat_local_mcp`. PUT requires a server the
+caller can use (own personal entry or a workspace entry of the selected
+workspace) that has `auth`, and a credential whose `mcp_url` is that server's
+current URL (`SameMCPResource`). Removing a personal server or turning its OAuth
+off drops the sign-in. The server never sends a request with these tokens.
+Regressions: `TestLocalMCPOAuthSignIns`, `TestWorkspaceLocalMCPOAuthPerMember`,
+`TestLocalMCPOAuthAdmission`, `_ui/tests/local-mcp-oauth.test.mjs`.
+
 ### Local providers in Chats
 
 A **local provider** (`service.LocalChatProvider`) is a per-account

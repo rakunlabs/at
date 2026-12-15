@@ -9,6 +9,8 @@
     type LocalMCPServer,
   } from '@/lib/api/local-mcp';
   import { REDACTED, localMCPUrlProblem } from '@/lib/helper/local-mcp';
+  import { localMCPAuthFromForm, localMCPAuthProblem } from '@/lib/helper/local-mcp-auth-form';
+  import { localMCPRedirectURI } from '@/lib/helper/local-mcp-oauth';
 
   interface Props {
     /** Record being edited; absent for a new server. */
@@ -32,6 +34,19 @@
   let headerKey = $state('');
   let headerValue = $state('');
   let showHeaderValue = $state(false);
+  // Authentication: static headers (an API token) or OAuth sign-in in the
+  // browser. OAuth stores no secret here; each person signs in themselves.
+  // svelte-ignore state_referenced_locally
+  let useOAuth = $state(!!server?.auth);
+  // svelte-ignore state_referenced_locally
+  let scopes = $state((server?.auth?.scopes ?? []).join(' '));
+  // svelte-ignore state_referenced_locally
+  let clientID = $state(server?.auth?.client_id ?? '');
+  // svelte-ignore state_referenced_locally
+  let issuer = $state(server?.auth?.authorization_server ?? '');
+  // svelte-ignore state_referenced_locally
+  let showAdvanced = $state(!!(server?.auth?.client_id || server?.auth?.authorization_server));
+  const redirectURI = localMCPRedirectURI();
   // svelte-ignore state_referenced_locally
   const wasShared = server ? isWorkspaceLocalMCP(server) : false;
   let shared = $state(wasShared);
@@ -67,6 +82,13 @@
 
       return;
     }
+    const auth = localMCPAuthFromForm({ useOAuth, scopes, clientID, issuer });
+    const authProblem = localMCPAuthProblem(auth, headers);
+    if (authProblem) {
+      error = authProblem;
+
+      return;
+    }
     // Only headers added with Add are saved; the input row is a draft.
     const id = server?.id ?? '';
     const entry: LocalMCPServer = {
@@ -74,6 +96,7 @@
       name: name.trim(),
       url: url.trim(),
       headers: Object.keys(headers).length > 0 ? headers : undefined,
+      auth,
     };
 
     saving = true;
@@ -88,14 +111,14 @@
             Object.entries(realHeaders).map(([k, v]) => [k, v === REDACTED ? (revealed[k] ?? '') : v]),
           );
         }
-        const stored = await createWorkspaceLocalMCPServer({ name: entry.name, url: entry.url, headers: realHeaders });
+        const stored = await createWorkspaceLocalMCPServer({ name: entry.name, url: entry.url, headers: realHeaders, auth: entry.auth });
         const personal = await saveLocalMCPServers(servers.filter(s => s.id !== id && !isWorkspaceLocalMCP(s)));
         const next = [...personal, ...servers.filter(isWorkspaceLocalMCP), stored];
         onsaved(next, stored);
         return;
       }
       if (shared) {
-        const body = { name: entry.name, url: entry.url, headers: entry.headers };
+        const body = { name: entry.name, url: entry.url, headers: entry.headers, auth: entry.auth };
         const stored = id ? await updateWorkspaceLocalMCPServer(id, body) : await createWorkspaceLocalMCPServer(body);
         const next = id ? servers.map(s => (s.id === id ? stored : s)) : [...servers, stored];
         onsaved(next, id ? stored : undefined);
@@ -169,7 +192,41 @@
       {#if headerKey.trim() || headerValue}
         <p class="text-[10px] text-oc-peach">Not added yet — press Add to include this header, otherwise it is not saved.</p>
       {/if}
-      <p class="text-[10px] text-dark-text-muted">Stored encrypted and never shown again.</p>
+      <p class="text-[10px] text-dark-text-muted">Stored encrypted and never shown again. Extra headers (for example a tenant or API version) are sent with OAuth sign-in too.</p>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-4 gap-2 items-start">
+    <span class="text-xs text-dark-text-secondary pt-1">Sign-in</span>
+    <div class="col-span-3 space-y-1.5">
+      <div class="flex flex-wrap gap-3 text-xs text-dark-text-secondary" role="radiogroup" aria-label="Authentication">
+        <label class="flex items-center gap-1.5"><input type="radio" name="local-mcp-auth" checked={!useOAuth} onchange={() => (useOAuth = false)} /> Headers / API token</label>
+        <label class="flex items-center gap-1.5"><input type="radio" name="local-mcp-auth" checked={useOAuth} onchange={() => (useOAuth = true)} /> OAuth sign-in</label>
+      </div>
+      {#if useOAuth}
+        <p class="text-[10px] text-dark-text-muted">
+          After saving, press <span class="text-dark-text-secondary">Sign in</span> next to the server: a window of the server's own login opens and your browser keeps the tokens fresh. Everyone signs in with their own account, also on a shared server. The server and its login must allow this site (CORS); most hosted MCP servers do.
+        </p>
+        {#if Object.keys(headers).some(k => k.toLowerCase() === 'authorization')}
+          <p class="text-[10px] text-oc-peach">Remove the Authorization header: OAuth sends its own.</p>
+        {/if}
+        <label class="flex items-center gap-2">
+          <span class="text-[11px] text-dark-text-muted w-14">Scopes</span>
+          <input bind:value={scopes} placeholder="optional, e.g. read write" class="flex-1 border border-dark-border-subtle px-2 py-1 text-[11px] font-mono bg-dark-elevated text-dark-text" />
+        </label>
+        <button type="button" onclick={() => (showAdvanced = !showAdvanced)} class="text-[10px] text-dark-text-muted underline underline-offset-2">{showAdvanced ? 'Hide advanced' : 'Advanced'}</button>
+        {#if showAdvanced}
+          <label class="flex items-center gap-2">
+            <span class="text-[11px] text-dark-text-muted w-14">Client ID</span>
+            <input bind:value={clientID} placeholder="empty: register automatically" class="flex-1 border border-dark-border-subtle px-2 py-1 text-[11px] font-mono bg-dark-elevated text-dark-text" />
+          </label>
+          <label class="flex items-center gap-2">
+            <span class="text-[11px] text-dark-text-muted w-14">Issuer</span>
+            <input bind:value={issuer} placeholder="empty: discover from the server" class="flex-1 border border-dark-border-subtle px-2 py-1 text-[11px] font-mono bg-dark-elevated text-dark-text" />
+          </label>
+          <p class="text-[10px] text-dark-text-muted">For a pre-registered app use a public client with PKCE and this redirect URL: <code class="font-mono break-all text-dark-text-secondary">{redirectURI}</code></p>
+        {/if}
+      {/if}
     </div>
   </div>
 

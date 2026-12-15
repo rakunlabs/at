@@ -139,6 +139,7 @@ func (s *Server) LocalMCPServersAPI(w http.ResponseWriter, r *http.Request) {
 		}
 
 		httpResponseJSON(w, localMCPRegistry{Servers: redactLocalMCPServers(normalized)}, http.StatusOK)
+		s.forgetRemovedLocalMCPOAuth(r.Context(), owner, stored, normalized)
 	default:
 		nativeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}

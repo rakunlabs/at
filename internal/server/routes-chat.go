@@ -98,6 +98,12 @@ func (s *Server) registerChatWorkbenchRoutes(api *ada.Mux) {
 	api.PUT("/v1/chats/workspace-local-mcp-servers/{id}", s.WorkspaceLocalMCPServersAPI)
 	api.DELETE("/v1/chats/workspace-local-mcp-servers/{id}", s.WorkspaceLocalMCPServersAPI)
 	api.POST("/v1/chats/workspace-local-mcp-servers/{id}/reveal", s.WorkspaceLocalMCPServerRevealAPI)
+	// OAuth sign-ins to local MCP servers: obtained and refreshed by the
+	// browser, stored here per account, never used by the server.
+	api.GET("/v1/chats/local-mcp-oauth", s.LocalMCPOAuthStatusAPI)
+	api.PUT("/v1/chats/local-mcp-oauth/{id}", s.LocalMCPOAuthAPI)
+	api.DELETE("/v1/chats/local-mcp-oauth/{id}", s.LocalMCPOAuthAPI)
+	api.POST("/v1/chats/local-mcp-oauth/{id}/reveal", s.LocalMCPOAuthAPI)
 	api.POST("/v1/chats/tool-observations", s.ChatToolObservationAPI)
 	// Stored here, but local providers are called only by the browser.
 	api.GET("/v1/chats/local-providers", s.LocalChatProvidersAPI)

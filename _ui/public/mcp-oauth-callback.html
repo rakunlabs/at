@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>MCP sign-in · AT</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #0f0d0d; color: #f1ecec; }
+    body { margin: 0; min-height: 100svh; display: grid; place-items: center; }
+    p { max-width: 28rem; padding: 1.5rem; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <p id="message">Finishing sign-in…</p>
+  <script>
+    // Redirect target of the browser-side OAuth sign-in to a local MCP
+    // server (Chats → On this machine). It holds nothing: it hands the
+    // authorization response to the AT tab that started the sign-in, which
+    // alone has the PKCE verifier and checks the state. Only this origin
+    // receives it.
+    (function () {
+      var q = new URLSearchParams(location.search);
+      var result = {
+        type: 'at-local-mcp-oauth',
+        state: q.get('state') || '',
+        code: q.get('code') || '',
+        error: q.get('error') || '',
+      };
+      // Drop the code from the address bar and history.
+      try { history.replaceState(null, '', location.pathname); } catch (e) {}
+      var sent = false;
+      try {
+        if (result.state && typeof BroadcastChannel !== 'undefined') {
+          var channel = new BroadcastChannel('at-local-mcp-oauth:' + result.state);
+          channel.postMessage(result);
+          setTimeout(function () { channel.close(); }, 1000);
+          sent = true;
+        }
+      } catch (e) {}
+      try {
+        if (window.opener) { window.opener.postMessage(result, location.origin); sent = true; }
+      } catch (e) {}
+      var message = document.getElementById('message');
+      if (!sent) {
+        message.textContent = 'The AT tab that started this sign-in is gone. Close this window and sign in again.';
+        return;
+      }
+      message.textContent = result.error ? 'Sign-in was not completed. You can close this window.' : 'Signed in. You can close this window.';
+      setTimeout(function () { window.close(); }, result.error ? 4000 : 300);
+    })();
+  </script>
+</body>
+</html>

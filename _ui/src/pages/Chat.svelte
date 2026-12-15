@@ -49,8 +49,14 @@
     saveLocalMCPServers,
     revealLocalMCPHeaders,
     reportLocalToolObservation,
+    listLocalMCPOAuth,
+    saveLocalMCPOAuth,
+    deleteLocalMCPOAuth,
+    revealLocalMCPOAuth,
     type LocalMCPServer,
+    type LocalMCPOAuthStatus,
   } from '@/lib/api/local-mcp';
+  import { credentialFresh, refreshCredential, sameResource, signInLocalMCP, type LocalMCPOAuthCredential } from '@/lib/helper/local-mcp-oauth';
   import {
     approvalFor,
     approveLocalMCP,
@@ -893,6 +899,11 @@
   let localStatus = $state<Record<string, { tools: string[]; error: string; hint: string; busy: boolean }>>({});
   /** Approval is per device, so it is read from local storage, not the record. */
   let localApprovedIds = $state<string[]>([]);
+  /** This account's OAuth sign-ins, keyed by server id. Never holds tokens. */
+  let localOAuth = $state<Record<string, LocalMCPOAuthStatus>>({});
+  let localSigningIn = $state<string>('');
+  /** Tokens for the page session, revealed when a server is first dialled. */
+  const localOAuthTokens = new Map<string, Promise<LocalMCPOAuthCredential | null>>();
   let localMCPAvailable = $derived(isFeatureEnabled(FEATURE_CHAT_LOCAL_MCP));
   let activeLocalServers = $derived(
     localServers.filter(s => localApprovedIds.includes(s.id)),
@@ -961,13 +972,109 @@
       headers = names.length > 0 ? await revealLocalMCPHeaders(server.id, isWorkspaceLocalMCP(server)) : {};
       localHeaderCache.set(key, headers);
     }
-    const client = new LocalMCPClient(server.url, { headers, signal });
+    const accessToken = server.auth ? localOAuthTokenSource(server) : undefined;
+    const client = new LocalMCPClient(server.url, { headers, signal, accessToken });
     if (!signal) localClients.set(key, client);
 
     return client;
   }
 
-  function forgetLocalClient(server: LocalMCPServer) {
+  /**
+   * The bearer token for a signed-in server: revealed once per page session,
+   * refreshed in this browser before expiry or after a 401, and the refreshed
+   * tokens stored back so other devices and reloads keep working.
+   */
+  function localOAuthTokenSource(server: LocalMCPServer) {
+    return async (rejected?: string): Promise<string> => {
+      let pending = localOAuthTokens.get(server.id);
+      if (!pending) {
+        pending = revealLocalMCPOAuth(server.id);
+        localOAuthTokens.set(server.id, pending);
+      }
+      let cred = await pending;
+      if (!cred || cred.needs_reauth || !sameResource(cred.mcp_url, server.url)) {
+        localOAuthTokens.delete(server.id);
+        throw Object.assign(new Error(`Not signed in to ${server.name}`), { hint: 'Press Sign in next to this server under Chat tools → On this machine.' });
+      }
+      if (credentialFresh(cred) && (!rejected || cred.access_token !== rejected)) return cred.access_token!;
+      // One refresh at a time per server: concurrent calls share it.
+      const refreshing = (async () => {
+        try {
+          const next = await refreshCredential(cred!);
+          try {
+            const status = await saveLocalMCPOAuth(server.id, next);
+            localOAuth = { ...localOAuth, [server.id]: status };
+          } catch { /* the refreshed token still works for this page */ }
+          return next;
+        } catch (e: any) {
+          if (e?.reauth) {
+            localOAuth = { ...localOAuth, [server.id]: { ...(localOAuth[server.id] ?? { signed_in: false }), signed_in: false, needs_reauth: true } };
+            void saveLocalMCPOAuth(server.id, { ...cred!, access_token: '', needs_reauth: true }).catch(() => {});
+          }
+          throw e;
+        }
+      })();
+      localOAuthTokens.set(server.id, refreshing);
+      try {
+        cred = await refreshing;
+      } catch (e) {
+        localOAuthTokens.delete(server.id);
+        throw e;
+      }
+      return cred!.access_token!;
+    };
+  }
+
+  async function loadLocalOAuth() {
+    try {
+      localOAuth = await listLocalMCPOAuth();
+    } catch {
+      /* the list still works; sign-in state shows as unknown */
+    }
+  }
+
+  /** Opens the provider's sign-in popup. Called straight from the click. */
+  function signInLocalServer(server: LocalMCPServer) {
+    if (localSigningIn) return;
+    localSigningIn = server.id;
+    const previous = localOAuth[server.id];
+    signInLocalMCP({
+      serverURL: server.url,
+      config: server.auth,
+      previous: previous?.client_id ? { client_id: previous.client_id, issuer: previous.issuer || '', redirect_uri: previous.redirect_uri } : undefined,
+    })
+      .then(async cred => {
+        localOAuth = { ...localOAuth, [server.id]: await saveLocalMCPOAuth(server.id, cred) };
+        localOAuthTokens.set(server.id, Promise.resolve(cred));
+        forgetLocalClient(server, true);
+        localStatus = { ...localStatus, [server.id]: { tools: [], error: '', hint: '', busy: false } };
+        addToast(`Signed in to ${server.name}`, 'info');
+        if (localApprovalFor?.id === server.id) void beginLocalApproval(server);
+        else void discoverTools();
+      })
+      .catch((e: any) => {
+        const message = e?.response?.data?.message || e?.message || 'Sign-in failed';
+        localStatus = { ...localStatus, [server.id]: { tools: [], error: message, hint: e?.hint || '', busy: false } };
+        addToast(message, 'alert');
+      })
+      .finally(() => { localSigningIn = ''; });
+  }
+
+  async function signOutLocalServer(server: LocalMCPServer) {
+    try {
+      await deleteLocalMCPOAuth(server.id);
+      const next = { ...localOAuth };
+      delete next[server.id];
+      localOAuth = next;
+      forgetLocalClient(server);
+      void discoverTools();
+    } catch (e: any) {
+      addToast(e?.response?.data?.message || 'Failed to sign out', 'alert');
+    }
+  }
+
+  function forgetLocalClient(server: LocalMCPServer, keepTokens = false) {
+    if (!keepTokens) localOAuthTokens.delete(server.id);
     localToolCache.delete(server.id);
     for (const key of [...localClients.keys()]) {
       if (key.startsWith(`${server.id}|`)) localClients.delete(key);
@@ -3756,6 +3863,7 @@
       // Personal entries first: they win a name collision in tool naming.
       localServers = [...personal.value, ...(workspace.status === 'fulfilled' ? workspace.value : [])];
       refreshLocalApprovals();
+      if (localServers.some(s => s.auth)) await loadLocalOAuth();
     } catch (e: any) {
       addToast(e?.response?.data?.message || 'Failed to load local MCP servers', 'alert');
     } finally {
@@ -3777,6 +3885,7 @@
 
   function localServerSaved(stored: LocalMCPServer[], edited?: LocalMCPServer) {
     localServers = stored;
+    if (stored.some(s => s.auth)) void loadLocalOAuth();
     // The address may have changed; the old session must not be reused.
     if (edited) forgetLocalClient(edited);
     refreshLocalApprovals();
@@ -6619,6 +6728,16 @@
                         <span class="px-1.5 py-0.5 border border-dark-border-subtle text-oc-violet" title="Shared with this workspace">Workspace</span>
                       {/if}
                       <code class="font-mono text-dark-text-muted truncate">{server.url}</code>
+                      {#if server.auth}
+                        {@const oauth = localOAuth[server.id]}
+                        {#if oauth?.signed_in && sameResource(oauth.mcp_url || '', server.url)}
+                          <span class="px-1.5 py-0.5 border border-emerald-900/60 text-emerald-300" title={oauth.issuer ? `Signed in with ${oauth.issuer}` : 'Signed in with OAuth'}>Signed in</span>
+                        {:else if oauth?.needs_reauth || (oauth?.signed_in && !sameResource(oauth.mcp_url || '', server.url))}
+                          <span class="px-1.5 py-0.5 border border-dark-border-subtle text-oc-peach">Sign in again</span>
+                        {:else}
+                          <span class="px-1.5 py-0.5 border border-dark-border-subtle text-dark-text-muted">OAuth · not signed in</span>
+                        {/if}
+                      {/if}
                       {#if approved}
                         <span class="px-1.5 py-0.5 border border-emerald-900/60 text-emerald-300">
                           Enabled here{status?.tools?.length ? ` · ${status.tools.length} tools` : ''}
@@ -6629,6 +6748,14 @@
                         </span>
                       {/if}
                       <div class="ml-auto flex items-center gap-1">
+                        {#if server.auth}
+                          {#if localOAuth[server.id]?.signed_in || localOAuth[server.id]?.needs_reauth}
+                            <button onclick={() => signInLocalServer(server)} disabled={!!localSigningIn} class="px-2 py-0.5 border border-dark-border-subtle text-dark-text-muted hover:bg-dark-elevated disabled:opacity-50">{localSigningIn === server.id ? 'Signing in…' : 'Reconnect'}</button>
+                            <button onclick={() => signOutLocalServer(server)} class="px-2 py-0.5 border border-dark-border-subtle text-dark-text-muted hover:text-red-400">Sign out</button>
+                          {:else}
+                            <button onclick={() => signInLocalServer(server)} disabled={!!localSigningIn} class="px-2 py-0.5 border border-accent text-accent hover:bg-dark-elevated disabled:opacity-50">{localSigningIn === server.id ? 'Signing in…' : 'Sign in'}</button>
+                          {/if}
+                        {/if}
                         {#if approved}
                           <button onclick={() => disableLocalServer(server)} class="px-2 py-0.5 border border-dark-border-subtle text-dark-text-muted hover:text-red-400">Disable</button>
                         {:else}
@@ -7696,6 +7823,17 @@
           <p class="text-xs text-red-400">{localStatus[localApprovalFor.id].error}</p>
           {#if localStatus[localApprovalFor.id].hint}
             <p class="text-dark-text-muted">{localStatus[localApprovalFor.id].hint}</p>
+          {/if}
+          {#if localApprovalFor.auth}
+            {@const target = localApprovalFor}
+            <button
+              onclick={() => signInLocalServer(target)}
+              disabled={!!localSigningIn}
+              class="px-3 py-1.5 text-xs border border-accent bg-accent text-dark-base disabled:opacity-50"
+            >
+              {localSigningIn === target.id ? 'Signing in…' : `Sign in to ${target.name}`}
+            </button>
+            <p class="text-dark-text-muted">A sign-in window opens; after you approve there, the tools are listed here.</p>
           {/if}
         {:else if localApprovalTools.length === 0}
           <p class="text-xs text-dark-text-muted">This server advertises no tools.</p>

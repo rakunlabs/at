@@ -24,6 +24,8 @@ export type LocalMCPFailure = 'unreachable' | 'blocked' | 'protocol' | 'tool';
 export class LocalMCPError extends Error {
   kind: LocalMCPFailure;
   hint: string;
+  /** HTTP status of a refused request, when there was one. */
+  status = 0;
 
   constructor(kind: LocalMCPFailure, message: string, hint = '') {
     super(message);
@@ -54,7 +56,15 @@ export interface LocalMCPClientOptions {
   /** Per-call deadline. A local server that hangs must not hang the turn. */
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  /**
+   * Bearer token for OAuth sign-in. Called before every request; `rejected`
+   * is the token the server just answered 401 for, so the source refreshes
+   * instead of returning it again. The request is retried once.
+   */
+  accessToken?: LocalMCPAccessTokenSource;
 }
+
+export type LocalMCPAccessTokenSource = (rejected?: string) => Promise<string>;
 
 export class LocalMCPClient {
   readonly url: string;
@@ -62,6 +72,7 @@ export class LocalMCPClient {
   private fetchImpl: typeof fetch;
   private timeoutMs: number;
   private signal?: AbortSignal;
+  private accessToken?: LocalMCPAccessTokenSource;
   private sessionId = '';
   private protocolVersion = '';
   private nextId = 1;
@@ -73,6 +84,7 @@ export class LocalMCPClient {
     this.fetchImpl = opts.fetchImpl ?? ((...args) => fetch(...args));
     this.timeoutMs = opts.timeoutMs ?? 30_000;
     this.signal = opts.signal;
+    this.accessToken = opts.accessToken;
   }
 
   async initialize(): Promise<void> {
@@ -127,12 +139,35 @@ export class LocalMCPClient {
   }
 
   private async request(body: RPCRequest): Promise<unknown> {
+    if (!this.accessToken) return this.send(body, '');
+    let token = '';
+    try {
+      token = await this.accessToken();
+    } catch (e: unknown) {
+      throw signInError(e);
+    }
+    try {
+      return await this.send(body, token);
+    } catch (e: unknown) {
+      if (!(e instanceof LocalMCPError) || e.status !== 401) throw e;
+    }
+    let renewed = '';
+    try {
+      renewed = await this.accessToken(token);
+    } catch (e: unknown) {
+      throw signInError(e);
+    }
+    return this.send(body, renewed);
+  }
+
+  private async send(body: RPCRequest, bearer: string): Promise<unknown> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       // Streamable HTTP requires clients to accept both shapes.
       Accept: 'application/json, text/event-stream',
       ...this.headers,
     };
+    if (bearer) headers.Authorization = `Bearer ${bearer}`;
     if (this.sessionId) headers['Mcp-Session-Id'] = this.sessionId;
     if (this.protocolVersion) headers['MCP-Protocol-Version'] = this.protocolVersion;
 
@@ -175,12 +210,16 @@ export class LocalMCPClient {
     if (res.status === 202 || res.status === 204) return null;
     if (!res.ok) {
       const text = await safeText(res);
-      const hint = res.status === 401 || res.status === 403
+      const hint = res.status === 401 && this.accessToken
+        ? 'The server refused the sign-in: sign in again.'
+        : res.status === 401 || res.status === 403
         ? 'The server refused the credentials: check the Authorization header or token configured for this server.'
         : res.status === 404 || res.status === 405
           ? 'The URL is used exactly as entered: check the endpoint path (often ends in /mcp).'
           : '';
-      throw new LocalMCPError('protocol', `HTTP ${res.status} from ${this.url}${text ? `: ${text.slice(0, 500)}` : ''}`, hint);
+      const err = new LocalMCPError('protocol', `HTTP ${res.status} from ${this.url}${text ? `: ${text.slice(0, 500)}` : ''}`, hint);
+      err.status = res.status;
+      throw err;
     }
 
     const message = await decodeBody(res);
@@ -191,6 +230,13 @@ export class LocalMCPClient {
 
     return message.result ?? null;
   }
+}
+
+/** A token source failure (not signed in, refresh refused) as a client error. */
+function signInError(e: unknown): LocalMCPError {
+  if (e instanceof LocalMCPError) return e;
+  const err = e as { message?: string; hint?: string } | null;
+  return new LocalMCPError('protocol', err?.message || 'Sign-in failed', err?.hint || 'Sign in to this server under Chat tools → On this machine.');
 }
 
 interface RPCMessage {

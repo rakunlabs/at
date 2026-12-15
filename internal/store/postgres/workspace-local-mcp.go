@@ -23,6 +23,7 @@ type workspaceLocalMCPRow struct {
 	Name        string
 	URL         string
 	Headers     string
+	Auth        string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
@@ -30,11 +31,11 @@ type workspaceLocalMCPRow struct {
 var _ service.WorkspaceLocalMCPServerStorer = (*Postgres)(nil)
 
 var workspaceLocalMCPColumns = []interface{}{
-	"id", "workspace_id", "owner_user_id", "name", "url", "headers", "created_at", "updated_at",
+	"id", "workspace_id", "owner_user_id", "name", "url", "headers", "auth", "created_at", "updated_at",
 }
 
 func scanWorkspaceLocalMCP(scanner interface{ Scan(...interface{}) error }, row *workspaceLocalMCPRow) error {
-	return scanner.Scan(&row.ID, &row.WorkspaceID, &row.OwnerUserID, &row.Name, &row.URL, &row.Headers, &row.CreatedAt, &row.UpdatedAt)
+	return scanner.Scan(&row.ID, &row.WorkspaceID, &row.OwnerUserID, &row.Name, &row.URL, &row.Headers, &row.Auth, &row.CreatedAt, &row.UpdatedAt)
 }
 
 func encodeLocalMCPHeaders(headers map[string]string, key []byte) (string, error) {
@@ -47,6 +48,20 @@ func encodeLocalMCPHeaders(headers map[string]string, key []byte) (string, error
 	}
 
 	return encryptVariableValue(string(raw), key)
+}
+
+// encodeLocalMCPAuth stores the sign-in configuration as plain JSON: it holds
+// no secret (tokens are per account, in preferences).
+func encodeLocalMCPAuth(auth *service.LocalMCPAuth) (string, error) {
+	if auth == nil {
+		return "", nil
+	}
+	raw, err := json.Marshal(auth)
+	if err != nil {
+		return "", fmt.Errorf("marshal local MCP auth: %w", err)
+	}
+
+	return string(raw), nil
 }
 
 func decodeLocalMCPHeaders(stored string, key []byte) (map[string]string, error) {
@@ -77,9 +92,17 @@ func (p *Postgres) workspaceLocalMCPRecord(row workspaceLocalMCPRow, actor strin
 		return nil, err
 	}
 
+	var auth *service.LocalMCPAuth
+	if row.Auth != "" {
+		auth = &service.LocalMCPAuth{}
+		if err := json.Unmarshal([]byte(row.Auth), auth); err != nil {
+			return nil, fmt.Errorf("decode local MCP auth: %w", err)
+		}
+	}
+
 	return &service.WorkspaceLocalMCPServer{
 		LocalMCPServer: service.LocalMCPServer{
-			ID: row.ID, Name: row.Name, URL: row.URL, Headers: headers,
+			ID: row.ID, Name: row.Name, URL: row.URL, Headers: headers, Auth: auth,
 			CreatedAt: row.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: row.UpdatedAt.UTC().Format(time.RFC3339),
 		},
 		WorkspaceID: row.WorkspaceID,
@@ -173,10 +196,14 @@ func (p *Postgres) CreateWorkspaceLocalMCPServer(ctx context.Context, server ser
 	if err != nil {
 		return nil, err
 	}
+	auth, err := encodeLocalMCPAuth(server.Auth)
+	if err != nil {
+		return nil, err
+	}
 
 	sqlStr, _, err := p.goqu.Insert(p.workspaceTable("workspace_local_mcp_servers")).Rows(goqu.Record{
 		"id": ulid.Make().String(), "workspace_id": actor.WorkspaceID, "owner_user_id": actor.UserID,
-		"name": server.Name, "url": server.URL, "headers": headers,
+		"name": server.Name, "url": server.URL, "headers": headers, "auth": auth,
 	}).Returning(workspaceLocalMCPColumns...).ToSQL()
 	if err != nil {
 		return nil, fmt.Errorf("build create workspace local MCP server query: %w", err)
@@ -203,9 +230,13 @@ func (p *Postgres) UpdateWorkspaceLocalMCPServer(ctx context.Context, id string,
 	if err != nil {
 		return nil, err
 	}
+	auth, err := encodeLocalMCPAuth(server.Auth)
+	if err != nil {
+		return nil, err
+	}
 
 	sqlStr, _, err := p.goqu.Update(p.workspaceTable("workspace_local_mcp_servers")).Set(goqu.Record{
-		"name": server.Name, "url": server.URL, "headers": headers, "updated_at": goqu.L("clock_timestamp()"),
+		"name": server.Name, "url": server.URL, "headers": headers, "auth": auth, "updated_at": goqu.L("clock_timestamp()"),
 	}).Where(
 		goqu.I("id").Eq(id), goqu.I("workspace_id").Eq(actor.WorkspaceID), goqu.I("owner_user_id").Eq(actor.UserID),
 	).Returning(workspaceLocalMCPColumns...).ToSQL()

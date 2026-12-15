@@ -345,6 +345,10 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"PUT", "/chats/workspace-local-mcp-servers/{id}", "models.use", "", ""},
 		{"DELETE", "/chats/workspace-local-mcp-servers/{id}", "models.use", "", ""},
 		{"POST", "/chats/workspace-local-mcp-servers/{id}/reveal", "models.use", "", ""},
+		{"GET", "/chats/local-mcp-oauth", "models.use", "", ""},
+		{"PUT", "/chats/local-mcp-oauth/{id}", "models.use", "", ""},
+		{"DELETE", "/chats/local-mcp-oauth/{id}", "models.use", "", ""},
+		{"POST", "/chats/local-mcp-oauth/{id}/reveal", "models.use", "", ""},
 		{"POST", "/chats/tool-observations", "models.use", "", ""},
 		// The personal local-provider registry and the generations the
 		// browser reports after calling one; same ownership model.

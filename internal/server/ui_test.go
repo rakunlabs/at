@@ -16,7 +16,7 @@ func TestUIUpdateCachePolicy(t *testing.T) {
 	for _, base := range []string{"", "/at"} {
 		t.Run("base="+base, func(t *testing.T) {
 			files := fstest.MapFS{}
-			for _, path := range []string{"index.html", "manifest.webmanifest", "workspace-media.js", "offline.html", "favicon.ico", "brand/favicon.svg", "brand/favicon-192x192.png", "assets/app-hashed.js"} {
+			for _, path := range []string{"index.html", "manifest.webmanifest", "workspace-media.js", "offline.html", "mcp-oauth-callback.html", "favicon.ico", "brand/favicon.svg", "brand/favicon-192x192.png", "assets/app-hashed.js"} {
 				files[path] = &fstest.MapFile{Data: []byte("fixture")}
 			}
 			h, err := mfolder.New(uiFolderConfig(base))
