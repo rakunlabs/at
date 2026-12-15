@@ -28,11 +28,15 @@ type developerExecFunc func(ctx context.Context, name string, args map[string]an
 
 // withDeveloperCodeMode adds the dev_* tools to a code-mode provider. exec is
 // executeDeveloperTool (or a channel's replacement).
-func withDeveloperCodeMode(inner service.CodeModeProvider, developer *codeModeDeveloper, exec developerExecFunc) service.CodeModeProvider {
+func withDeveloperCodeMode(inner service.CodeModeProvider, developer *codeModeDeveloper, exec developerExecFunc, mcpTools ...func(context.Context) []service.Tool) service.CodeModeProvider {
 	if developer == nil || exec == nil {
 		return inner
 	}
 	mode := parseDeveloperMode(developer.Mode)
+	var listMCP func(context.Context) []service.Tool
+	if len(mcpTools) > 0 {
+		listMCP = mcpTools[0]
+	}
 	return func(ctx context.Context) (*service.CodeModeToolset, func(), error) {
 		toolset, cleanup, err := inner(ctx)
 		if err != nil {
@@ -52,9 +56,17 @@ func withDeveloperCodeMode(inner service.CodeModeProvider, developer *codeModeDe
 			}
 			out.Tools = append(out.Tools, tool)
 		}
+		// The space's own MCP servers are callable from scripts too.
+		if listMCP != nil {
+			for _, tool := range listMCP(contextWithDeveloperSpace(ctx, developer.Space)) {
+				if !seen[tool.Name] {
+					out.Tools = append(out.Tools, tool)
+				}
+			}
+		}
 		next := toolset.Call
 		out.Call = func(ctx context.Context, name string, args map[string]any) (string, error) {
-			if !isDeveloperTool(name) || seen[name] {
+			if (!isDeveloperTool(name) && !isDeveloperMCPTool(name)) || seen[name] {
 				if next == nil {
 					return "", fmt.Errorf("unknown tool %q", name)
 				}

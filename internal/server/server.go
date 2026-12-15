@@ -415,6 +415,8 @@ type Server struct {
 	// developerMachines tracks the people's own computers connected with
 	// `at machine connect`; Developer Spaces of kind "machine" run on them.
 	developerMachines *devmachine.Hub
+	// developerMCP pools the clients of MCP servers inside spaces.
+	developerMCP *developerMCPPool
 
 	// loopGov enforces context-window, iteration, and tool-result limits
 	// on the three agentic loops (org delegation, chat sessions, the
@@ -668,6 +670,7 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 		containerManager: sandboxes,
 
 		developerMachines: devmachine.NewHub(),
+		developerMCP:      newDeveloperMCPPool(),
 	}
 	if native != nil {
 		native.OnUserDeleted = func(ctx context.Context, userID string) {
@@ -1277,6 +1280,10 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	apiGroup.POST("/v1/developer-space/git/pull", s.DeveloperGitPullAPI)
 	apiGroup.POST("/v1/developer-space/git/push", s.DeveloperGitPushAPI)
 	// The coding agent runs in Chats; these are its Developer Space tools.
+	// MCP servers inside the space, reached through the space itself.
+	apiGroup.GET("/v1/developer-space/mcp-servers", s.DeveloperMCPServersAPI)
+	apiGroup.PUT("/v1/developer-space/mcp-servers", s.SaveDeveloperMCPServerAPI)
+	apiGroup.DELETE("/v1/developer-space/mcp-servers", s.DeleteDeveloperMCPServerAPI)
 	apiGroup.GET("/v1/developer-space/tools", s.DeveloperToolListAPI)
 	apiGroup.GET("/v1/memory/vaults", s.ListMemoryVaultsAPI)
 	apiGroup.GET("/v1/memory/notes", s.ListMemoryNotesAPI)
@@ -1601,6 +1608,9 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 
 	// Start bot adapters from DB config (managed via the UI).
 	s.startBotsFromDB(ctx)
+
+	// MCP servers inside Developer Spaces: idle clients close themselves.
+	go s.reapDeveloperMCP(ctx)
 
 	// Cleanup containers on shutdown.
 	go func() {

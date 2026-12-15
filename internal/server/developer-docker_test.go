@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/at/internal/service/container"
 )
 
@@ -23,6 +24,7 @@ func TestDeveloperBashInDocker(t *testing.T) {
 	ctx := context.Background()
 	s := &Server{containerManager: container.New()}
 	h := &developerRuntimeHandle{
+		manager: s.containerManager, space: &service.DeveloperSpace{},
 		scope: "test-developer-bash",
 		cfg:   container.Config{Enabled: true, Image: image, Network: true, KeepAlive: true, PersistentVolume: true, PidsLimit: 128, CapAdd: container.PackageManagerCapabilities},
 	}
@@ -65,6 +67,7 @@ func TestDeveloperPatchJobsAndFormatInDocker(t *testing.T) {
 	ctx := context.Background()
 	s := &Server{containerManager: container.New()}
 	h := &developerRuntimeHandle{
+		manager: s.containerManager, space: &service.DeveloperSpace{},
 		scope: "test-developer-patch-jobs",
 		cfg:   container.Config{Enabled: true, Image: image, Network: true, KeepAlive: true, PersistentVolume: true, PidsLimit: 128, CapAdd: container.PackageManagerCapabilities},
 	}

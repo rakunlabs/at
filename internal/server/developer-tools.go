@@ -154,8 +154,10 @@ func developerSplitCwd(output string) (string, string) {
 			cwd = service.DeveloperAbsolutePath(rest)
 		}
 	}
-	// The script prints a newline before the report; drop that one.
-	return strings.TrimSuffix(strings.Join(lines[:end], "\n"), "\n"), cwd
+	// lines[:end] ends with the empty line the script printed before the
+	// report; joining puts back the newlines between lines, so the command's
+	// own output comes back byte for byte (including its last newline).
+	return strings.Join(lines[:end], "\n"), cwd
 }
 
 // developerNumberedLines renders content like `cat -n`: a right-aligned line

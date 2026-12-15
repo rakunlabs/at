@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"path"
 	"regexp"
@@ -60,6 +61,76 @@ type DeveloperSpaceConfig struct {
 	// microVM or Sysbox isolation, because dockerd needs privileges that would
 	// apply to the host in an ordinary container.
 	DockerInside bool `json:"docker_inside,omitempty"`
+	// MCPServers run inside the space (stdio) or listen on its loopback
+	// (http). Chats connects to them through the space itself, so no port is
+	// opened and nothing outside the space is reachable.
+	MCPServers []DeveloperMCPServer `json:"mcp_servers,omitempty"`
+}
+
+// DeveloperMCPServer is an MCP server that lives in a Developer Space.
+type DeveloperMCPServer struct {
+	// Name prefixes its tools (dev_mcp_<name>_<tool>) and identifies it.
+	Name string `json:"name"`
+	// Transport is "stdio" (AT starts Command in the space and talks over
+	// its stdin/stdout) or "http" (a Streamable HTTP server already
+	// listening on 127.0.0.1:Port inside the space).
+	Transport string   `json:"transport"`
+	Command   string   `json:"command,omitempty"`
+	Args      []string `json:"args,omitempty"`
+	// Project is the folder the command starts in ("" = /workspace).
+	Project string            `json:"project,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	Port    int               `json:"port,omitempty"`
+	Path    string            `json:"path,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+}
+
+var developerMCPNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,23}$`)
+
+// DeveloperMCPMaxServers bounds a space's list; each one is a process or a
+// connection per conversation.
+const DeveloperMCPMaxServers = 16
+
+func (m DeveloperMCPServer) Validate() error {
+	if !developerMCPNamePattern.MatchString(m.Name) || strings.Contains(m.Name, "__") {
+		return errors.New("MCP server name must be 1-24 lowercase letters, digits, '-' or single '_'")
+	}
+	switch m.Transport {
+	case "stdio":
+		if strings.TrimSpace(m.Command) == "" || strings.ContainsRune(m.Command, 0) {
+			return errors.New("a stdio MCP server needs a command")
+		}
+		if len(m.Args) > 64 {
+			return errors.New("too many arguments")
+		}
+		if m.Port != 0 || m.Path != "" || len(m.Headers) > 0 {
+			return errors.New("port, path and headers belong to http MCP servers")
+		}
+	case "http":
+		if m.Port < 1 || m.Port > 65535 {
+			return errors.New("an http MCP server needs its port inside the space (1-65535)")
+		}
+		if m.Path != "" && (!strings.HasPrefix(m.Path, "/") || strings.HasPrefix(m.Path, "//") || strings.ContainsAny(m.Path, " \r\n\x00")) {
+			return errors.New("path must start with a single /, e.g. /mcp")
+		}
+		if m.Command != "" || len(m.Args) > 0 {
+			return errors.New("command and args belong to stdio MCP servers")
+		}
+	default:
+		return errors.New(`transport must be "stdio" or "http"`)
+	}
+	if _, err := CleanDeveloperPath(m.Project); err != nil || strings.Contains(m.Project, "/") {
+		return errors.New("project must be a top-level folder of the space")
+	}
+	if len(m.Env) > 64 || len(m.Headers) > 32 {
+		return errors.New("too many environment variables or headers")
+	}
+	for k := range m.Env {
+		if k == "" || strings.ContainsAny(k, "=\x00") || strings.HasPrefix(k, "AT_") {
+			return fmt.Errorf("invalid environment variable name %q", k)
+		}
+	}
+	return nil
 }
 
 // DeveloperIsolationMicroVM gives a space its own kernel (Kata Containers).
@@ -70,6 +141,19 @@ const DeveloperIsolationMicroVM = "microvm"
 const DeveloperIsolationSysbox = "sysbox"
 
 func (c DeveloperSpaceConfig) Validate() error {
+	if len(c.MCPServers) > DeveloperMCPMaxServers {
+		return fmt.Errorf("a space can hold at most %d MCP servers", DeveloperMCPMaxServers)
+	}
+	seen := map[string]bool{}
+	for _, m := range c.MCPServers {
+		if err := m.Validate(); err != nil {
+			return fmt.Errorf("MCP server %q: %w", m.Name, err)
+		}
+		if seen[m.Name] {
+			return fmt.Errorf("two MCP servers are named %q", m.Name)
+		}
+		seen[m.Name] = true
+	}
 	switch c.Isolation {
 	case "", DeveloperIsolationMicroVM, DeveloperIsolationSysbox:
 	default:

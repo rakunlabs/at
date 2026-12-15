@@ -902,6 +902,13 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 				baseLLMTools = append(baseLLMTools, t)
 			}
 		}
+		// Tools of MCP servers inside the person's space.
+		mcpTools, _ := s.developerMCPToolsFor(ctx)
+		for _, t := range mcpTools {
+			if !taken[t.Name] {
+				baseLLMTools = append(baseLLMTools, t)
+			}
+		}
 	}
 	isClientTool := func(name string) bool {
 		for _, t := range clientTools {
@@ -1356,7 +1363,7 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 			// Check if this tool requires human confirmation. A channel run
 			// asks the person it acts for with a card in the channel.
 			approve := channelApproverFromContext(ctx)
-			developerCall := channelDeveloper != nil && isDeveloperTool(tc.Name)
+			developerCall := channelDeveloper != nil && (isDeveloperTool(tc.Name) || isDeveloperMCPTool(tc.Name))
 			if developerCall && channelDeveloper.needsApproval(tc.Name, tc.Arguments) {
 				// Developer Space commands always ask in a channel, whatever
 				// the agent's confirmation list says.

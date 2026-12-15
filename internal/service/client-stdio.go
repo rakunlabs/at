@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os/exec"
 	"sync"
@@ -38,6 +39,8 @@ type StdioMCPClient struct {
 	// so a subprocess that died on its own kept being handed out.
 	done    chan struct{}
 	waitErr error
+	// closer ends a process the client did not start (NewStreamMCPClient).
+	closer func() error
 }
 
 // NewStdioMCPClient starts a subprocess and performs the MCP initialize handshake.
@@ -103,6 +106,43 @@ func NewStdioMCPClient(ctx context.Context, command string, args []string, env m
 	return c, nil
 }
 
+// NewStreamMCPClient speaks MCP stdio framing over streams that belong to a
+// process started elsewhere — a command inside a Developer Space container or
+// on a connected computer. done is closed when that process has ended, and
+// closer ends it. The initialize handshake runs before it returns; on failure
+// the process is closed.
+func NewStreamMCPClient(ctx context.Context, name string, stdin io.Writer, stdout io.Reader, done <-chan struct{}, closer func() error) (*StdioMCPClient, error) {
+	c := &StdioMCPClient{
+		stdin:     stdin,
+		dec:       json.NewDecoder(stdout),
+		nextID:    1,
+		command:   name,
+		startedAt: time.Now(),
+		done:      make(chan struct{}),
+		closer:    closer,
+	}
+	go func() {
+		<-done
+		close(c.done)
+	}()
+	// A server that never answers must not hold the caller forever: the
+	// decoder blocks on stdout, which only the process ending unblocks.
+	initCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(initCtx, func() {
+		if ctx.Err() != nil {
+			_ = closer()
+		}
+	})
+	err := c.initialize(initCtx)
+	stop()
+	cancel()
+	if err != nil {
+		_ = closer()
+		return nil, err
+	}
+	return c, nil
+}
+
 func (c *StdioMCPClient) getNextID() int {
 	return int(atomic.AddInt32(&c.nextID, 1) - 1)
 }
@@ -111,6 +151,13 @@ func (c *StdioMCPClient) getNextID() int {
 func (c *StdioMCPClient) sendRequest(ctx context.Context, req MCPRequest) (*MCPResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// A stream client cannot be interrupted mid-read except by ending its
+	// process: a cancelled call (timeout, stopped turn) closes it, and the
+	// next use starts a fresh one.
+	if c.closer != nil {
+		stop := context.AfterFunc(ctx, func() { _ = c.closer() })
+		defer stop()
+	}
 
 	data, err := json.Marshal(req)
 	if err != nil {
@@ -265,6 +312,13 @@ func (c *StdioMCPClient) callTool(ctx context.Context, name string, arguments ma
 }
 
 func (c *StdioMCPClient) Close() error {
+	if c.closer != nil {
+		// Not under mu: a request blocked on the stream holds it, and
+		// closing the process is what unblocks that request.
+		err := c.closer()
+		<-c.done
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 

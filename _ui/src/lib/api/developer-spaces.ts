@@ -21,7 +21,26 @@ api.interceptors.request.use(config => {
   return config;
 });
 
-export interface DeveloperSpaceConfig { disable_formatter?: boolean; isolation?: '' | 'microvm' | 'sysbox'; docker_inside?: boolean }
+export interface DeveloperSpaceConfig { disable_formatter?: boolean; isolation?: '' | 'microvm' | 'sysbox'; docker_inside?: boolean; mcp_servers?: DeveloperMCPServer[] }
+
+/**
+ * An MCP server inside a Developer Space. "stdio": AT starts `command` in
+ * the space. "http": a server already listening on the space's 127.0.0.1.
+ * AT reaches both through the space itself, so no port is opened.
+ */
+export interface DeveloperMCPServer {
+  name: string;
+  transport: 'stdio' | 'http';
+  command?: string; args?: string[]; project?: string; env?: Record<string, string>;
+  port?: number; path?: string;
+  /** Values are never sent back; an empty value keeps the stored one. */
+  headers?: Record<string, string>;
+}
+
+export interface DeveloperMCPServerStatus extends DeveloperMCPServer {
+  tools: string[];
+  error?: string;
+}
 
 export const DEFAULT_DEVELOPER_IMAGE = 'debian:13.8-slim';
 
@@ -164,6 +183,19 @@ export async function checkoutDeveloperGit(project: string, branch: string, crea
 export async function pullDeveloperGit(project: string) { return (await api.post<{ output: string }>('/developer-space/git/pull', { project })).data; }
 export async function pushDeveloperGit(project: string, branch: string) { return (await api.post<{ branch: string; output: string }>('/developer-space/git/push', { project, branch, confirm: true })).data; }
 
+// ─── MCP servers inside the space ───
+
+/** With check, every server is started (or reached) and reports its tools. */
+export async function listDeveloperMCPServers(space = '', check = false) {
+  return (await api.get<{ servers: DeveloperMCPServerStatus[] }>('/developer-space/mcp-servers', { params: check ? { check: true } : undefined, headers: { 'X-AT-Developer-Space': space } })).data.servers;
+}
+export async function saveDeveloperMCPServer(server: DeveloperMCPServer, space = '', check = true) {
+  return (await api.put<{ servers: DeveloperMCPServerStatus[] }>('/developer-space/mcp-servers', server, { params: check ? { check: true } : undefined, headers: { 'X-AT-Developer-Space': space } })).data.servers;
+}
+export async function deleteDeveloperMCPServer(name: string, space = '') {
+  return (await api.delete<{ servers: DeveloperMCPServerStatus[] }>('/developer-space/mcp-servers', { params: { name }, headers: { 'X-AT-Developer-Space': space } })).data.servers;
+}
+
 // ─── Tools for Chats ───
 
 export interface DeveloperToolDef {
@@ -172,6 +204,8 @@ export interface DeveloperToolDef {
   confirm: boolean;
   /** The tool changes files and reports a diff. */
   edits: boolean;
+  /** The tool belongs to an MCP server inside the space. */
+  mcp?: boolean;
 }
 
 export interface DeveloperToolsInfo {
@@ -179,6 +213,8 @@ export interface DeveloperToolsInfo {
   space: { id?: string; name?: string; kind?: DeveloperSpace['kind']; status: DeveloperSpace['status']; execution_suspended: boolean; online?: boolean };
   /** How the system prompt should describe the space; empty for containers. */
   environment?: string;
+  /** The space's MCP servers and whether they answered. */
+  mcp_servers?: DeveloperMCPServerStatus[];
   /** The project's AGENTS.md (or CLAUDE.md) when a project was asked for and has one. */
   instructions?: DeveloperInstructions;
 }

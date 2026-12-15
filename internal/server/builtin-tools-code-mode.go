@@ -523,7 +523,7 @@ func (s *Server) codeModeSelectionProvider(selection codeModeSelection) service.
 		}
 		toolset, _, err := s.codeModeProvider(mcp, builtins, codeModeExcludedByName(), 0)(ctx)
 		return toolset, mcp.Close, err
-	}, selection.Developer, s.executeDeveloperTool)
+	}, selection.Developer, s.executeDeveloperTool, s.developerMCPToolList)
 }
 
 // mcpCodeModeCatalogLimit bounds the tool list written into the system prompt;

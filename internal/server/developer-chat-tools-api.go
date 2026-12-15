@@ -48,6 +48,19 @@ func (s *Server) DeveloperToolListAPI(w http.ResponseWriter, r *http.Request) {
 			out["instructions"] = in
 		}
 	}
+	// The space's MCP servers: their tools join the list, and a server that
+	// could not start is reported so the page can show why.
+	if len(space.Config.MCPServers) > 0 {
+		mcpTools, mcpServers := s.developerMCPToolsFor(ctx)
+		for _, tool := range mcpTools {
+			tools = append(tools, map[string]any{
+				"name": tool.Name, "description": tool.Description, "input_schema": tool.InputSchema,
+				"confirm": false, "edits": false, "mcp": true,
+			})
+		}
+		out["tools"] = tools
+		out["mcp_servers"] = mcpServers
+	}
 	httpResponseJSON(w, out, http.StatusOK)
 }
 
@@ -75,7 +88,7 @@ func (s *Server) DeveloperToolCallAPI(w http.ResponseWriter, r *http.Request) {
 		httpResponse(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if !isDeveloperTool(req.Name) {
+	if !isDeveloperTool(req.Name) && !isDeveloperMCPTool(req.Name) {
 		httpResponse(w, "unknown Developer Space tool", http.StatusBadRequest)
 		return
 	}

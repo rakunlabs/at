@@ -157,6 +157,20 @@ func developerToolProject(args map[string]any, fallback string) (string, error) 
 // executeDeveloperTool runs one Developer Space tool for the bound account.
 // The space must already be running: tools never start it, matching the page.
 func (s *Server) executeDeveloperTool(ctx context.Context, name string, args map[string]any, defaultProject string) (developerToolResult, error) {
+	if isDeveloperMCPTool(name) {
+		// A tool of an MCP server inside the space: its own result, no
+		// project, diff or formatter.
+		out, err := s.callDeveloperMCPTool(ctx, name, args)
+		var runtimeErr *developerRuntimeError
+		if errors.As(err, &runtimeErr) || errors.Is(err, service.ErrAccessDenied) || errors.Is(err, service.ErrExecutionDenied) {
+			return developerToolResult{}, err
+		}
+		result := developerToolResult{Output: out}
+		if err != nil {
+			result.Error = err.Error()
+		}
+		return result, nil
+	}
 	if !isDeveloperTool(name) {
 		return developerToolResult{}, fmt.Errorf("unknown Developer Space tool %q", name)
 	}
@@ -791,6 +805,6 @@ func developerToolsPromptFor(project, spaceLabel string, shell bool) string {
 	return "You have Developer Space tools (dev_*). They work in " + environment + ", currently on " + where +
 		"; pass project to address another one, and use dev_projects to list them. Use dev_clone to bring a Git repository in, " +
 		"dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, dev_lsp to check a change for errors or follow definitions and references, and dev_git_commit to commit. " +
-		"Commits are made as the user. " + commands +
+		"Commits are made as the user. Tools named dev_mcp_<server>__<tool> belong to MCP servers the user runs inside the space. " + commands +
 		" Pushing is not a tool: when work is ready, tell the user to push it from the Developer Spaces page."
 }

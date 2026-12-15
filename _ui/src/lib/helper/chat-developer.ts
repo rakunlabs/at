@@ -162,7 +162,7 @@ export function developerSystemPrompt(project: string, environment = ''): string
   return `You have Developer Space tools (dev_*). They work in ${environment || 'the user\'s own persistent Linux container'}, ` +
     `currently on ${where}; pass project to address another one, and use dev_projects to list them. ` +
     'Use dev_clone to bring a Git repository in, dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, ' +
-    'dev_lsp to check a change for errors or follow definitions and references, and dev_git_commit to commit. Commits are made as the user. The user approves each dev_bash command. ' +
+    'dev_lsp to check a change for errors or follow definitions and references, and dev_git_commit to commit. Commits are made as the user. Tools named dev_mcp_<server>__<tool> belong to MCP servers the user runs inside the space. The user approves each dev_bash command. ' +
     'dev_bash works like a terminal kept for this conversation: the directory and exported variables carry over between calls, so cd once and do not repeat it in every command; pass session for a separate tab. ' +
     'Pushing is not a tool: when work is ready, tell the user to push it from the Developer Spaces page.';
 }

@@ -44,7 +44,7 @@ func TestDeveloperShellSession(t *testing.T) {
 			run := func(session, command string) (string, int) {
 				cmd := exec.Command(shell, "-c", developerSessionScript)
 				cmd.Dir = filepath.Join(root, "proj")
-				cmd.Env = append(os.Environ(), "AT_USER_COMMAND="+command, "AT_SESSION="+session, "AT_SESSION_DIR="+filepath.Join(root, "shells"),
+				cmd.Env = append(developerTestEnv(), "AT_USER_COMMAND="+command, "AT_SESSION="+session, "AT_SESSION_DIR="+filepath.Join(root, "shells"),
 					// The real wrapper passes the whole script in a multi-line
 					// AT_COMMAND; a line filter on `export -p` left its tail in
 					// the saved file, and sourcing it made dash exit silently.
@@ -105,7 +105,7 @@ func TestDeveloperDefaultTerminal(t *testing.T) {
 		}
 		cmd := exec.Command("sh", "-c", developerSessionScript)
 		cmd.Dir = projectDir
-		env := append(os.Environ(), "AT_USER_COMMAND="+stringArg(args, "command"), "AT_SESSION="+session,
+		env := append(developerTestEnv(), "AT_USER_COMMAND="+stringArg(args, "command"), "AT_SESSION="+session,
 			"AT_SESSION_DIR="+filepath.Join(root, "shells", developerShellScope(ctx)), "AT_CWD_MARK="+developerCwdMark)
 		if boolArg(args, "reset") {
 			env = append(env, "AT_SESSION_RESET=1")
@@ -289,9 +289,10 @@ func TestDeveloperCommitUsesAccountIdentityInDocker(t *testing.T) {
 	ctx := context.Background()
 	s := &Server{containerManager: container.New()}
 	h := &developerRuntimeHandle{
-		space: &service.DeveloperSpace{},
-		scope: "test-developer-commit",
-		cfg:   container.Config{Enabled: true, Image: image, Network: true, KeepAlive: true, PersistentVolume: true, PidsLimit: 128, CapAdd: container.PackageManagerCapabilities},
+		manager: s.containerManager,
+		space:   &service.DeveloperSpace{},
+		scope:   "test-developer-commit",
+		cfg:     container.Config{Enabled: true, Image: image, Network: true, KeepAlive: true, PersistentVolume: true, PidsLimit: 128, CapAdd: container.PackageManagerCapabilities},
 	}
 	t.Cleanup(func() { _ = s.containerManager.RemoveScope(context.Background(), h.scope) })
 	if _, _, code, err := s.containerManager.ExecArgs(ctx, h.scope, h.cfg, "/workspace", nil, "sh", "-c",
@@ -348,15 +349,29 @@ func TestDeveloperBashTimeoutHasNoCeiling(t *testing.T) {
 func TestDeveloperSplitCwd(t *testing.T) {
 	m := developerCwdMark
 	for _, tc := range []struct{ in, out, cwd string }{
-		{"hello\n\n" + m + "/workspace/p/ui\n" + m + "root=\n", "hello", "/workspace/p/ui"},
+		{"hello\n\n" + m + "/workspace/p/ui\n" + m + "root=\n", "hello\n", "/workspace/p/ui"},
+		{"no newline\n" + m + "/workspace\n" + m + "root=\n", "no newline", "/workspace"},
 		{"\n" + m + "/home/me/at-workspace/code/app\n" + m + "root=/home/me/at-workspace/code\n", "", "/workspace/app"},
 		{"\n" + m + "/home/me/at-workspace/code\n" + m + "root=/home/me/at-workspace/code\n", "", "/workspace"},
 		{"no report", "no report", ""},
-		{m + "/fake printed by the command\nreal output\n\n" + m + "/workspace\n", m + "/fake printed by the command\nreal output", "/workspace"},
+		{m + "/fake printed by the command\nreal output\n\n" + m + "/workspace\n", m + "/fake printed by the command\nreal output\n", "/workspace"},
 	} {
 		out, cwd := developerSplitCwd(tc.in)
 		if out != tc.out || cwd != tc.cwd {
 			t.Errorf("developerSplitCwd(%q) = %q, %q; want %q, %q", tc.in, out, cwd, tc.out, tc.cwd)
 		}
 	}
+}
+
+// developerTestEnv is the test process's environment without AT_* values: a
+// test run from inside a Developer Space inherits the dev_bash wrapper's own
+// variables, which would otherwise leak into the scripts under test.
+func developerTestEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "AT_") {
+			env = append(env, kv)
+		}
+	}
+	return env
 }

@@ -86,6 +86,10 @@ func run(workspace string, argv []string, stdin io.Reader) (any, error) {
 		return nil, refuse("unknown operation")
 	}
 	op, rootArg, args := argv[0], argv[1], argv[2:]
+	// The HTTP relay addresses the space's loopback, not a path.
+	if op == "http" {
+		return relayHTTP(args, stdin)
+	}
 
 	ws, err := resolvePath(workspace, true)
 	if err != nil {

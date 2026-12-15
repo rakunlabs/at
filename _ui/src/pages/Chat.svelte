@@ -144,7 +144,8 @@
   import { X, Check, SquareTerminal, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight, CornerDownLeft } from 'lucide-svelte';
   import { onDestroy, untrack, tick } from 'svelte';
   import { push, router } from 'svelte-spa-router';
-  import { callDeveloperTool, listDeveloperSpaces, listDeveloperTools, type DeveloperInstructions, type DeveloperSpace, type DeveloperToolDef, type DeveloperToolsInfo } from '@/lib/api/developer-spaces';
+  import { callDeveloperTool, listDeveloperSpaces, listDeveloperTools, type DeveloperInstructions, type DeveloperMCPServerStatus, type DeveloperSpace, type DeveloperToolDef, type DeveloperToolsInfo } from '@/lib/api/developer-spaces';
+  import MCPServersPanel from '@/lib/components/developer/MCPServersPanel.svelte';
   import { DEVELOPER_MODES, developerApprovalFor, developerCallNeedsApproval, developerCommandRisk, developerInstructionsPrompt, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperMode, parseDeveloperResult, type DeveloperMode } from '@/lib/helper/chat-developer';
   import { developerFileLink } from '@/lib/helper/developer-space';
   import { FEATURE_DEVELOPER_SPACES } from '@/lib/api/features';
@@ -828,6 +829,8 @@
   let developerMode = $state<DeveloperMode>('ask');
   let developerToolDefs = $state<DeveloperToolDef[]>([]);
   let developerSpaceStatus = $state<DeveloperToolsInfo['space'] | null>(null);
+  /** The space's MCP servers as the last tool discovery found them. */
+  let developerMCPServers = $state<DeveloperMCPServerStatus[]>([]);
   /** The project's AGENTS.md/CLAUDE.md the system prompt carries, if any. */
   let developerInstructions = $state<DeveloperInstructions | null>(null);
   let developerToolsError = $state('');
@@ -3026,6 +3029,7 @@
           if (version !== toolDiscoveryVersion) return;
           developerToolDefs = info.tools;
           developerSpaceStatus = info.space;
+          developerMCPServers = info.mcp_servers ?? [];
           developerInstructions = info.instructions ?? null;
           developerToolsError = '';
           for (const tool of info.tools) {
@@ -6410,6 +6414,9 @@
                 </div>
               {/if}
               <p class="text-xs text-dark-text-muted">Background runs offer every Developer Space tool. A command that needs your approval pauses the run; it continues when you answer, from this or any other device. <a href="#/developer-spaces" class="underline underline-offset-2 hover:text-dark-text">Open Developer Spaces</a> to browse files, run a terminal or push.</p>
+              {#key developerSpace}
+                <MCPServersPanel space={developerSpace} reported={developerMCPServers} onchange={() => void discoverTools()} />
+              {/key}
             {/if}
           </div>
           {/if}

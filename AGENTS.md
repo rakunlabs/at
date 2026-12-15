@@ -4847,6 +4847,30 @@ Regressions: `internal/devmachine/devmachine_test.go` (real agent over
 httptest: exec, stdin, mapping, helper containment, PTY), store
 `TestDeveloperSpacesSeveralAndMachines`, `_ui/tests/developer-machines.test.mjs`.
 
+**MCP servers inside a space** (`config.mcp_servers`, `developer-mcp.go`,
+UI: Chats → Developer Space tab → *MCP servers in the space*). A server is
+`stdio` (AT starts `command args…` in the space through `sh -c 'PATH… exec
+"$@"'`, in `project`, with `env`, via `container.Manager.StartProcess`, and
+speaks MCP over its stdin/stdout with `service.NewStreamMCPClient`) or
+`http` (a Streamable HTTP server already listening on the space's
+`127.0.0.1:port/path`, reached by `developerHTTPRelay`, an http.RoundTripper
+that runs each request inside the space with the devfs `http` operation).
+The network path is always the space's own exec channel: no port is
+published, the relay dials only 127.0.0.1, never follows redirects and
+stops an SSE answer at its JSON-RPC response. It works the same for Docker,
+Kubernetes and connected computers. Clients are pooled per space+server
+(`developerMCPPool`: one start shared by concurrent callers, restarted when
+the definition changes or the process died, closed after 15 min idle or
+when the space stops/is deleted; a timed-out call ends the process).
+Tools are `dev_mcp_<server>__<tool>` (hash-shortened past 64 chars), routed
+by `executeDeveloperTool`, so the page, background runs, channels and code
+mode all get them; they need no approval. Header values are stored but
+never returned to the page. Routes: `GET/PUT/DELETE
+/api/v1/developer-space/mcp-servers` (`?check=true` starts and lists
+tools). Regressions: `TestDeveloperSpaceMCPServers` (real agent, stdio and
+SSE-answering http servers built from `testdata/mcpecho`), `TestHTTPRelay`,
+`TestStartProcessStreamsAndCounts`, `_ui/tests/developer-mcp.test.mjs`.
+
 **dev_bash keeps a terminal per conversation.** Without `session`, every call
 of a conversation (and project) shares one terminal: the working directory
 and exported variables carry over, so the model `cd`s once. State lives in

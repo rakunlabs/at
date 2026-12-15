@@ -1089,6 +1089,12 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 			for _, tool := range developerToolDefs {
 				add(tool, chatRunTool{kind: "developer"})
 			}
+			// Tools of MCP servers inside the space run through the same
+			// executor (dev_mcp_<server>__<tool>).
+			mcpTools, _ := s.developerMCPToolsFor(ctx)
+			for _, tool := range mcpTools {
+				add(tool, chatRunTool{kind: "developer"})
+			}
 			prompts = append(prompts, developerToolsPromptFor(setup.DeveloperProject, s.developerSpaceLabel(ctx), true))
 			if in := s.readDeveloperInstructions(ctx, setup.DeveloperProject); in != nil {
 				prompts = append(prompts, developerInstructionsPrompt(in))
@@ -1296,7 +1302,7 @@ func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, 
 				if s.channelDeveloperExec != nil {
 					exec = s.channelDeveloperExec
 				}
-				provider = withDeveloperCodeMode(provider, &codeModeDeveloper{Project: c.developerProject, Space: c.developerSpace, Mode: c.developerMode, Approvals: c.developerApprovals}, exec)
+				provider = withDeveloperCodeMode(provider, &codeModeDeveloper{Project: c.developerProject, Space: c.developerSpace, Mode: c.developerMode, Approvals: c.developerApprovals}, exec, s.developerMCPToolList)
 			}
 			toolCtx = service.ContextWithCodeModeTools(toolCtx, provider)
 		}

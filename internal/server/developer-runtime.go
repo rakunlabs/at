@@ -130,6 +130,8 @@ type developerRuntimeHandle struct {
 	// manager runs the space: the server's sandbox manager for a container
 	// space, the computer's manager for a machine space.
 	manager *container.Manager
+	// machineOS is the computer's OS for a machine space ("" otherwise).
+	machineOS string
 }
 
 // developerSpaceKey carries the space a request or a Chats turn works in.
@@ -229,7 +231,11 @@ func (s *Server) openDeveloperRuntime(ctx context.Context, control bool) (*devel
 		return nil, bound, err
 	}
 	if space.IsMachine() {
-		return &developerRuntimeHandle{store: store, space: space, cfg: developerMachineConfig(space), scope: developerContainerScope(space), manager: manager}, bound, nil
+		h := &developerRuntimeHandle{store: store, space: space, cfg: developerMachineConfig(space), scope: developerContainerScope(space), manager: manager}
+		if session, ok := s.developerMachines.Session(space.MachineID); ok {
+			h.machineOS = session.Hello.OS
+		}
+		return h, bound, nil
 	}
 	home, err := s.loadDeveloperHome(bound, space.OwnerUserID)
 	if err != nil {
@@ -299,6 +305,11 @@ func (s *Server) UpdateDeveloperSpaceAPI(w http.ResponseWriter, r *http.Request)
 	}
 	req.ID, req.WorkspaceID, req.OwnerUserID, req.Name = current.ID, current.WorkspaceID, current.OwnerUserID, current.Name
 	req.Kind, req.MachineID, req.RootPath, req.IsDefault = current.Kind, current.MachineID, current.RootPath, current.IsDefault
+	// MCP servers have their own routes; a settings save that does not
+	// mention them keeps them.
+	if req.Config.MCPServers == nil {
+		req.Config.MCPServers = current.Config.MCPServers
+	}
 	if err := req.Validate(); err != nil {
 		httpResponse(w, err.Error(), http.StatusBadRequest)
 		return
@@ -367,6 +378,7 @@ func (s *Server) deleteDeveloperSpace(w http.ResponseWriter, r *http.Request, st
 		httpResponse(w, "container runtime unavailable; space retained", http.StatusServiceUnavailable)
 		return
 	}
+	s.developerMCP.dropSpace(space.ID)
 	// A machine space on a server without computer support has nothing
 	// running, so only its record is removed.
 	if manager != nil {
@@ -427,6 +439,7 @@ func (s *Server) StopDeveloperSpaceAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer finish(true) //nolint:errcheck
+	s.developerMCP.dropSpace(h.space.ID)
 	if err := h.manager.StopContainer(r.Context(), h.scope); err != nil {
 		httpResponse(w, fmt.Sprintf("could not stop the space: %v", err), http.StatusInternalServerError)
 		return
