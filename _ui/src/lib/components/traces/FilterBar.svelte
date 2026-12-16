@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Plus, X } from 'lucide-svelte';
   import type { TraceFacets } from '@/lib/api/traces';
-  import { type TraceFilters, type FilterChip, filterChips, removeChip } from '@/lib/helper/trace-view';
+  import { type TraceFilters, type FilterChip, filterChips, removeChip, traceUserLabel } from '@/lib/helper/trace-view';
 
   interface Props {
     filters: TraceFilters;
@@ -37,12 +37,14 @@
   let status = $state<'error' | 'ok'>('error');
   let menu = $state<HTMLDivElement | null>(null);
 
-  const chips = $derived(filterChips(filters));
+  const userLabels = $derived(facets?.user_labels || {});
+  const optionLabel = (o: string) => (field?.key === 'user_id' ? traceUserLabel(o, userLabels) : o);
+  const chips = $derived(filterChips(filters, userLabels));
   const suggestions = $derived.by(() => {
     if (!field?.options) return [];
     const q = value.trim().toLowerCase();
     const current = (filters as any)[field.key] as string[] | undefined;
-    return field.options().filter((o) => (!q || o.toLowerCase().includes(q)) && !(current || []).includes(o)).slice(0, 40);
+    return field.options().filter((o) => (!q || o.toLowerCase().includes(q) || optionLabel(o).toLowerCase().includes(q)) && !(current || []).includes(o)).slice(0, 40);
   });
 
   function pick(f: Field) {
@@ -136,7 +138,7 @@
               {#if suggestions.length}
                 <ul class="max-h-40 overflow-y-auto border border-dark-border">
                   {#each suggestions as s}
-                    <li><button type="button" onclick={() => (field?.kind === 'score' ? (value = s) : apply(s))} class="w-full truncate px-2 py-1 text-left font-mono text-[11px] text-dark-text-secondary hover:bg-dark-elevated">{s}</button></li>
+                    <li><button type="button" onclick={() => (field?.kind === 'score' ? (value = s) : apply(s))} title={s} class="w-full truncate px-2 py-1 text-left font-mono text-[11px] text-dark-text-secondary hover:bg-dark-elevated">{optionLabel(s)}</button></li>
                   {/each}
                 </ul>
               {/if}

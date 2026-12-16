@@ -739,7 +739,58 @@ func (p *Postgres) GetTraceFacets(ctx context.Context, from time.Time) (*service
 	if facets.ScoreNames, err = distinct(p.tableTraceScores.GetTable()+" s", "name", "s", "created_at"); err != nil {
 		return nil, err
 	}
+	if facets.UserLabels, err = p.traceUserLabels(ctx, facets.UserIDs); err != nil {
+		return nil, err
+	}
 	return facets, nil
+}
+
+// traceUserLabels names the accounts behind the user facet. Only IDs already
+// present in the caller's scoped observations are resolved, so this never
+// exposes the installation's account directory. Emails are not used: the
+// trace list is visible to every workspace reader.
+func (p *Postgres) traceUserLabels(ctx context.Context, ids []string) (map[string]string, error) {
+	labels := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return labels, nil
+	}
+	var rows []struct {
+		ID       string `db:"id"`
+		Username string `db:"username"`
+	}
+	if err := p.goqu.From(p.tableAuthUsers).Select("id", "username").Where(goqu.I("id").In(ids)).ScanStructsContext(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("list trace user labels: %w", err)
+	}
+	identities, err := p.ListAuthUserIdentities(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if label := traceUserLabel(row.Username, identities[row.ID]); label != "" && label != row.ID {
+			labels[row.ID] = label
+		}
+	}
+	return labels, nil
+}
+
+// traceUserLabel prefers the handle the identity provider reports, then the
+// display name, then the local username unless it is the generated
+// `external-<ulid>` name, which identifies nobody.
+func traceUserLabel(username string, identities []service.AuthUserIdentity) string {
+	for _, l := range identities {
+		if l.Username != "" {
+			return l.Username
+		}
+	}
+	for _, l := range identities {
+		if l.DisplayName != "" {
+			return l.DisplayName
+		}
+	}
+	if strings.HasPrefix(username, "external-") {
+		return ""
+	}
+	return username
 }
 
 // traceExists reports the workspace holding traceID (and, when given, that

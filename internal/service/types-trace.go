@@ -155,6 +155,9 @@ type TraceFacets struct {
 	UserIDs      []string `json:"user_ids"`
 	EndUsers     []string `json:"end_users"`
 	ScoreNames   []string `json:"score_names"`
+	// UserLabels names the accounts in UserIDs (provider username, display
+	// name or local username). IDs without a readable name are left out.
+	UserLabels map[string]string `json:"user_labels"`
 }
 
 // Score data types and sources.

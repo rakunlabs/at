@@ -503,9 +503,11 @@ const chipNames: Record<string, string> = {
 };
 
 /** Active filters as removable chips (search, time and sort are separate controls). */
-export function filterChips(f: TraceFilters): FilterChip[] {
+export function filterChips(f: TraceFilters, userLabels: Record<string, string> = {}): FilterChip[] {
   const chips: FilterChip[] = [];
-  for (const key of listFilterKeys) for (const value of f[key]) chips.push({ key, value, label: `${chipNames[key]}: ${value}` });
+  for (const key of listFilterKeys) {
+    for (const value of f[key]) chips.push({ key, value, label: `${chipNames[key]}: ${key === 'user_id' ? traceUserLabel(value, userLabels) : value}` });
+  }
   if (f.status) chips.push({ key: 'status', label: f.status === 'error' ? 'Has errors' : 'No errors' });
   const range = (key: string, label: string, min: string, max: string, unit: (v: string) => string) => {
     if (min && max) chips.push({ key, label: `${unit(min)} ≤ ${label} ≤ ${unit(max)}` });
@@ -542,6 +544,28 @@ export function removeChip(f: TraceFilters, chip: FilterChip): TraceFilters {
     next.bookmarked = false;
   }
   return next;
+}
+
+/** A readable name for an account ID: its known label, else a shortened ID. */
+export function traceUserLabel(id: string | undefined, labels: Record<string, string> = {}): string {
+  if (!id) return '';
+  return (Object.hasOwn(labels, id) && labels[id]) || (id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id);
+}
+
+/**
+ * Options for the toolbar user picker: the signed-in account first (as "Me"),
+ * then the other accounts seen in the window sorted by label. A selected ID
+ * the facets no longer list is kept so the control never hides an active
+ * filter.
+ */
+export function traceUserOptions(ids: string[], labels: Record<string, string>, me = '', selected: string[] = []): { value: string; label: string }[] {
+  const all = Array.from(new Set([...ids, ...selected].filter(Boolean)));
+  const others = all
+    .filter((id) => id !== me)
+    .map((id) => ({ value: id, label: traceUserLabel(id, labels) }))
+    .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }));
+  const myLabel = Object.hasOwn(labels, me) ? labels[me] : '';
+  return me ? [{ value: me, label: myLabel ? `Me (${myLabel})` : 'Me' }, ...others] : others;
 }
 
 // ─── Formatting ───
@@ -603,4 +627,12 @@ export const timePresets = [
 export function presetFrom(key: string, now = Date.now()): string {
   const preset = timePresets.find((p) => p.key === key);
   return preset ? new Date(now - preset.ms).toISOString() : '';
+}
+
+/** Converts local date/time fields to the API's inclusive-from, exclusive-to window. */
+export function parseTraceTimeRange(from: string, to: string): { from: string; to: string } | null {
+  const start = new Date(from);
+  const end = new Date(to);
+  if (!(start.getTime() < end.getTime())) return null;
+  return { from: start.toISOString(), to: end.toISOString() };
 }

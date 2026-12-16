@@ -146,6 +146,9 @@ func TestTraceExplorerPostgres(t *testing.T) {
 	if err != nil || len(facets.Models) != 2 || len(facets.Tags) != 3 || len(facets.ScoreNames) != 1 {
 		t.Fatalf("facets: %+v %v", facets, err)
 	}
+	if len(facets.UserIDs) != 1 || facets.UserLabels[admin.ID] != admin.Username {
+		t.Fatalf("user facet labels: %+v", facets)
+	}
 
 	// Another workspace sees none of it.
 	other, err := p.CreateWorkspace(ctx, "Beta", admin.ID)

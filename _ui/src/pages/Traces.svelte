@@ -1,8 +1,10 @@
 <script lang="ts">
   import { untrack, onDestroy } from 'svelte';
   import { router, push, replace } from 'svelte-spa-router';
-  import { Activity, RefreshCw, Search, MessagesSquare, ListTree, Sparkles } from 'lucide-svelte';
+  import { Activity, RefreshCw, Search, MessagesSquare, ListTree, Sparkles, User } from 'lucide-svelte';
   import { storeNavbar } from '@/lib/store/store.svelte';
+  import { storeAuth } from '@/lib/store/auth.svelte';
+  import { formatDateTimeInput } from '@/lib/helper/format';
   import FilterBar from '@/lib/components/traces/FilterBar.svelte';
   import TraceTable from '@/lib/components/traces/TraceTable.svelte';
   import TraceDetailView from '@/lib/components/traces/TraceDetailView.svelte';
@@ -14,7 +16,8 @@
   import { listLLMCalls, type LLMCall } from '@/lib/api/llm-calls';
   import {
     type TraceFilters, filtersFromQuery, filtersToQuery, filtersToParams, timePresets, presetFrom,
-    formatDurationMs, formatTokens, formatCost, observationType, observationLabel, isErrorObservation, formatTraceTime } from '@/lib/helper/trace-view';
+    formatDurationMs, formatTokens, formatCost, observationType, observationLabel, isErrorObservation, formatTraceTime,
+    traceUserLabel, traceUserOptions, parseTraceTimeRange } from '@/lib/helper/trace-view';
 
   storeNavbar.title = 'Traces';
 
@@ -28,7 +31,11 @@
   const tab = $derived<Tab>((query.get('tab') as Tab) || 'traces');
   const observationID = $derived(query.get('obs') || '');
   const filters = $derived(filtersFromQuery(query));
-  const range = $derived(query.get('range') || (filters.from ? 'custom' : '24h'));
+  const range = $derived(query.get('range') || (filters.from || filters.to ? 'custom' : '24h'));
+  let editingRange = $state(false);
+  let draftFrom = $state('');
+  let draftTo = $state('');
+  let rangeError = $state('');
   const offset = $derived(Math.max(Number(query.get('offset')) || 0, 0));
   let limit = $state(Number(localStorage.getItem('at.traces.limit')) || 50);
   let pageLimit = $state(untrack(() => limit));
@@ -87,6 +94,7 @@
         if (filters.model.length) p['model[in]'] = filters.model.join(',');
         if (filters.source.length) p['source[in]'] = filters.source.join(',');
         if (filters.task_id.length) p['task_id[in]'] = filters.task_id.join(',');
+        if (filters.user_id.length) p['user_id[in]'] = filters.user_id.join(',');
         if (filters.status) p.status = filters.status;
         if (filters.min_latency_ms) p['latency_ms[gte]'] = filters.min_latency_ms;
         // Usage drill-downs: one provider / error code (Generations only).
@@ -147,7 +155,29 @@
     setQuery({ tab: next === 'traces' ? null : next, offset: null });
   }
   function setRange(key: string) {
+    if (key === 'custom') {
+      editRange();
+      return;
+    }
+    editingRange = false;
     setQuery({ range: key === '24h' ? null : key, from: null, to: null, offset: null });
+  }
+  function editRange() {
+    const now = Date.now();
+    draftFrom = formatDateTimeInput(windowFrom() || presetFrom('24h', now));
+    draftTo = formatDateTimeInput(filters.to || new Date(now));
+    rangeError = '';
+    editingRange = true;
+  }
+  function applyRange(e: SubmitEvent) {
+    e.preventDefault();
+    const bounds = parseTraceTimeRange(draftFrom, draftTo);
+    if (!bounds) {
+      rangeError = 'Start must be before end.';
+      return;
+    }
+    editingRange = false;
+    setQuery({ ...bounds, range: 'custom', offset: null });
   }
   function onSearch(e: Event) {
     e.preventDefault();
@@ -190,6 +220,18 @@
   }
   function selectObservation(id: string) {
     setQuery({ obs: id }, true);
+  }
+  // Toolbar user picker: one account, or every account. Several accounts
+  // chosen through Add filter show as "N users" until one is picked here.
+  const userLabels = $derived(facets?.user_labels || {});
+  const userOptions = $derived(traceUserOptions(facets?.user_ids || [], userLabels, storeAuth.identity?.subject || '', filters.user_id));
+  const userValue = $derived(filters.user_id.length === 1 ? filters.user_id[0] : filters.user_id.length ? '__many' : '');
+  function setUser(value: string) {
+    if (value === '__many') return;
+    applyFilters({ ...filters, user_id: value ? [value] : [] });
+  }
+  function filterByUser(id: string) {
+    if (id && (filters.user_id.length !== 1 || filters.user_id[0] !== id)) setUser(id);
   }
   function traceLink(id: string, obs?: string): string {
     return `#/traces/${encodeURIComponent(id)}${obs ? `?obs=${encodeURIComponent(obs)}` : ''}`;
@@ -239,17 +281,45 @@
           <Search size={12} class="text-dark-text-muted" />
           <input bind:value={search} placeholder={tab === 'sessions' ? 'Search sessions…' : tab === 'generations' ? 'Trace ID…' : 'Search ID, name, input…'} class="w-52 bg-transparent px-1.5 py-1 text-xs outline-none text-dark-text" aria-label="Search" />
         </form>
-        <select value={range} onchange={(e) => setRange((e.target as HTMLSelectElement).value)} class="border px-2 py-1 text-xs border-dark-border-subtle bg-dark-elevated text-dark-text-secondary" aria-label="Time range">
+        <label class={['flex items-center border pl-1.5 bg-dark-elevated', filters.user_id.length ? 'border-dark-text-muted' : 'border-dark-border-subtle']} title="Filter by user">
+          <User size={12} class={filters.user_id.length ? 'text-dark-text' : 'text-dark-text-muted'} />
+          <select value={userValue} onchange={(e) => setUser((e.target as HTMLSelectElement).value)} class="max-w-44 bg-transparent px-1 py-1 text-xs outline-none text-dark-text-secondary" aria-label="User">
+            <option value="">All users</option>
+            {#if userValue === '__many'}<option value="__many">{filters.user_id.length} users</option>{/if}
+            {#each userOptions as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+          </select>
+        </label>
+        <select value={editingRange ? 'custom' : range} onchange={(e) => setRange(e.currentTarget.value)} class="border px-2 py-1 text-xs border-dark-border-subtle bg-dark-elevated text-dark-text-secondary" aria-label="Time range">
           {#each timePresets as p}<option value={p.key}>{p.label}</option>{/each}
           <option value="all">All time</option>
-          {#if range === 'custom'}<option value="custom">Custom</option>{/if}
+          <option value="custom">Custom range…</option>
         </select>
+        {#if range === 'custom' && !editingRange}
+          <button type="button" class="border px-2 py-1 text-xs border-dark-border-subtle text-dark-text-secondary hover:bg-dark-elevated" onclick={editRange} title="Edit custom time range">
+            {formatDateTimeInput(filters.from).replace('T', ' ') || 'Any start'} → {formatDateTimeInput(filters.to).replace('T', ' ') || 'Any end'}
+          </button>
+        {/if}
         <label class="flex items-center gap-1 text-xs text-dark-text-secondary" title="Refresh every 10 seconds">
           <input type="checkbox" bind:checked={live} /> Live
         </label>
         <button onclick={() => load()} class="border p-1 border-dark-border-subtle text-dark-text-muted hover:bg-dark-elevated" title="Refresh"><RefreshCw size={13} class={loading ? 'animate-spin motion-reduce:animate-none' : ''} /></button>
       </div>
     </div>
+
+    {#if editingRange}
+      <form class="mb-2 flex flex-wrap items-end gap-2 border p-2 text-xs border-dark-border-subtle bg-dark-surface" onsubmit={applyRange} aria-label="Custom time range">
+        <label class="flex flex-col gap-1 text-dark-text-secondary">Start
+          <input type="datetime-local" required bind:value={draftFrom} class="border px-2 py-1 border-dark-border-subtle bg-dark-elevated text-dark-text" />
+        </label>
+        <label class="flex flex-col gap-1 text-dark-text-secondary">End
+          <input type="datetime-local" required bind:value={draftTo} class="border px-2 py-1 border-dark-border-subtle bg-dark-elevated text-dark-text" />
+        </label>
+        <button type="submit" class="border px-2 py-1 border-dark-text bg-dark-text text-dark-base">Apply</button>
+        <button type="button" class="border px-2 py-1 border-dark-border-subtle text-dark-text-secondary hover:bg-dark-elevated" onclick={() => (editingRange = false)}>Cancel</button>
+        <span class="self-center text-dark-text-muted">Local time</span>
+        {#if rangeError}<span role="alert" class="self-center text-red-400">{rangeError}</span>{/if}
+      </form>
+    {/if}
 
     {#if tab !== 'sessions'}
       <div class="mb-2 flex flex-wrap items-center gap-1.5">
@@ -266,7 +336,7 @@
 
     <div class="min-h-0 flex-1">
       {#if tab === 'traces'}
-        <TraceTable {traces} {loading} {error} sort={filters.sort || 'started_at'} order={filters.order} onsort={onSort} onopen={(t) => openTrace(t.trace_id)} onretry={load} />
+        <TraceTable {traces} {loading} {error} {userLabels} sort={filters.sort || 'started_at'} order={filters.order} onsort={onSort} onopen={(t) => openTrace(t.trace_id)} onretry={load} onfilteruser={filterByUser} />
       {:else if tab === 'sessions'}
         <div class="max-h-[calc(100vh-13rem)] overflow-auto border border-dark-border bg-dark-surface">
           <table class="w-full text-xs">
@@ -287,7 +357,7 @@
                 <tr tabindex="0" class="cursor-pointer border-b focus:bg-dark-elevated focus:outline-none border-dark-border/60 hover:bg-dark-elevated/60" onclick={() => openSession(s.session_id, s.token_id || '')} onkeydown={(e) => e.key === 'Enter' && openSession(s.session_id, s.token_id || '')}>
                   <td class="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] text-dark-text-muted">{formatTraceTime(s.ended_at)}</td>
                   <td class="max-w-64 px-2.5 py-1.5"><div class="truncate font-mono text-dark-text" title={s.session_id}>{s.session_id}</div>{#if s.name}<div class="truncate text-[11px] text-dark-text-muted">{s.name}</div>{/if}</td>
-                  <td class="max-w-32 truncate px-2.5 py-1.5 font-mono text-[11px] text-dark-text-muted">{s.end_user || s.user_id || '–'}</td>
+                  <td class="max-w-32 truncate px-2.5 py-1.5 font-mono text-[11px] text-dark-text-muted" title={s.end_user || s.user_id}>{s.end_user || traceUserLabel(s.user_id, userLabels) || '–'}</td>
                   <td class="px-2.5 py-1.5 font-mono text-[11px] text-dark-text-muted">{s.sources.join(', ')}</td>
                   <td class="px-2.5 py-1.5 text-right font-mono">{s.trace_count}</td>
                   <td class="whitespace-nowrap px-2.5 py-1.5 text-right font-mono">{formatDurationMs(Date.parse(s.ended_at) - Date.parse(s.started_at))}</td>

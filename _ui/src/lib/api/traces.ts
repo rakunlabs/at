@@ -86,6 +86,8 @@ export interface TraceFacets {
   user_ids: string[];
   end_users: string[];
   score_names: string[];
+  /** Readable names for user_ids; IDs without one are absent. */
+  user_labels?: Record<string, string>;
 }
 
 /** Query parameters accepted by GET /traces (all optional). */

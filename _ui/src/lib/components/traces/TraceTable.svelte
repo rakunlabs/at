@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ArrowDown, ArrowUp, Bookmark, Columns3 } from 'lucide-svelte';
   import type { TraceSummary } from '@/lib/api/traces';
-  import { formatDurationMs, formatTokens, formatCost, formatScore, formatTraceTime } from '@/lib/helper/trace-view';
+  import { formatDurationMs, formatTokens, formatCost, formatScore, formatTraceTime, traceUserLabel } from '@/lib/helper/trace-view';
 
   interface Props {
     traces: TraceSummary[];
@@ -12,8 +12,12 @@
     onsort: (field: string) => void;
     onopen: (trace: TraceSummary) => void;
     onretry: () => void;
+    /** Readable names for account IDs (facets.user_labels). */
+    userLabels?: Record<string, string>;
+    /** Adds a user filter; the user cell becomes a link when set. */
+    onfilteruser?: (userID: string) => void;
   }
-  let { traces, loading, error, sort, order, onsort, onopen, onretry }: Props = $props();
+  let { traces, loading, error, sort, order, onsort, onopen, onretry, userLabels = {}, onfilteruser }: Props = $props();
 
   type Column = { key: string; label: string; sort?: string; align?: 'right'; default: boolean };
   const columns: Column[] = [
@@ -62,6 +66,7 @@
   }
   // Keyboard: Enter on a focused row opens it.
   function rowKey(e: KeyboardEvent, t: TraceSummary) {
+    if (e.target !== e.currentTarget) return;
     if (e.key === 'Enter') onopen(t);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
@@ -122,7 +127,11 @@
               {:else if c.key === 'output'}
                 <td class="max-w-56 px-2.5 py-1.5 text-dark-text-secondary"><span class="line-clamp-1 break-all" title={t.output}>{clip(t.output) || '–'}</span></td>
               {:else if c.key === 'user'}
-                <td class="max-w-32 truncate px-2.5 py-1.5 font-mono text-[11px] text-dark-text-muted" title={t.end_user || t.user_id}>{t.end_user || shortID(t.user_id) || '–'}</td>
+                <td class="max-w-32 truncate px-2.5 py-1.5 font-mono text-[11px] text-dark-text-muted" title={[t.end_user, t.user_id].filter(Boolean).join(' · ')}>
+                  {#if t.end_user}{t.end_user}
+                  {:else if t.user_id && onfilteruser}<button class="max-w-full truncate hover:underline hover:text-dark-text" title={`Show only ${traceUserLabel(t.user_id, userLabels)}`} onclick={(e) => { e.stopPropagation(); onfilteruser(t.user_id!); }}>{traceUserLabel(t.user_id, userLabels)}</button>
+                  {:else}{traceUserLabel(t.user_id, userLabels) || '–'}{/if}
+                </td>
               {:else if c.key === 'session'}
                 <td class="max-w-32 truncate px-2.5 py-1.5 font-mono text-[11px] text-dark-text-muted" title={t.session_id}>{shortID(t.session_id) || '–'}</td>
               {:else if c.key === 'source'}

@@ -127,6 +127,32 @@ test('filters round-trip through the URL and render removable chips', () => {
   assert.equal(t.filtersFromQuery(new URLSearchParams('status=maybe')).status, '');
 });
 
+test('user filter labels and toolbar options', () => {
+  const labels = { u1: 'ada', u2: 'Bob' };
+  const f = t.filtersFromQuery(new URLSearchParams('user_id=u2,01HZZZZZZZZZZZZZZZZZZZZZZZ'));
+  assert.deepEqual(t.filterChips(f, labels).map((c) => c.label), ['User: Bob', 'User: 01HZZZZZ…ZZZZ']);
+  assert.equal(t.traceUserLabel('u1', labels), 'ada');
+  assert.equal(t.traceUserLabel('', labels), '');
+  const options = t.traceUserOptions(['u2', 'u1', 'u3'], labels, 'u1', ['gone']);
+  assert.deepEqual(options.map((o) => o.value), ['u1', 'u2', 'gone', 'u3']);
+  assert.equal(options[0].label, 'Me (ada)');
+  assert.deepEqual(t.traceUserOptions(['u1'], {}, '').map((o) => o.label), ['u1']);
+});
+
+test('custom trace range serializes local bounds as UTC and rejects invalid windows', () => {
+  const from = '2026-09-01T10:00';
+  const to = '2026-09-01T11:30';
+  const bounds = { from: new Date(2026, 8, 1, 10).toISOString(), to: new Date(2026, 8, 1, 11, 30).toISOString() };
+  assert.deepEqual(t.parseTraceTimeRange(from, to), bounds);
+  const filters = t.filtersFromQuery(new URLSearchParams({ ...bounds, range: 'custom', user_id: 'u1' }));
+  assert.equal(t.filtersToParams(filters).from, bounds.from);
+  assert.equal(t.filtersToParams(filters).to, bounds.to);
+  assert.deepEqual(filters.user_id, ['u1']);
+  for (const [a, b] of [[to, from], [from, from], ['', to], [from, 'invalid']]) {
+    assert.equal(t.parseTraceTimeRange(a, b), null);
+  }
+});
+
 test('formatting', () => {
   assert.equal(t.formatDurationMs(420), '420ms');
   assert.equal(t.formatDurationMs(4820), '4.82s');
