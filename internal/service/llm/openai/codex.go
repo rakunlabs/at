@@ -23,7 +23,7 @@ const CodexDefaultResponsesURL = "https://chatgpt.com/backend-api/codex/response
 
 // The model catalog filters by Codex protocol client version, not AT's release
 // number. Keep this aligned with the supported upstream Codex contract.
-const CodexClientVersion = "0.177.3"
+const CodexClientVersion = "0.178.0"
 
 // Selecting ChatGPT auth on the ordinary OpenAI preset must not send Codex
 // credentials to the API-key /v1/chat/completions endpoint. Custom relays remain
@@ -191,26 +191,7 @@ func (p *CodexProvider) Chat(ctx context.Context, model string, messages []servi
 		return nil, err
 	}
 
-	response := &service.LLMResponse{Header: headers}
-	for chunk := range stream {
-		if chunk.Error != nil {
-			return nil, chunk.Error
-		}
-		response.Content += chunk.Content
-		response.ReasoningContent += chunk.ReasoningContent
-		response.ToolCalls = append(response.ToolCalls, chunk.ToolCalls...)
-		if chunk.Usage != nil {
-			response.Usage = *chunk.Usage
-		}
-		if chunk.FinishReason != "" {
-			response.FinishReason = chunk.FinishReason
-		}
-	}
-	if response.FinishReason == "" {
-		return nil, fmt.Errorf("stream from Codex closed without response.completed")
-	}
-	response.Finished = response.FinishReason != "tool_calls"
-	return response, nil
+	return collectResponsesStream(stream, headers, codexStreamLabel)
 }
 
 // ChatStream implements service.LLMStreamProvider using the Responses SSE protocol.
@@ -383,19 +364,23 @@ func codexErrorDetails(body []byte) (message, code, param string) {
 }
 
 func codexHTTPError(resp *http.Response, body []byte) error {
+	return responsesHTTPError(resp, body, codexStreamLabel)
+}
+
+func responsesHTTPError(resp *http.Response, body []byte, label responsesLabel) error {
 	message, code, param := codexErrorDetails(body)
-	underlying := fmt.Errorf("API for Codex returned status %d: %s", resp.StatusCode, message)
+	underlying := fmt.Errorf("API for %s returned status %d: %s", label.name, resp.StatusCode, message)
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return &service.RateLimitError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: common.ParseRetryAfter(resp.Header),
-			Provider:   "openai-codex",
+			Provider:   label.provider,
 			Message:    message,
 			Underlying: underlying,
 		}
 	}
 	return &service.UpstreamError{
-		Provider:   "openai-codex",
+		Provider:   label.provider,
 		StatusCode: resp.StatusCode,
 		Code:       code,
 		Param:      param,
@@ -445,9 +430,27 @@ type codexCompletedResponse struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
+	IncompleteDetails *struct {
+		Reason string `json:"reason"`
+	} `json:"incomplete_details"`
 }
 
 func (p *CodexProvider) readCodexStream(resp *http.Response, ch chan<- service.StreamChunk, release func()) {
+	readResponsesStream(resp, ch, release, codexStreamLabel)
+}
+
+// responsesLabel names a Responses endpoint in errors: name for people,
+// provider for typed errors.
+type responsesLabel struct {
+	name     string
+	provider string
+}
+
+var codexStreamLabel = responsesLabel{name: "Codex", provider: "openai-codex"}
+
+// readResponsesStream converts a Responses API SSE stream into stream chunks.
+// It serves the ChatGPT Codex backend, the OpenAI API and GitHub Copilot.
+func readResponsesStream(resp *http.Response, ch chan<- service.StreamChunk, release func(), label responsesLabel) {
 	defer close(ch)
 	defer resp.Body.Close() //nolint:errcheck
 	defer release()
@@ -481,7 +484,7 @@ func (p *CodexProvider) readCodexStream(resp *http.Response, ch chan<- service.S
 		}
 		var event codexSSEEvent
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
-			ch <- service.StreamChunk{Error: fmt.Errorf("parse Codex SSE event: %w", err)}
+			ch <- service.StreamChunk{Error: fmt.Errorf("parse %s SSE event: %w", label.name, err)}
 			return
 		}
 
@@ -515,7 +518,7 @@ func (p *CodexProvider) readCodexStream(resp *http.Response, ch chan<- service.S
 		case "response.output_item.done":
 			var item codexResponseItem
 			if err := json.Unmarshal(event.Item, &item); err != nil {
-				ch <- service.StreamChunk{Error: fmt.Errorf("parse Codex output item: %w", err)}
+				ch <- service.StreamChunk{Error: fmt.Errorf("parse %s output item: %w", label.name, err)}
 				return
 			}
 			switch item.Type {
@@ -526,7 +529,7 @@ func (p *CodexProvider) readCodexStream(resp *http.Response, ch chan<- service.S
 			case "function_call":
 				arguments, err := parseToolArguments(item.Arguments)
 				if err != nil {
-					ch <- service.StreamChunk{Error: fmt.Errorf("parse Codex function arguments: %w", err)}
+					ch <- service.StreamChunk{Error: fmt.Errorf("parse %s function arguments: %w", label.name, err)}
 					return
 				}
 				sawToolCall = true
@@ -550,7 +553,7 @@ func (p *CodexProvider) readCodexStream(resp *http.Response, ch chan<- service.S
 		case "response.completed":
 			var response codexCompletedResponse
 			if err := json.Unmarshal(event.Response, &response); err != nil {
-				ch <- service.StreamChunk{Error: fmt.Errorf("parse Codex completed response: %w", err)}
+				ch <- service.StreamChunk{Error: fmt.Errorf("parse %s completed response: %w", label.name, err)}
 				return
 			}
 			finishReason := "stop"
@@ -567,6 +570,27 @@ func (p *CodexProvider) readCodexStream(resp *http.Response, ch chan<- service.S
 		case "response.failed", "response.incomplete":
 			var response codexCompletedResponse
 			_ = json.Unmarshal(event.Response, &response)
+			// An answer cut off by the output limit or a content filter is a
+			// stop reason, not a failure, as long as no tool call is pending:
+			// callers recover from "length" (shorter writes, continuation).
+			if event.Type == "response.incomplete" && !sawToolCall && response.IncompleteDetails != nil {
+				reason := ""
+				switch response.IncompleteDetails.Reason {
+				case "max_output_tokens":
+					reason = "length"
+				case "content_filter":
+					reason = "content_filter"
+				}
+				if reason != "" {
+					chunk := service.StreamChunk{FinishReason: reason}
+					if response.Usage != nil {
+						usage := codexServiceUsage(response)
+						chunk.Usage = &usage
+					}
+					ch <- chunk
+					return
+				}
+			}
 			message := event.Type
 			if response.Error != nil && response.Error.Message != "" {
 				message = response.Error.Message
@@ -574,18 +598,18 @@ func (p *CodexProvider) readCodexStream(resp *http.Response, ch chan<- service.S
 			if response.Error != nil && response.Error.Code == "rate_limit_exceeded" {
 				ch <- service.StreamChunk{Error: &service.RateLimitError{
 					StatusCode: http.StatusTooManyRequests,
-					Provider:   "openai-codex",
+					Provider:   label.provider,
 					Message:    message,
-					Underlying: fmt.Errorf("codex event %s: %s", event.Type, message),
+					Underlying: fmt.Errorf("%s event %s: %s", strings.ToLower(label.name), event.Type, message),
 				}}
 				return
 			}
-			ch <- service.StreamChunk{Error: fmt.Errorf("codex event %s: %s", event.Type, message)}
+			ch <- service.StreamChunk{Error: fmt.Errorf("%s event %s: %s", strings.ToLower(label.name), event.Type, message)}
 			return
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		ch <- service.StreamChunk{Error: fmt.Errorf("read Codex SSE stream: %w", err)}
+		ch <- service.StreamChunk{Error: fmt.Errorf("read %s SSE stream: %w", label.name, err)}
 		return
 	}
 	// response.completed returns from the loop, so reaching here means the
@@ -593,7 +617,7 @@ func (p *CodexProvider) readCodexStream(resp *http.Response, ch chan<- service.S
 	if sawOutput && !sawToolCall {
 		ch <- service.StreamChunk{FinishReason: "stop"}
 	} else {
-		ch <- service.StreamChunk{Error: fmt.Errorf("stream from Codex closed before response.completed")}
+		ch <- service.StreamChunk{Error: fmt.Errorf("stream from %s closed before response.completed", label.name)}
 	}
 }
 
@@ -681,6 +705,23 @@ func (p *CodexProvider) proxyURL(path, rawQuery string) (*url.URL, error) {
 }
 
 func buildCodexRequest(model string, messages []service.Message, tools []service.Tool, opts *service.ChatOptions) map[string]any {
+	return buildResponsesRequest(model, messages, tools, opts, responsesStyleCodex)
+}
+
+// responsesStyle selects the controls a Responses endpoint accepts.
+type responsesStyle int
+
+const (
+	// responsesStyleCodex is the ChatGPT Codex backend: streamed, never
+	// stored, always reasoning, and no output-limit or sampling controls.
+	responsesStyleCodex responsesStyle = iota
+	// responsesStyleAPI is the public Responses API (OpenAI, GitHub Copilot):
+	// it takes the usual generation controls, and reasoning settings only on
+	// reasoning models, which reject them otherwise.
+	responsesStyleAPI
+)
+
+func buildResponsesRequest(model string, messages []service.Message, tools []service.Tool, opts *service.ChatOptions, style responsesStyle) map[string]any {
 	requestTools := make([]map[string]any, 0, len(tools))
 	for _, tool := range tools {
 		strict := false
@@ -696,29 +737,36 @@ func buildCodexRequest(model string, messages []service.Message, tools []service
 		})
 	}
 
-	parallel := true
-	toolChoice := any("auto")
+	// Copilot's catalog names models the effort table does not know (MAI
+	// Code, new GPT revisions), so an explicit effort also marks a model as
+	// reasoning; "none" never does.
+	reasoningModel := style == responsesStyleCodex || responsesReasoningModel(model) ||
+		(opts != nil && opts.ReasoningEffort != "" && opts.ReasoningEffort != "none")
 	reasoning := map[string]any{"summary": "auto"}
 	request := map[string]any{
-		"model":               model,
-		"instructions":        "",
-		"input":               codexInput(messages),
-		"tools":               requestTools,
-		"tool_choice":         toolChoice,
-		"parallel_tool_calls": parallel,
-		"reasoning":           reasoning,
-		"stream":              true,
-		"store":               false,
-		"include":             []string{"reasoning.encrypted_content"},
+		"model": model,
+		"input": codexInput(messages),
+	}
+	if style == responsesStyleCodex {
+		request["instructions"] = ""
+		request["tools"] = requestTools
+		request["tool_choice"] = "auto"
+		request["parallel_tool_calls"] = true
+	} else if len(requestTools) > 0 {
+		request["tools"] = requestTools
+		request["tool_choice"] = "auto"
+	}
+	if reasoningModel {
+		request["reasoning"] = reasoning
 	}
 	if opts != nil {
-		if opts.ToolChoice != nil {
+		if opts.ToolChoice != nil && (style == responsesStyleCodex || len(requestTools) > 0) {
 			request["tool_choice"] = codexToolChoice(opts.ToolChoice)
 		}
-		if opts.ParallelToolCalls != nil {
+		if opts.ParallelToolCalls != nil && (style == responsesStyleCodex || len(requestTools) > 0) {
 			request["parallel_tool_calls"] = *opts.ParallelToolCalls
 		}
-		if opts.ReasoningEffort != "" {
+		if opts.ReasoningEffort != "" && reasoningModel {
 			reasoning["effort"] = opts.ReasoningEffort
 		}
 		if len(opts.ResponseFormat) > 0 {
@@ -727,18 +775,71 @@ func buildCodexRequest(model string, messages []service.Message, tools []service
 		if opts.ServiceTier != "" {
 			request["service_tier"] = opts.ServiceTier
 		}
-		// ChatGPT's Codex endpoint does not accept the Responses API's output
-		// token, sampling, or metadata controls. ExtraBody remains available for
-		// explicitly opting into fields added to the endpoint in the future.
+		if style == responsesStyleAPI {
+			// ChatGPT's Codex endpoint does not accept these; the public
+			// Responses API does.
+			if opts.MaxCompletionTokens != nil {
+				request["max_output_tokens"] = *opts.MaxCompletionTokens
+			} else if opts.MaxTokens != nil {
+				request["max_output_tokens"] = *opts.MaxTokens
+			}
+			if opts.Temperature != nil {
+				request["temperature"] = *opts.Temperature
+			}
+			if opts.TopP != nil {
+				request["top_p"] = *opts.TopP
+			}
+			if len(opts.Metadata) > 0 {
+				request["metadata"] = opts.Metadata
+			}
+			if opts.User != "" {
+				request["user"] = opts.User
+			}
+			if opts.TopLogprobs != nil {
+				request["top_logprobs"] = *opts.TopLogprobs
+			}
+		}
+		// ExtraBody remains available for explicitly opting into fields the
+		// endpoint accepts but AT does not map.
 		for key, value := range opts.ExtraBody {
 			request[key] = value
 		}
 	}
-	// The ChatGPT Codex endpoint only supports streamed, non-stored responses.
+	// Stateless: the whole conversation is sent on every call (AT never keeps
+	// previous_response_id), so nothing is stored upstream. Reasoning state
+	// travels as encrypted items instead and is replayed with tool calls.
 	request["stream"] = true
 	request["store"] = false
-	request["include"] = []string{"reasoning.encrypted_content"}
+	if reasoningModel {
+		request["include"] = []string{"reasoning.encrypted_content"}
+	} else {
+		delete(request, "include")
+		// A conversation that switched models can carry reasoning items a
+		// non-reasoning model rejects.
+		if input, ok := request["input"].([]any); ok {
+			request["input"] = dropReasoningItems(input)
+		}
+	}
 	return request
+}
+
+func dropReasoningItems(input []any) []any {
+	out := input[:0:0]
+	for _, item := range input {
+		if m, ok := item.(map[string]any); ok && m["type"] == "reasoning" {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// responsesReasoningModel reports whether a model takes reasoning settings.
+// Unknown models get none: a non-reasoning model rejects them, while a
+// reasoning model still reasons at its default effort without them.
+func responsesReasoningModel(model string) bool {
+	efforts, known := service.DetectModelReasoningEfforts("openai", model)
+	return known && len(efforts) > 0
 }
 
 // codexPromptCacheKey sets prompt_cache_key to the conversation identity, as

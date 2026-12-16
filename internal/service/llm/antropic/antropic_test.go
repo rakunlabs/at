@@ -586,3 +586,22 @@ func TestConvertContentHandlesRawAnySlice(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildRequestBodyDynamicWebSearch(t *testing.T) {
+	tools := []service.Tool{{Name: "web_search", InputSchema: map[string]any{"type": "object"}}}
+	msgs := []service.Message{{Role: "user", Content: "news?"}}
+
+	dynamic := &Provider{MaxTokens: 1024}
+	WithWebSearch(WebSearchDynamic)(dynamic)
+	tool := dynamic.buildRequestBody("claude-opus-5", msgs, tools, nil)["tools"].([]map[string]any)[0]
+	if tool["type"] != "web_search_20260318" || tool["response_inclusion"] != "excluded" {
+		t.Fatalf("dynamic web search tool = %+v", tool)
+	}
+
+	plain := &Provider{MaxTokens: 1024}
+	WithoutNativeWebSearch()(plain)
+	tool = plain.buildRequestBody("claude-opus-5", msgs, tools, nil)["tools"].([]map[string]any)[0]
+	if tool["type"] != nil || tool["input_schema"] == nil {
+		t.Fatalf("without native search the tool stays a function tool: %+v", tool)
+	}
+}

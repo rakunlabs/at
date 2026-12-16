@@ -89,6 +89,58 @@ type Provider struct {
 	// cacheTTL "5m"/"1h" requests a cache lifetime on AT's markers.
 	cacheTTL     string
 	extraHeaders http.Header
+
+	// transport replaces the network path (see WithTransport).
+	transport http.RoundTripper
+	// nativeSearchDisabled keeps a synthetic web_search tool a plain function
+	// tool instead of Anthropic's server-side search (see WithoutNativeWebSearch).
+	nativeSearchDisabled bool
+	// webSearchMode selects the server-side search version (see WithWebSearch).
+	webSearchMode string
+}
+
+// Web search modes for WithWebSearch.
+const (
+	// WebSearchBasic is web_search_20250305: every result enters the context.
+	// Available on every platform and eligible for zero data retention.
+	WebSearchBasic = ""
+	// WebSearchDynamic is web_search_20260318: Claude filters results with
+	// code before they reach the context. Claude 4.6+ on Anthropic-hosted
+	// platforms only, and outside ZDR/HIPAA by default.
+	WebSearchDynamic = "dynamic"
+)
+
+// WithWebSearch selects the server-side web search tool version.
+func WithWebSearch(mode string) Option {
+	return func(p *Provider) {
+		p.webSearchMode = mode
+	}
+}
+
+// webSearchTool is the server tool sent for a synthetic web_search tool.
+func (p *Provider) webSearchTool() map[string]any {
+	if p.webSearchMode == WebSearchDynamic {
+		// AT drops server-tool result blocks from its responses, so the
+		// nested search blocks code execution consumed are not needed.
+		return map[string]any{"type": "web_search_20260318", "name": "web_search", "response_inclusion": "excluded"}
+	}
+	return map[string]any{"type": "web_search_20250305", "name": "web_search"}
+}
+
+// WithTransport sends every request through rt; proxy and TLS settings do not
+// apply. GitHub Copilot uses it to authenticate its Messages endpoint.
+func WithTransport(rt http.RoundTripper) Option {
+	return func(p *Provider) {
+		p.transport = rt
+	}
+}
+
+// WithoutNativeWebSearch leaves a web_search tool to the caller, for hosts
+// that serve the Messages API without Anthropic's server tools.
+func WithoutNativeWebSearch() Option {
+	return func(p *Provider) {
+		p.nativeSearchDisabled = true
+	}
 }
 
 // WithCacheTTL requests a prompt-cache lifetime ("5m" or "1h") on the
@@ -272,11 +324,15 @@ func New(apiKey, model, baseURL, proxy string, insecureSkipVerify bool, opts ...
 		ok.WithEnableEnvValues(false),
 		common.WithDefaultHeaders(headers),
 	}
-	if proxy != "" {
-		clientOpts = append(clientOpts, ok.WithProxy(proxy))
-	}
-	if insecureSkipVerify {
-		clientOpts = append(clientOpts, ok.WithInsecureSkipVerify(true))
+	if p.transport != nil {
+		clientOpts = append(clientOpts, ok.WithBaseTransport(p.transport))
+	} else {
+		if proxy != "" {
+			clientOpts = append(clientOpts, ok.WithProxy(proxy))
+		}
+		if insecureSkipVerify {
+			clientOpts = append(clientOpts, ok.WithInsecureSkipVerify(true))
+		}
 	}
 
 	client, err := ok.New(clientOpts...)
@@ -990,7 +1046,7 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 		// model folds into its text answer.
 		if isAnthropicBuiltinSearchName(tool.Name) {
 			// Under a static API key, convert to Anthropic's server-side
-			// web_search_20250305 (a billed product available to the
+			// web search (webSearchTool; a billed product available to the
 			// Messages API). Under Claude Code OAuth (tokenSource != nil)
 			// that server tool is NOT provisioned by the user:inference
 			// scope, so the model would be handed a tool it can never
@@ -999,12 +1055,9 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 			// web_search tool as a normal function tool and let the agent
 			// loop dispatch it as an independently configured function tool,
 			// which is provider-agnostic and actually runs.
-			if p.tokenSource == nil {
+			if p.tokenSource == nil && !p.nativeSearchDisabled {
 				if !webSearchAdded {
-					anthropicTools = append(anthropicTools, map[string]any{
-						"type": "web_search_20250305",
-						"name": "web_search",
-					})
+					anthropicTools = append(anthropicTools, p.webSearchTool())
 					webSearchAdded = true
 				}
 				continue
@@ -1654,7 +1707,7 @@ func oauthBetaHeader(model string, _ map[string]any) string {
 // Anthropic bumps the CLI before we publish a new release. A refusal naming
 // a newer required version is also adopted automatically and the request
 // retried once (adoptRequiredClaudeCodeVersion).
-const claudeCodeCLIVersion = "2.1.332"
+const claudeCodeCLIVersion = "2.1.348"
 
 // claudeCodeEntrypoint is the cc_entrypoint value embedded in the
 // billing system text block. Plugin uses "sdk-cli" (not "cli") so we

@@ -40,6 +40,10 @@ type Provider struct {
 
 	// transport replaces the network path (see WithTransport).
 	transport http.RoundTripper
+
+	// responsesRoute, when set, decides per model whether chat goes to the
+	// Responses API (see WithResponsesRoute).
+	responsesRoute ResponsesRoute
 }
 
 // Compatibility holds endpoint quirks (OpenCode's `compatibility`); the zero
@@ -53,6 +57,9 @@ type Compatibility struct {
 	StreamUsage               *bool
 	PromptCacheKey            *bool
 	RequireAssistantAfterTool *bool
+	// WireAPI selects the chat endpoint: WireAPIAuto, WireAPIChat or
+	// WireAPIResponses.
+	WireAPI string
 }
 
 // WithCompatibility sets endpoint quirks.
@@ -281,6 +288,9 @@ func (p *Provider) Chat(ctx context.Context, model string, messages []service.Me
 	if model == "" {
 		model = p.Model
 	}
+	if p.usesResponses(ctx, model) {
+		return p.chatResponses(ctx, model, messages, tools, opts)
+	}
 
 	// Rate limit before issuing the request.
 	release, err := p.limiter.Acquire(ctx, common.EstimateInputTokens("", messages, tools))
@@ -460,6 +470,9 @@ func (p *Provider) ChatStream(ctx context.Context, model string, messages []serv
 	}
 	if model == "" {
 		model = p.Model
+	}
+	if p.usesResponses(ctx, model) {
+		return p.chatStreamResponses(ctx, model, messages, tools, opts)
 	}
 
 	// Rate limit before issuing the request.

@@ -137,36 +137,22 @@
       config: {
         type: 'openai',
         auth_type: 'copilot',
-        base_url: 'https://api.githubcopilot.com/chat/completions?api-version=2025-04-01',
+        base_url: 'https://api.githubcopilot.com',
         model: 'gpt-4.1',
         models: [
           'gpt-4.1',
           'gpt-5-mini',
-          'gpt-5.1',
-          'gpt-5.1-codex',
-          'gpt-5.1-codex-mini',
-          'gpt-5.1-codex-max',
-          'gpt-5.2',
-          'gpt-5.2-codex',
+          'gpt-5.5',
           'gpt-5.3-codex',
           'claude-haiku-4.5',
-          'claude-sonnet-4',
-          'claude-sonnet-4.5',
           'claude-sonnet-4.6',
-          'claude-opus-4.5',
           'claude-opus-4.6',
-          'gemini-2.5-pro',
-          'gemini-3-flash',
-          'gemini-3-pro',
           'gemini-3.1-pro',
           'grok-code-fast-1',
         ],
       },
-      extraHeaders: [
-        { key: 'Accept', value: 'application/vnd.github+json' },
-      ],
       setupSteps: [
-        'You need an active GitHub Copilot subscription (Individual, Business, or Enterprise)',
+        'You need GitHub Copilot access: a personal plan (Free, Pro, Pro+) or a seat assigned by an organization',
         'Click "Create" to save the provider configuration',
         'Edit the provider and click "Authorize with GitHub"',
         'A code will appear - copy it and open the GitHub link',
@@ -177,11 +163,11 @@
         { label: 'Copilot Plans', url: 'https://github.com/features/copilot/plans' },
       ],
       notes: [
-        'Requires an active GitHub Copilot subscription',
-        'Authorization is done via your browser - no tokens to copy/paste',
-        'The OAuth token is stored securely and refreshed automatically',
-        'After authorizing, use "Fetch" to load the exact model list for your subscription (the list below is only a starting point)',
-        'Some premium models require a Copilot Pro subscription',
+        'Each model is sent to the API Copilot serves it on: Claude to the Anthropic Messages API, GPT-5 and Codex models to the Responses API, the rest to Chat Completions. The model list from "Fetch" decides',
+        'Requests go to the API host of your plan (individual, business or enterprise); a Base URL you change yourself is used as written',
+        'Business and Enterprise seats work too: when GitHub refuses the Copilot token exchange, the GitHub token is used directly',
+        'Instead of signing in you can paste a fine-grained personal access token with the "Copilot Requests" permission as the API key',
+        'After authorizing, use "Fetch" to load the exact model list for your plan (the list below is only a starting point)',
         'Models your organization has not approved are listed but fail at request time until enabled in GitHub Copilot settings',
         'Model names do NOT include the vendor prefix (e.g., gpt-4.1, not openai/gpt-4.1)',
       ],
@@ -1197,17 +1183,19 @@
   // Compatibility: booleans are tri-state selects ('' = default).
   let formCompat = $state(emptyCompat());
   function emptyCompat() {
-    return { cache_format: '', cache_ttl: '', reasoning_field: '', require_reasoning: '', max_tokens_field: '', stream_usage: '', prompt_cache_key: '', require_assistant_after_tool: '' };
+    return { cache_format: '', cache_ttl: '', reasoning_field: '', require_reasoning: '', max_tokens_field: '', stream_usage: '', prompt_cache_key: '', require_assistant_after_tool: '', wire_api: '', web_search: '' };
   }
   function triState(v: boolean | undefined): string { return v === undefined ? '' : v ? 'on' : 'off'; }
   function compatFromForm(): ProviderCompatibility | undefined {
     const c: ProviderCompatibility = {};
     const openaiKey = formType === 'openai' && !formAuthType;
     if ((openaiKey || formType === 'anthropic') && formCompat.cache_ttl) c.cache_ttl = formCompat.cache_ttl as ProviderCompatibility['cache_ttl'];
+    if (formType === 'anthropic' && !formAuthType && formCompat.web_search) c.web_search = formCompat.web_search as ProviderCompatibility['web_search'];
     if (openaiKey) {
       if (formCompat.cache_format === 'anthropic') c.cache_format = 'anthropic';
       if (formCompat.reasoning_field.trim()) c.reasoning_field = formCompat.reasoning_field.trim();
       if (formCompat.max_tokens_field) c.max_tokens_field = formCompat.max_tokens_field as ProviderCompatibility['max_tokens_field'];
+      if (formCompat.wire_api) c.wire_api = formCompat.wire_api as ProviderCompatibility['wire_api'];
       for (const k of ['require_reasoning', 'stream_usage', 'prompt_cache_key', 'require_assistant_after_tool'] as const) {
         if (formCompat[k]) c[k] = formCompat[k] === 'on';
       }
@@ -1542,7 +1530,7 @@
         cache_format: c.cache_format || '', cache_ttl: c.cache_ttl || '', reasoning_field: c.reasoning_field || '',
         require_reasoning: triState(c.require_reasoning), max_tokens_field: c.max_tokens_field || '',
         stream_usage: triState(c.stream_usage), prompt_cache_key: triState(c.prompt_cache_key),
-        require_assistant_after_tool: triState(c.require_assistant_after_tool),
+        require_assistant_after_tool: triState(c.require_assistant_after_tool), wire_api: c.wire_api || '', web_search: c.web_search || '',
       };
       showCompatSection = Object.keys(c).length > 0;
     }
@@ -3123,6 +3111,17 @@
               <div class="mt-3 ml-6 space-y-3">
                 {#if openaiKey}
                   <div class="grid grid-cols-4 gap-3 items-start">
+                    <label for="form-wire-api" class="pt-1.5 text-sm font-medium text-dark-text-secondary">Chat API</label>
+                    <div class="col-span-3 space-y-1">
+                      <select id="form-wire-api" bind:value={formCompat.wire_api} class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text">
+                        <option value="">Automatic (Chat Completions; Responses for OpenAI's Responses-only models)</option>
+                        <option value="chat">Chat Completions (/chat/completions)</option>
+                        <option value="responses">Responses (/responses)</option>
+                      </select>
+                      <p class="text-xs text-dark-text-muted">Automatic sends Codex, pro and deep-research models on api.openai.com to /responses, which is the only API that serves them. Choose Responses for a host that serves it for every model.</p>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-4 gap-3 items-start">
                     <label for="form-cache-format" class="pt-1.5 text-sm font-medium text-dark-text-secondary">Cache format</label>
                     <div class="col-span-3 space-y-1">
                       <select id="form-cache-format" bind:value={formCompat.cache_format} class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text">
@@ -3143,6 +3142,18 @@
                         <option value="1h">1 hour</option>
                       </select>
                       <p class="text-xs text-dark-text-muted">A longer lifetime survives longer pauses but costs more to write (Anthropic: 2× input price for 1 hour, 1.25× for 5 minutes).</p>
+                    </div>
+                  </div>
+                {/if}
+                {#if formType === 'anthropic' && !formAuthType}
+                  <div class="grid grid-cols-4 gap-3 items-start">
+                    <label for="form-web-search" class="pt-1.5 text-sm font-medium text-dark-text-secondary">Web search</label>
+                    <div class="col-span-3 space-y-1">
+                      <select id="form-web-search" bind:value={formCompat.web_search} class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text">
+                        <option value="">Basic (web_search_20250305)</option>
+                        <option value="dynamic">Dynamic filtering (web_search_20260318)</option>
+                      </select>
+                      <p class="text-xs text-dark-text-muted">Used when an agent has a web_search tool. Dynamic filtering lets Claude filter results with code before they enter the context, which saves tokens on search-heavy work. It needs Claude 4.6 or later on Anthropic's own API (not Google-managed Vertex or Azure-hosted Foundry), and is not covered by zero data retention or HIPAA by default.</p>
                     </div>
                   </div>
                 {/if}

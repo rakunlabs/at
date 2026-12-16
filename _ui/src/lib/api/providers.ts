@@ -58,6 +58,10 @@ export interface ProviderCompatibility {
   stream_usage?: boolean;
   prompt_cache_key?: boolean;
   require_assistant_after_tool?: boolean;
+  /** '' automatic, 'chat' (/chat/completions) or 'responses' (/responses). */
+  wire_api?: '' | 'chat' | 'responses';
+  /** Anthropic server-side search: '' basic, 'dynamic' web_search_20260318. */
+  web_search?: '' | 'dynamic';
 }
 
 export interface LLMConfig {

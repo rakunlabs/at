@@ -282,7 +282,7 @@ OpenAI HTTP API. Endpoints exposed today:
 
 | Type | Notes |
 |---|---|
-| `openai` | OpenAI + any OpenAI-compatible (Groq, Together, Fireworks, DeepSeek, xAI, Cerebras, Baseten, Perplexity, Ollama, LM Studio…). `auth_type: copilot` for GitHub Copilot device-auth; `auth_type: chatgpt` for ChatGPT Plus/Pro OAuth through the Codex Responses backend. |
+| `openai` | OpenAI + any OpenAI-compatible (Groq, Together, Fireworks, DeepSeek, xAI, Cerebras, Baseten, Perplexity, Ollama, LM Studio…). `auth_type: copilot` for GitHub Copilot (device-auth or a fine-grained PAT; see *GitHub Copilot provider*); `auth_type: chatgpt` for ChatGPT Plus/Pro OAuth through the Codex Responses backend. |
 | `azure` | Azure OpenAI. `api_key` becomes `api-key` header; `base_url` must include the full deployment + `api-version`. |
 | `anthropic` | Anthropic Claude with prompt caching ON by default (markers on system block + last tool + last message). Disable via `extra_headers: {at-prompt-caching: off}`. `auth_type: claude-code` for OAuth. |
 | `bedrock` | AWS Bedrock Converse API. Credentials from `api_key` (`ACCESS:SECRET[:SESSION]`) or env (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`). Region from `base_url` host or `AWS_REGION`. |
@@ -341,6 +341,80 @@ ada, so `/gateway` is registered separately. `/gateway/v1/models` returns `data`
 as `[]`, never `null` — clients iterate it without a nil check — sorted by model
 ID, since Go map iteration order previously reshuffled pickers between restarts.
 Regression: `internal/server/gateway-routing_test.go`.
+
+### GitHub Copilot provider
+
+`auth_type: copilot` builds `internal/service/llm/copilot.Provider`, not a plain
+OpenAI adapter. Copilot serves each model on its own API, and since GPT-5 and
+the Codex family `/chat/completions` answers many of them with 400
+`model_not_supported`. Routing follows the model catalog's
+`supported_endpoints` (cached 30 min, failures retried after a minute): Messages
+first, then Responses, then Chat Completions (`Model.Endpoint`, the order
+GitHub's and OpenCode's clients use). Without an entry, `FallbackEndpoint`
+routes Claude to Messages, GPT-5+ (except gpt-5-mini), Codex, Grok and MAI Code
+to Responses, the rest to Chat. Messages reuse the Anthropic adapter
+(`WithTransport`, `WithoutNativeWebSearch`, since Copilot has no Anthropic
+server tools); gateway messages in OpenAI wire shape are translated to blocks
+first. Responses reuse the OpenAI adapter's `/responses` path (below).
+
+`copilot.Transport` authenticates every call. `Auth` exchanges the GitHub token
+at `api.github.com/copilot_internal/v2/token` (cached to 5 min before expiry)
+and, when GitHub refuses that with 403/404 (some Business/Enterprise seats;
+data-residency hosts have no exchange at all), sends the GitHub token itself
+for an hour before trying again. Fine-grained PATs (`github_pat_`, *Copilot
+Requests* permission) skip the exchange. A 401 drops the cached token and
+retries once. Requests to `api.githubcopilot.com` go to the account's host
+(`endpoints.api` from the exchange or `copilot_internal/user`, only
+`*.githubcopilot.com`/`*.ghe.com` https hosts accepted); any other base URL is
+used as written. The preset now stores `https://api.githubcopilot.com`; older
+`…/chat/completions?api-version=…` values still work (`APIRoot` strips the path
+and query). Headers: editor identity plus `X-GitHub-Api-Version: 2026-08-01`,
+`Openai-Intent`, `X-Initiator` (`agent` for tool-result follow-ups, which GitHub
+does not bill as premium requests), `Copilot-Vision-Request` for images and
+`X-Interaction-Id` from the upstream session. `extra_headers` override them,
+except a saved `Accept`/`Content-Type`, which would break SSE. No
+`prompt_cache_key` is sent. Bodies up to 32 MiB are buffered for the one 401
+retry; larger ones stream unchanged without a retry. A failed account-host
+lookup is not repeated for 5 minutes. On the Messages route consecutive wire
+messages are translated together (parallel tool results share one user
+message), and with no caller limit `max_tokens` is capped at the catalog's
+`max_output_tokens` when that is below the adapter's 32000 default.
+Regressions: `internal/service/llm/copilot/copilot_test.go`.
+
+### OpenAI Responses API upstream
+
+The `openai` adapter can call `/responses` (`internal/service/llm/openai/responses.go`)
+next to the configured chat URL. `compatibility.wire_api` selects it: `""`
+(automatic: Chat Completions, except Codex, `*-pro`, deep-research and
+computer-use models on `api.openai.com`, which OpenAI serves only on
+`/responses`), `"chat"` or `"responses"` (Providers → Compatibility → *Chat
+API*). Requests are always streamed and stateless (`store: false`, full
+history, no `previous_response_id`); reasoning settings and
+`include: reasoning.encrypted_content` are sent only to reasoning models
+(`responsesReasoningModel`), whose encrypted items replay with tool calls as on
+the Codex path; a non-reasoning model gets the history without reasoning
+items (a conversation may have switched models). An explicit effort other than
+`none` also marks a model as reasoning, for catalog names the effort table does
+not know. Request building and SSE parsing are shared with the ChatGPT
+Codex provider (`buildResponsesRequest` with a Codex or API style,
+`readResponsesStream`); the API style also maps `max_output_tokens`,
+temperature, top_p, metadata and user. `response.incomplete` with
+`max_output_tokens`/`content_filter` (and no pending tool call) is now a
+`length`/`content_filter` stop rather than an error, on both paths. Errors are
+typed `UpstreamError`/`RateLimitError`. Regressions: `responses_test.go`.
+
+### Anthropic web search version
+
+A synthetic `web_search` tool becomes Anthropic's server-side search on an
+API-key `anthropic` provider. `compatibility.web_search` (Providers →
+Compatibility → *Web search*) picks the version: `""` keeps
+`web_search_20250305` (every platform, zero-data-retention eligible);
+`"dynamic"` sends `web_search_20260318` with `response_inclusion: excluded`,
+where Claude filters results with code before they enter the context. Dynamic
+needs Claude 4.6+ on Anthropic-hosted platforms and is outside ZDR/HIPAA by
+default, so it is opt-in. Claude Code OAuth and Copilot's Messages route keep
+`web_search` a function tool. Server-tool result blocks are already dropped
+from AT responses. Regression: `TestBuildRequestBodyDynamicWebSearch`.
 
 ### Gateway CORS
 
@@ -2638,18 +2712,14 @@ Model discovery endpoints retain the selected workspace when resolving stored
 credentials. Anthropic discovery uses `/v1/models`, refreshes/persists Claude
 OAuth credentials when needed, normalizes `/v1` and `/v1/messages` base URLs,
 and reports upstream failures instead of returning `models: null`.
-GitHub Copilot discovery is supported: `GET <base>/models` is a real endpoint,
-so the earlier "Copilot does not support model discovery" refusal was removed.
-It authenticates with the short-lived Copilot JWT (the same exchange the provider
-uses — the stored GitHub OAuth token is rejected there) and sends the editor
-headers from `openai.CopilotDefaultHeaders`; `extra_headers` still override them.
-The catalog labels each entry's capability, so chat and embedding discovery filter
-on `capabilities.type` instead of a name heuristic, duplicate IDs (multi-version
-models) collapse, and the chat endpoint's `api-version` query is dropped because
-the catalog is unversioned. Models whose org policy is unaccepted are listed
-rather than hidden — they fail at request time until enabled in GitHub's settings,
-and hiding them would make an enableable model look unavailable. Discovery is
-routed by `auth_type: copilot` or a `githubcopilot.com` base URL.
+GitHub Copilot discovery reads `GET <root>/models` through the same
+`internal/service/llm/copilot` client as inference (see *GitHub Copilot
+provider*). The catalog labels each entry's capability, so chat and embedding
+discovery filter on `capabilities.type`; duplicate IDs collapse; `policy.state:
+disabled` entries are dropped while unaccepted ones stay listed (they can be
+enabled in GitHub). An account without Copilot chat (`copilot_internal/user`
+`chat_enabled: false`) is reported as such. Discovery is routed by `auth_type:
+copilot` or a `githubcopilot.com` base URL.
 Pricing previews and AI pricing targets use the workspace provider catalog;
 the price-reference dropdown is the external pricing catalog, not the user's
 provider-model list. Price records themselves remain installation-wide.

@@ -17,6 +17,7 @@ import (
 	"github.com/rakunlabs/at/internal/config"
 	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/at/internal/service/llm/antropic"
+	"github.com/rakunlabs/at/internal/service/llm/copilot"
 	"github.com/rakunlabs/at/internal/service/llm/gemini"
 	"github.com/rakunlabs/at/internal/service/llm/openai"
 	"github.com/rakunlabs/at/internal/service/llm/systemone"
@@ -546,7 +547,6 @@ func discoverOpenAIModels(ctx context.Context, cfg config.LLMConfig, clientVersi
 const (
 	copilotChatCapability      = "chat"
 	copilotEmbeddingCapability = "embeddings"
-	copilotDefaultBaseURL      = "https://api.githubcopilot.com/chat/completions"
 )
 
 // isCopilotConfig reports whether a config targets the GitHub Copilot API,
@@ -564,97 +564,23 @@ func isCopilotConfig(cfg config.LLMConfig) bool {
 }
 
 // discoverCopilotModels lists the models a GitHub Copilot subscription exposes.
-// The catalog is authenticated with the short-lived Copilot JWT rather than the
-// stored GitHub OAuth token, so the same token exchange the provider uses runs
-// first. capability selects the entries to return ("chat" or "embeddings"): the
-// catalog labels every model, so unlike plain OpenAI-compatible endpoints no
-// name heuristic is needed.
+// The catalog labels every model, so capability ("chat" or "embeddings")
+// filters without a name heuristic. Authentication, the account's API host and
+// the editor headers come from the copilot package, as for inference.
 func discoverCopilotModels(ctx context.Context, cfg config.LLMConfig, capability string) ([]string, error) {
 	if cfg.APIKey == "" {
 		return nil, fmt.Errorf("GitHub Copilot provider is not authorized; save the provider and run \"Authorize with GitHub\" first")
 	}
-	exchangeClient, err := openai.ProxyHTTPClient(cfg.Proxy, cfg.InsecureSkipVerify)
-	if err != nil {
-		return nil, fmt.Errorf("create Copilot token client: %w", err)
-	}
-	token, err := openai.NewCopilotTokenSource(cfg.APIKey, exchangeClient).Token(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("GitHub Copilot token exchange failed: %w (reauthorize the provider if its GitHub authorization was revoked)", err)
-	}
-	return fetchCopilotModels(ctx, cfg, token, capability)
-}
-
-// fetchCopilotModels calls GET <base>/models with an already exchanged Copilot
-// token.
-func fetchCopilotModels(ctx context.Context, cfg config.LLMConfig, token, capability string) ([]string, error) {
-	modelsURL, err := copilotModelsURL(cfg.BaseURL)
+	models, err := copilot.Discover(ctx, copilot.Config{
+		GitHubToken:        cfg.APIKey,
+		BaseURL:            cfg.BaseURL,
+		Proxy:              cfg.Proxy,
+		InsecureSkipVerify: cfg.InsecureSkipVerify,
+		ExtraHeaders:       cfg.ExtraHeaders,
+	}, capability)
 	if err != nil {
 		return nil, err
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
-	}
-	for key, value := range cfg.ExtraHeaders {
-		req.Header.Set(key, value)
-	}
-	for key, value := range openai.CopilotDefaultHeaders {
-		if req.Header.Get(key) == "" {
-			req.Header.Set(key, value)
-		}
-	}
-	// The catalog rejects the stored GitHub OAuth token, so our exchanged
-	// credential always wins over an extra_headers Authorization value.
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client, err := clientForConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.HTTP.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("request failed: %w", err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub Copilot models endpoint returned %d: %s", resp.StatusCode, truncate(string(body), 200))
-	}
-
-	var catalog struct {
-		Data []struct {
-			ID           string `json:"id"`
-			Capabilities struct {
-				Type string `json:"type"`
-			} `json:"capabilities"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &catalog); err != nil {
-		return nil, fmt.Errorf("parse response: %w", err)
-	}
-
-	// Copilot repeats an ID when it publishes several versions of a model, and
-	// lists models whose org policy is still unaccepted. The duplicates are
-	// collapsed; unaccepted models are kept, because hiding them would make a
-	// model the account can enable look unavailable.
-	models := make([]string, 0, len(catalog.Data))
-	seen := make(map[string]bool, len(catalog.Data))
-	for _, model := range catalog.Data {
-		if model.ID == "" || seen[model.ID] {
-			continue
-		}
-		if !copilotCapabilityMatches(model.Capabilities.Type, capability) {
-			continue
-		}
-		seen[model.ID] = true
-		models = append(models, model.ID)
-	}
-
 	if len(models) == 0 {
 		if capability == copilotEmbeddingCapability {
 			return nil, fmt.Errorf("GitHub Copilot returned no embedding models for this account")
@@ -662,37 +588,6 @@ func fetchCopilotModels(ctx context.Context, cfg config.LLMConfig, token, capabi
 		return nil, fmt.Errorf("GitHub Copilot returned no chat models for this account. Check the Copilot subscription and reauthorize the provider")
 	}
 	return models, nil
-}
-
-// copilotCapabilityMatches reports whether a catalog entry belongs to the
-// requested capability. An entry without a declared type counts as a chat
-// model, so a catalog change cannot silently empty the list.
-func copilotCapabilityMatches(modelType, capability string) bool {
-	if modelType == "" {
-		return capability == copilotChatCapability
-	}
-	return modelType == capability
-}
-
-// copilotModelsURL derives the catalog endpoint from the configured chat
-// completions URL.
-func copilotModelsURL(baseURL string) (string, error) {
-	if baseURL == "" {
-		baseURL = copilotDefaultBaseURL
-	}
-	parsed, err := url.Parse(baseURL)
-	if err != nil {
-		return "", fmt.Errorf("invalid base_url: %w", err)
-	}
-	path := strings.TrimRight(parsed.Path, "/")
-	if idx := strings.Index(path, "/chat/completions"); idx != -1 {
-		path = path[:idx]
-	}
-	parsed.Path = path + "/models"
-	// The catalog is unversioned; the chat endpoint's api-version query
-	// parameter is not valid here.
-	parsed.RawQuery = ""
-	return parsed.String(), nil
 }
 
 func discoverChatGPTModels(ctx context.Context, cfg config.LLMConfig, parsedURL *url.URL, clientVersion string) ([]string, error) {

@@ -441,6 +441,13 @@ type ProviderCompatibility struct {
 	// RequireAssistantAfterTool inserts an assistant message between a tool
 	// result and the next user message (Mistral-family endpoints).
 	RequireAssistantAfterTool *bool `cfg:"require_assistant_after_tool" json:"require_assistant_after_tool,omitempty"`
+	// WireAPI selects the chat endpoint: "" (Chat Completions, except models
+	// api.openai.com serves only on /responses), "chat" or "responses".
+	WireAPI string `cfg:"wire_api" json:"wire_api,omitempty"`
+	// WebSearch selects Anthropic's server-side search (anthropic type):
+	// "" basic (web_search_20250305) or "dynamic" (web_search_20260318,
+	// results filtered by code before they enter the context).
+	WebSearch string `cfg:"web_search" json:"web_search,omitempty"`
 }
 
 // Validate reports the first invalid field.
@@ -457,6 +464,16 @@ func (c *ProviderCompatibility) Validate() error {
 	case "", "5m", "1h":
 	default:
 		return fmt.Errorf(`compatibility.cache_ttl must be empty, "5m" or "1h"`)
+	}
+	switch c.WebSearch {
+	case "", "dynamic":
+	default:
+		return fmt.Errorf(`compatibility.web_search must be empty or "dynamic"`)
+	}
+	switch c.WireAPI {
+	case "", "chat", "responses":
+	default:
+		return fmt.Errorf(`compatibility.wire_api must be empty, "chat" or "responses"`)
 	}
 	switch c.MaxTokensField {
 	case "", "max_tokens", "max_completion_tokens":

@@ -20,6 +20,7 @@ import (
 	"github.com/rakunlabs/at/internal/service/llm/antropic"
 	"github.com/rakunlabs/at/internal/service/llm/bedrock"
 	"github.com/rakunlabs/at/internal/service/llm/cohere"
+	"github.com/rakunlabs/at/internal/service/llm/copilot"
 	"github.com/rakunlabs/at/internal/service/llm/gcp"
 	"github.com/rakunlabs/at/internal/service/llm/gemini"
 	"github.com/rakunlabs/at/internal/service/llm/minimax"
@@ -236,6 +237,9 @@ func newProvider(cfg config.LLMConfig) (service.LLMProvider, error) {
 		if cfg.Compatibility != nil && cfg.Compatibility.CacheTTL != "" {
 			opts = append(opts, antropic.WithCacheTTL(cfg.Compatibility.CacheTTL))
 		}
+		if cfg.Compatibility != nil && cfg.Compatibility.WebSearch != "" {
+			opts = append(opts, antropic.WithWebSearch(cfg.Compatibility.WebSearch))
+		}
 		return antropic.New(cfg.APIKey, cfg.Model, cfg.BaseURL, cfg.Proxy, cfg.InsecureSkipVerify, opts...)
 	case "openai":
 		var opts []openai.Option
@@ -245,6 +249,7 @@ func newProvider(cfg config.LLMConfig) (service.LLMProvider, error) {
 				CacheFormat: c.CacheFormat, CacheTTL: c.CacheTTL, ReasoningField: c.ReasoningField,
 				RequireReasoning: c.RequireReasoning, MaxTokensField: c.MaxTokensField, StreamUsage: c.StreamUsage,
 				PromptCacheKey: c.PromptCacheKey, RequireAssistantAfterTool: c.RequireAssistantAfterTool,
+				WireAPI: c.WireAPI,
 			}))
 		}
 
@@ -285,21 +290,18 @@ func newProvider(cfg config.LLMConfig) (service.LLMProvider, error) {
 			}
 			return openai.NewCodexProvider(cfg.Model, accountID, tokenSource, codexOpts...), nil
 		case "copilot":
-			if cfg.APIKey == "" {
-				return nil, fmt.Errorf("openai provider with auth_type=copilot requires an api_key (authorize via device flow)")
-			}
-
-			// Build a proxy-aware HTTP client for the Copilot token exchange
-			// so it can reach api.github.com through the configured proxy.
-			httpClient, err := openai.ProxyHTTPClient(cfg.Proxy, cfg.InsecureSkipVerify)
-			if err != nil {
-				return nil, fmt.Errorf("failed to create proxy client for copilot token source: %w", err)
-			}
-
-			opts = append(opts, openai.WithTokenSource(openai.NewCopilotTokenSource(cfg.APIKey, httpClient)))
-
-			// Copilot API requires editor identification headers on every request.
-			headers = openai.ApplyCopilotHeaders(headers)
+			// Copilot serves each model on its own API (Chat Completions,
+			// Responses or Anthropic Messages); the copilot package routes.
+			return copilot.New(copilot.Config{
+				GitHubToken:        cfg.APIKey,
+				Model:              cfg.Model,
+				BaseURL:            cfg.BaseURL,
+				Proxy:              cfg.Proxy,
+				InsecureSkipVerify: cfg.InsecureSkipVerify,
+				ExtraHeaders:       cfg.ExtraHeaders,
+				Limiter:            limiter,
+				EmbeddingMaxInputs: cfg.EmbeddingMaxInputs,
+			})
 		case "":
 			// Default: use static APIKey as Bearer token (handled by the HTTP client).
 		default:
