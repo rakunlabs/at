@@ -49,7 +49,7 @@
   }
 
   function usd(cents = 0) {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(cents / 100);
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100);
   }
 
   function modelsFor(providerRef: string) {

@@ -45,7 +45,7 @@
     return { resource_kind: kind, resource_id: id, total_limit_cents: 0, default_user_limit_cents: 0, budget_period: 'monthly', budget_reset_day: 1, budget_reset_time: '00:00', budget_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', enforce_unpriced: false };
   }
   function budgetKey(resource: BudgetResource) { return `${resource.kind}:${resource.id}`; }
-  function usd(cents = 0) { return new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(cents / 100); }
+  function usd(cents = 0) { return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100); }
   function percent(policy: ProviderBudgetPolicy | null) {
     if (!policy?.total_limit_cents) return 0;
     return Math.min(100, ((policy.spent_cents || 0) + (policy.reserved_cents || 0)) / policy.total_limit_cents * 100);

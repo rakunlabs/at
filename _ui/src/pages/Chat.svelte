@@ -4469,7 +4469,7 @@
       const before = contextTokens;
       const after = await storeCompaction(turn, reqMessages, needsPrefix, instructions);
       await persistPending();
-      addToast(before > 0 ? `Compacted ${before.toLocaleString()} tokens of context into a ${after.toLocaleString()}-token summary.` : 'Conversation compacted.', 'info');
+      addToast(before > 0 ? `Compacted ${before.toLocaleString('en-US')} tokens of context into a ${after.toLocaleString('en-US')}-token summary.` : 'Conversation compacted.', 'info');
     } catch (e) {
       if (turnLifecycle.current(turn) && !turn.controller.signal.aborted && (e as Error).name !== 'AbortError') {
         turn.failed = true;
@@ -4565,7 +4565,7 @@
     meta = [...meta, { sequence: null, provider_key: pair.provider_key, model: pair.model, created_at: new Date().toISOString(), imageNames: [] }];
     await persistPending();
     turnLifecycle.assert(turn);
-    addToast(`The conversation exceeded the model's context window and was compacted into a ${after.toLocaleString()}-token summary.`, 'info');
+    addToast(`The conversation exceeded the model's context window and was compacted into a ${after.toLocaleString('en-US')}-token summary.`, 'info');
   }
 
   /** Append queued entries as user messages, in the order they were written. */
@@ -7144,7 +7144,7 @@
             >{unsavedCount} unsaved</button>
           {/if}
           {#if totalTokens > 0}
-            <span class="hidden tabular-nums sm:inline" title="Context: {contextTokens.toLocaleString()} prompt + {completionTokens.toLocaleString()} completion = {totalTokens.toLocaleString()} total tokens">{totalTokens.toLocaleString()}</span>
+            <span class="hidden tabular-nums sm:inline" title="Context: {contextTokens.toLocaleString('en-US')} prompt + {completionTokens.toLocaleString('en-US')} completion = {totalTokens.toLocaleString('en-US')} total tokens">{totalTokens.toLocaleString('en-US')}</span>
           {/if}
         </div>
       </header>
@@ -7271,7 +7271,7 @@
           <div class={['group relative min-w-0 px-4 sm:px-[22px]', closesTurn || !finished ? 'mb-4' : 'mb-1', meta[i]?.compaction ? 'border-l border-[var(--oc-violet)]' : '']}>
             {#if meta[i]?.compaction}
               <details class="text-dark-text-secondary">
-                <summary class="cursor-pointer text-[var(--oc-violet)] focus-visible:outline-1 focus-visible:outline-accent">summary · {messageText(msg.content).length.toLocaleString()} chars</summary>
+                <summary class="cursor-pointer text-[var(--oc-violet)] focus-visible:outline-1 focus-visible:outline-accent">summary · {messageText(msg.content).length.toLocaleString('en-US')} chars</summary>
                 <div class="mt-2 max-w-[110ch] text-dark-text">
                   <MessageContent message={msg} workspace={workspaceTransport.selected} raw={!!rawMessages[i]} formatSize={formatFileSize} />
                 </div>
@@ -7841,13 +7841,13 @@
           {#if contextUsage !== null}
             <span
               class={['font-normal tabular-nums', contextUsage >= 90 ? 'text-[var(--oc-red)]' : contextUsage >= 70 ? 'text-[var(--oc-peach)]' : 'text-dark-text-muted']}
-              title={`Latest prompt used ${contextTokens.toLocaleString()} of ${contextWindow.toLocaleString()} tokens`}
+              title={`Latest prompt used ${contextTokens.toLocaleString('en-US')} of ${contextWindow.toLocaleString('en-US')} tokens`}
             >{contextUsage}%</span>
           {/if}
         </h2>
-        <div class="flex justify-between text-dark-text-muted"><span>prompt</span><span class="tabular-nums text-dark-text-secondary">{contextTokens.toLocaleString()}</span></div>
-        <div class="flex justify-between text-dark-text-muted"><span>completion</span><span class="tabular-nums text-dark-text-secondary">{completionTokens.toLocaleString()}</span></div>
-        <div class="flex justify-between text-dark-text-muted"><span>total</span><span class="tabular-nums text-dark-text-secondary">{totalTokens.toLocaleString()}</span></div>
+        <div class="flex justify-between text-dark-text-muted"><span>prompt</span><span class="tabular-nums text-dark-text-secondary">{contextTokens.toLocaleString('en-US')}</span></div>
+        <div class="flex justify-between text-dark-text-muted"><span>completion</span><span class="tabular-nums text-dark-text-secondary">{completionTokens.toLocaleString('en-US')}</span></div>
+        <div class="flex justify-between text-dark-text-muted"><span>total</span><span class="tabular-nums text-dark-text-secondary">{totalTokens.toLocaleString('en-US')}</span></div>
         <div
           class="mt-1.5 flex justify-between border-t border-dark-border pt-1.5 text-dark-text-muted"
           title={conversationCost.unpriced > 0
@@ -7896,12 +7896,12 @@
             {#if cacheStats.last}<span class="ml-auto font-normal tabular-nums text-dark-text-muted">{cacheStats.last.hit}% last</span>{/if}
           </summary>
           {#if cacheStats.last}
-            <div class="flex justify-between text-dark-text-muted" title="Prompt tokens of the latest model call served from the provider's cache."><span>read (last)</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.last.read.toLocaleString()}</span></div>
-            <div class="flex justify-between text-dark-text-muted" title="Prompt tokens of the latest model call written to the provider's cache."><span>write (last)</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.last.write.toLocaleString()}</span></div>
+            <div class="flex justify-between text-dark-text-muted" title="Prompt tokens of the latest model call served from the provider's cache."><span>read (last)</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.last.read.toLocaleString('en-US')}</span></div>
+            <div class="flex justify-between text-dark-text-muted" title="Prompt tokens of the latest model call written to the provider's cache."><span>write (last)</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.last.write.toLocaleString('en-US')}</span></div>
             <div class="flex justify-between text-dark-text-muted"><span>hit (last)</span><span class={['tabular-nums', cacheStats.last.hit > 0 ? 'text-[var(--oc-green)]' : 'text-dark-text-faint']}>{cacheStats.last.hit}%</span></div>
           {/if}
-          <div class="mt-1.5 flex justify-between border-t border-dark-border pt-1.5 text-dark-text-muted"><span>read total</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.read.toLocaleString()}</span></div>
-          <div class="flex justify-between text-dark-text-muted"><span>write total</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.write.toLocaleString()}</span></div>
+          <div class="mt-1.5 flex justify-between border-t border-dark-border pt-1.5 text-dark-text-muted"><span>read total</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.read.toLocaleString('en-US')}</span></div>
+          <div class="flex justify-between text-dark-text-muted"><span>write total</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.write.toLocaleString('en-US')}</span></div>
           <div class="flex justify-between text-dark-text-muted"><span>hit total</span><span class="tabular-nums text-dark-text-secondary">{cacheStats.hit}%</span></div>
           {#if cacheStats.calls > 1 && cacheStats.read === 0 && cacheStats.write === 0}
             <p class="mt-1 text-[var(--oc-peach)]">no cache use reported; for Claude behind an OpenAI-compatible endpoint set the provider's cache format to Anthropic</p>
