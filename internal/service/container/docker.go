@@ -43,7 +43,32 @@ func newDockerDriver() *dockerDriver {
 
 func (d *dockerDriver) Name() string { return "docker" }
 
+// errDockerMissing is reported instead of exec's "executable file not found"
+// when the server has no docker CLI, so the page can say what to do.
+var errDockerMissing = errors.New("docker is not available on this server (no docker command on its PATH); install Docker on the AT host, switch the sandbox backend in Settings → System, or create a space on your own computer")
+
+// dockerAvailable reports whether the docker CLI can be found. It is checked
+// on every use rather than once, so installing Docker later needs no restart.
+func dockerAvailable() error {
+	if _, err := exec.LookPath("docker"); err != nil {
+		return errDockerMissing
+	}
+	return nil
+}
+
+// dockerError maps a failure to start the docker CLI to errDockerMissing.
+func dockerError(err error) error {
+	if errors.Is(err, exec.ErrNotFound) {
+		return errDockerMissing
+	}
+	return err
+}
+
 func (d *dockerDriver) Capabilities() RuntimeCapabilities {
+	if err := dockerAvailable(); err != nil {
+		return RuntimeCapabilities{Backend: "docker", Unavailable: true, Notice: err.Error(),
+			MicroVMNotice: err.Error(), SysboxNotice: err.Error()}
+	}
 	rt := d.isolationRuntimes(context.Background())
 	return RuntimeCapabilities{Backend: "docker", PreservesRootOnStop: true, PersistentHome: true, FileHelperPath: "/usr/local/bin/at-devfs",
 		MicroVMRuntime: rt.kata, MicroVMNotice: rt.kataNotice, SysboxRuntime: rt.sysbox, SysboxNotice: rt.sysboxNotice}
@@ -159,6 +184,9 @@ func dockerConfigLabel(cfg Config) string {
 }
 
 func (d *dockerDriver) Create(ctx context.Context, scope string, cfg Config) (string, error) {
+	if err := dockerAvailable(); err != nil {
+		return "", err
+	}
 	image := cfg.Image
 	if image == "" {
 		image = DefaultConfig().Image
@@ -354,17 +382,24 @@ func (d *dockerDriver) Exec(ctx context.Context, handle string, req ExecRequest)
 	cmd.Stdin = req.Stdin
 	cmd.Stdout = req.Stdout
 	cmd.Stderr = req.Stderr
+	// A non-file Stdin (an io.Pipe for long-lived processes) is copied by a
+	// goroutine that Wait would otherwise wait on forever after a cancel, so
+	// a cancelled command never returned and its sandbox use never ended.
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			return exitErr.ExitCode(), nil
 		}
-		return -1, fmt.Errorf("docker exec: %w", err)
+		return -1, fmt.Errorf("docker exec: %w", dockerError(err))
 	}
 	return 0, nil
 }
 
 func (d *dockerDriver) Attach(ctx context.Context, handle string, workDir string, cols, rows uint16) (Terminal, error) {
+	if err := dockerAvailable(); err != nil {
+		return nil, err
+	}
 	// Prefer bash, but a shell must open in images that ship only sh (alpine).
 	cmd := exec.CommandContext(ctx, "docker", "exec", "-it", "-w", workDir, handle,
 		"sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash -l; fi; exec sh -l")
@@ -423,6 +458,9 @@ func (d *dockerDriver) InstallFile(ctx context.Context, handle, dest string, dat
 }
 
 func (d *dockerDriver) Stop(ctx context.Context, handle string) error {
+	if dockerAvailable() != nil {
+		return nil // no docker CLI: nothing this server started can be running
+	}
 	output, err := exec.CommandContext(ctx, "docker", "stop", "-t", "5", handle).CombinedOutput()
 	if err != nil && !strings.Contains(string(output), "No such container") {
 		return fmt.Errorf("stop managed container: %s: %w", strings.TrimSpace(string(output)), err)
@@ -431,6 +469,9 @@ func (d *dockerDriver) Stop(ctx context.Context, handle string) error {
 }
 
 func (d *dockerDriver) Remove(ctx context.Context, handle string) error {
+	if dockerAvailable() != nil {
+		return nil
+	}
 	output, err := exec.CommandContext(ctx, "docker", "rm", "-f", handle).CombinedOutput()
 	if err != nil && !strings.Contains(string(output), "No such container") {
 		return fmt.Errorf("remove managed container: %s: %w", strings.TrimSpace(string(output)), err)
@@ -443,6 +484,9 @@ func (d *dockerDriver) StopScope(ctx context.Context, scope string) error {
 }
 
 func (d *dockerDriver) Purge(ctx context.Context, scope string) error {
+	if dockerAvailable() != nil {
+		return nil
+	}
 	if err := d.Remove(ctx, dockerContainerName(scope)); err != nil {
 		return err
 	}
@@ -459,6 +503,9 @@ func (d *dockerDriver) Purge(ctx context.Context, scope string) error {
 // cannot be removed), then the volume.
 func (d *dockerDriver) RemoveHome(ctx context.Context, homeScope string) error {
 	volume := dockerHomeVolumeName(homeScope)
+	if dockerAvailable() != nil {
+		return nil
+	}
 	out, err := exec.CommandContext(ctx, "docker", "ps", "-aq", "--filter", "label=at.managed=true", "--filter", "volume="+volume).Output()
 	if err != nil {
 		return fmt.Errorf("list containers using the home: %w", err)

@@ -66,6 +66,9 @@ func (m *Manager) StartProcess(ctx context.Context, scopeID string, cfg Config, 
 	}
 	p := &Process{Stdin: inW, Stdout: outR, done: make(chan struct{}), cancel: cancel}
 	go func() {
+		// Closing the reader on cancel lets a driver's stdin copy end even
+		// when the driver itself cannot interrupt it.
+		go func() { <-runCtx.Done(); _ = inR.Close() }()
 		code, err := m.Driver().Exec(runCtx, handle, ExecRequest{Argv: argv, Env: env, WorkDir: workDir, Stdin: inR, Stdout: outW, Stderr: stderr})
 		p.code, p.err = code, err
 		_ = outW.CloseWithError(io.EOF)

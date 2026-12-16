@@ -51,6 +51,9 @@ type RuntimeCapabilities struct {
 	MultiReplica        bool   `json:"multi_replica"`
 	FileHelperPath      string `json:"file_helper_path,omitempty"`
 	Notice              string `json:"notice,omitempty"`
+	// Unavailable reports that the backend cannot run sandboxes at all on
+	// this server (for example no docker CLI); Notice says why.
+	Unavailable bool `json:"unavailable,omitempty"`
 	// MicroVMRuntime names the VM runtime (Kata) per-space microVM isolation
 	// uses; empty when the backend offers none. MicroVMNotice says why.
 	MicroVMRuntime string `json:"microvm_runtime,omitempty"`
