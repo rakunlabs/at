@@ -158,6 +158,25 @@ func TestDeveloperMachineEndToEnd(t *testing.T) {
 	if w := developerAPIRequest(s, token, "GET", "/api/v1/developer-space/files?path=app", "", header); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "main.txt") {
 		t.Fatalf("list: %d %s", w.Code, w.Body)
 	}
+	// Raw bytes stream through the helper with Range support (video seeking).
+	ranged := map[string]string{"Range": "bytes=6-9"}
+	for k, v := range header {
+		ranged[k] = v
+	}
+	if w := developerAPIRequest(s, token, "GET", "/api/v1/developer-space/files/raw?path=app/main.txt", "", ranged); w.Code != http.StatusPartialContent || w.Body.String() != "from" || !strings.HasPrefix(w.Header().Get("Content-Range"), "bytes 6-9/") {
+		t.Fatalf("ranged raw: %d %q %v", w.Code, w.Body, w.Header())
+	}
+	if w := developerAPIRequest(s, token, "GET", "/api/v1/developer-space/files/raw?path=app/main.txt", "", header); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "hello from AT") || w.Header().Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("raw: %d %q", w.Code, w.Body)
+	}
+	// A folder downloads as a zip.
+	if w := developerAPIRequest(s, token, "GET", "/api/v1/developer-space/files/archive?path=app", "", header); w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/zip" || !strings.HasPrefix(w.Body.String(), "PK") {
+		t.Fatalf("archive: %d %v", w.Code, w.Header())
+	}
+	// Copy works the same way.
+	if w := developerAPIRequest(s, token, "POST", "/api/v1/developer-space/files/copy", `{"from":"app/main.txt","to":"app/copy.txt"}`, header); w.Code != http.StatusOK {
+		t.Fatalf("copy: %d %s", w.Code, w.Body)
+	}
 	// The default space is still the container one: no header, no computer.
 	w = developerAPIRequest(s, token, "GET", "/api/v1/developer-space", "", nil)
 	if strings.Contains(w.Body.String(), `"kind":"machine"`) {

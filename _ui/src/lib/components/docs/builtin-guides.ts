@@ -57,6 +57,103 @@ Personal profiles are workspace-bound and private to their account. They appear 
 A self-hosted FreeLLMAPI or OmniRoute can be added as a custom OpenAI-compatible personal provider, using its own base URL and unified key. That is optional, not required by this setup. AT sees aggregate usage for that endpoint, not its underlying account balances. In Chats a browser-local provider can instead reach an aggregator on your computer; server-side workspace quotas do not apply to browser-local calls.
 `),
   builtin(
+    'developer-computers',
+    'Your computer as a Developer Space',
+    'Connect a laptop, home PC or server with `at machine connect` and work on it from Chats',
+    'Terminal',
+    `
+## Your computer as a Developer Space
+
+A Developer Space normally runs in a Docker container on the AT server. If the server has no Docker, or you want the agents to work on **your own machine** (your laptop, a home PC, a build server), connect that computer instead. The space then becomes a folder on it: the file tree, terminal, source control and the Chats **Developer Space** tools all run there.
+
+The computer opens an **outbound** connection to AT. You do not open a port, set up a VPN or change a firewall, and the AT server needs no extra configuration.
+
+### What you need
+
+- The \`at\` binary on the computer (the same program as the server; a download command is shown below). Nothing else: no Python, Docker or extra tools. File browsing, editing, previews and downloads are handled by \`at\` itself.
+- Linux, macOS or Windows. On Windows, \`dev_bash\` needs a \`sh\`; install **Git for Windows**. The terminal uses ConPTY (Windows 10 1809 or later).
+- The computer must be able to reach AT's address over HTTPS.
+
+### 1. Add the computer in AT
+
+1. Open **Developer Spaces**, open the space menu in the toolbar and choose **Computers…**.
+2. Enter a name (for example *Home PC*) and choose **Add computer**.
+3. AT shows a pairing command with a **one-time token**. It works once and expires after **15 minutes**; **Pair again** creates a new one.
+
+### 2. Run the command on the computer
+
+If \`at\` is already installed:
+
+\`\`\`bash
+at machine connect --server https://at.example.com --token atpair_…
+\`\`\`
+
+Linux / macOS, downloading \`at\` from the latest release first:
+
+\`\`\`bash
+os=$(uname -s); arch=$(uname -m); [ "$arch" = aarch64 ] && arch=arm64
+curl -fsSL "https://github.com/rakunlabs/at/releases/latest/download/at_\${os}_\${arch}.tar.gz" | tar -xz at
+./at machine connect --server https://at.example.com --token atpair_…
+\`\`\`
+
+Windows (PowerShell, \`at.exe\` from the release zip):
+
+\`\`\`powershell
+.\\at.exe machine connect --server https://at.example.com --token atpair_…
+\`\`\`
+
+Copy the command from the Computers panel rather than typing it: the server address there already includes AT's sub-path, if it has one.
+
+The first run trades the token for a credential and saves it in your config folder (\`~/.config/at/machine.json\` on Linux, readable only by you). The computer turns **online** in the Computers panel within a few seconds.
+
+By default the folder \`~/at-workspace\` is shared and created if missing. To share another one:
+
+\`\`\`bash
+at machine connect --root ~/code
+\`\`\`
+
+Keep the command running; **Ctrl+C** disconnects. Later runs need only \`at machine connect\`; the server, credential and folder are remembered.
+
+### 3. Create a space on it
+
+1. In the space menu choose **New space**.
+2. Pick **One of my computers**, choose the computer, and optionally a **Folder** inside the shared folder (for example \`code\`; empty means the whole shared folder).
+3. Choose **Create**, then **Open**.
+
+Each top-level folder in the space is a project, exactly as in a container space. You can keep several spaces, on containers and on computers; the one marked default is used by Chats unless a chat picks another.
+
+### 4. Use it from Chats
+
+Turn on the **Developer Space** tools in the Chats workbench and pick the space. The agent reads and edits files, runs commands and commits **on your computer**. The **Work on <project> in Chats** link in Developer Spaces opens a chat with the tools already on.
+
+### Security: commands run as you
+
+- Commands run as **the account that started \`at machine connect\`**, with its files, SSH keys and network access. There is no container around them. Do not run it as root or Administrator.
+- Paths are confined to the shared folder: AT refuses anything outside it. Commands you or the agent run can still reach whatever that account can.
+- Keep the approval mode in Chats on **ask** or **auto** unless you trust the task: \`ask\` asks before every command, \`auto\` asks before risky ones (push, \`sudo\`, \`rm\` outside the project, …). **allow all** never asks.
+- Removing or resetting a space on a computer **never deletes files there**; only the AT record goes away.
+
+### Managing computers
+
+\`\`\`bash
+at machine status    # which server, name and shared folder are saved
+at machine forget    # delete the saved credential from this computer
+\`\`\`
+
+Under **Computers…**, click a name to rename it, **Pair again** after reinstalling, and the bin icon to remove it. Removing a computer closes its connection at once and its credential stops working; its spaces stay listed (offline) until you delete them.
+
+To keep it connected after logout or reboot, run \`at machine connect\` from your system's service manager (a systemd user unit, launchd, or Task Scheduler).
+
+### Troubleshooting
+
+- **"pairing failed: 401 Unauthorized"** — the token was already used or older than 15 minutes. Choose **Pair again** and use the new command. A 404 means Developer Spaces are turned off on the server.
+- **"this computer is not paired yet"** — run once with \`--server\` and \`--token\`.
+- **Offline in AT** — the command is not running, or the computer cannot reach the server. Tools then fail immediately with a message the model reads; start \`at machine connect\` again and press **Open**.
+- **\`sh\` not found on Windows** — install Git for Windows and reopen the terminal.
+- **"Docker is not available on this server"** on a container space — the AT server has no Docker. Use a space on your computer as described here, or ask an administrator to configure a sandbox backend under **Settings → System**.
+`,
+  ),
+  builtin(
     'local-providers',
     'Local providers',
     'Use your own OpenAI-compatible model server or API key from Chats',

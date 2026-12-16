@@ -106,7 +106,7 @@
   <div class="flex items-center gap-2">
     <Monitor size={14} class="text-dark-text-muted" />
     <h2 class="font-medium text-dark-text">Your computers</h2>
-    <span class="text-dark-text-muted">— connect your own machine (home PC, laptop, a server) and create spaces on it. It needs no open port.</span>
+    <span class="text-dark-text-muted">— connect your own machine (home PC, laptop, a server) and create spaces on it. It needs no open port. <a href="#/docs?g=developer-computers" class="underline underline-offset-2 hover:text-dark-text">How it works</a></span>
     <span class="flex-1"></span>
     <button type="button" onclick={onclose} class="p-1 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" aria-label="Close"><X size={14} /></button>
   </div>

@@ -2,39 +2,43 @@
   import { onMount, tick } from 'svelte';
   import {
     ChevronDown, Download, FilePlus, FolderGit2, FolderPlus, GitBranch, LoaderCircle, MessageSquare,
-    PanelBottom, PanelLeft, PanelRight, Power, RefreshCw, Search, Settings, Trash2, Upload, X, FileText, GitCompare,
-    Monitor, Plus, Star, Server,
+    PanelBottom, PanelLeft, PanelRight, Power, RefreshCw, Search, Settings, Trash2, Upload, X, GitCompare,
+    Monitor, Plus, Star, Server, Eye, EyeOff, ChevronsDownUp, ChevronRight, Copy, Scissors, ClipboardPaste, Pencil,
+    SquareTerminal, Link2, Files, FolderOpen, FileText, FolderUp, FolderDown,
   } from 'lucide-svelte';
   import SquareAlert from '@/lib/components/icons/SquareAlert.svelte';
   import { storeNavbar } from '@/lib/store/store.svelte';
   import { addToast } from '@/lib/store/toast.svelte';
   import {
-    cloneDeveloperProject, createDeveloperFile, deleteDeveloperFile,
+    cloneDeveloperProject, copyDeveloperFile, createDeveloperFile, deleteDeveloperFile,
     fetchDeveloperFileBlob, getDeveloperGitDiff, getDeveloperGitStatus, getDeveloperSpace, listDeveloperFiles,
     readDeveloperFile, renameDeveloperFile, resetDeveloperSpace, searchDeveloperFiles, startDeveloperSpace, stopDeveloperSpace,
     updateDeveloperSpace, uploadDeveloperFile, writeDeveloperFile, DEFAULT_DEVELOPER_IMAGE,
     listDeveloperSpaces, createDeveloperSpace, updateDeveloperSpaceMeta, deleteDeveloperSpace, listDeveloperMachines, developerSpaceSelection,
+    developerFileURL,
     type DeveloperFileEntry, type DeveloperSearchMatch, type DeveloperSpace, type DeveloperMachine,
   } from '@/lib/api/developer-spaces';
   import MachinesPanel from '@/lib/components/developer/MachinesPanel.svelte';
   import { developerSpaceLabel } from '@/lib/helper/developer-machines';
   import { dockerInsideAllowed, isolationDescription, isolationOptions, type DeveloperIsolation } from '@/lib/helper/developer-isolation';
-  import FileTree from '@/lib/components/developer/FileTree.svelte';
+  import FileTree, { fileIcons, TREE_DRAG_TYPE } from '@/lib/components/developer/FileTree.svelte';
   import CodeEditor from '@/lib/components/developer/CodeEditor.svelte';
   import GitPanel from '@/lib/components/developer/GitPanel.svelte';
   import TerminalPanel from '@/lib/components/developer/TerminalPanel.svelte';
   import HomeSettings from '@/lib/components/developer/HomeSettings.svelte';
   import Markdown from '@/lib/components/Markdown.svelte';
   import {
-    baseName, isImagePath, isMarkdownFile, isWithin, joinPath, parentPath, renamedPath, validEntryName,
+    baseName, isMarkdownFile, isWithin, joinPath, parentPath, renamedPath, validEntryName,
     SNAPSHOT_DIR, chatProjectLink, type DeveloperTerminalTab,
+    copyName, fileKind, flattenTree, formatSize, isHiddenName, previewKind, uploadFolders, type TreeDraft, type UploadItem,
   } from '@/lib/helper/developer-space';
+  import { droppedItems, pickedItems, MAX_UPLOAD_FILES } from '@/lib/helper/developer-upload';
   import { router } from 'svelte-spa-router';
 
   storeNavbar.title = 'Developer Space';
 
   // ─── Tabs in the main area ───
-  type FileTab = { kind: 'file'; key: string; path: string; content: string; saved: string; version: string; loading: boolean; binary: boolean; tooLarge: boolean; preview: boolean; imageURL: string; error: string; stale: boolean };
+  type FileTab = { kind: 'file'; key: string; path: string; content: string; saved: string; version: string; loading: boolean; binary: boolean; tooLarge: boolean; preview: boolean; imageURL: string; mediaURL: string; error: string; stale: boolean };
   type DiffTab = { kind: 'diff'; key: string; project: string; file: string; staged: boolean; untracked: boolean; head: boolean; diff: string; loading: boolean };
   type Tab = FileTab | DiffTab;
 
@@ -81,6 +85,14 @@
   let cloneBranch = $state('');
   let creatingProject = $state(false);
   let menu = $state<{ x: number; y: number; entry: DeveloperFileEntry | null; folder: string } | null>(null);
+  // File management in the tree.
+  let showHidden = $state(true);
+  let treeFilter = $state('');
+  let focusedPath = $state('');
+  let draft = $state<TreeDraft | null>(null);
+  let clipboard = $state<{ path: string; type: DeveloperFileEntry['type']; mode: 'cut' | 'copy' } | null>(null);
+  const treeRoot = $derived(project);
+  const focusedEntry = $derived(focusedPath ? (listings[parentPath(focusedPath)] ?? []).find(e => e.path === focusedPath) : undefined);
   let searchQuery = $state('');
   let searchResults = $state<DeveloperSearchMatch[]>([]);
   let searching = $state(false);
@@ -94,7 +106,10 @@
   const storedIsolation = $derived<DeveloperIsolation>((space?.config?.isolation ?? '') as DeveloperIsolation);
   const selectedIsolation = $derived(isolationChoices.find(option => option.id === settingsForm.isolation));
   let uploadInput: HTMLInputElement;
+  let folderUploadInput: HTMLInputElement;
   let uploadFolder = '';
+  let upload = $state<{ done: number; total: number; bytes: number; totalBytes: number; current: string; cancelled: boolean; failed: number } | null>(null);
+  let imageSizes = $state<Record<string, string>>({});
   /** A file Chats asked to open; opened once the runtime is attached. */
   let pendingFile = '';
 
@@ -115,6 +130,7 @@
       if (typeof saved.showLeft === 'boolean') showLeft = saved.showLeft;
       if (saved.rightView === 'git' || saved.rightView === 'none') rightView = saved.rightView;
       if (typeof saved.project === 'string') project = saved.project;
+      if (typeof saved.showHidden === 'boolean') showHidden = saved.showHidden;
     } catch { /* defaults */ }
     if (window.matchMedia('(max-width: 767px)').matches) { showLeft = false; rightView = 'none'; showTerminal = false; }
     // Chats links here with ?project=&file= after an edit.
@@ -131,7 +147,7 @@
   });
 
   $effect(() => {
-    const layout = { leftWidth, rightWidth, terminalHeight, terminalMinimized, showTerminal, showLeft, rightView, project };
+    const layout = { leftWidth, rightWidth, terminalHeight, terminalMinimized, showTerminal, showLeft, rightView, project, showHidden };
     localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
   });
 
@@ -167,7 +183,7 @@
     // A space that is already running (started earlier, or used from Chats)
     // is attached to without starting anything.
     // A computer that is offline has nothing to attach to yet.
-    const reachable = space.kind !== 'machine' || !!machines.find(m => m.id === space!.machine_id)?.online;
+    const reachable = space.kind === 'machine' ? !!machines.find(m => m.id === space!.machine_id)?.online : !space.runtime?.unavailable;
     if (reachable && space.status === 'ready' && !space.execution_suspended && !space.active_control_id) await attach();
   }
 
@@ -375,7 +391,7 @@
       // .at-snapshots holds the undo history; it is not a project.
       const entries = folder === '' ? result.entries.filter(e => e.name !== SNAPSHOT_DIR) : result.entries;
       listings = { ...listings, [folder]: entries };
-      if (folder === '') projects = entries.filter(e => e.type === 'dir');
+      if (folder === '') projects = entries.filter(e => e.type === 'dir' && !isHiddenName(e.name));
     } catch (e: any) {
       if (e?.response?.status === 404) {
         const { [folder]: _, ...rest } = listings; listings = rest;
@@ -434,7 +450,7 @@
     const existing = tabs.find(t => t.key === key);
     activeKey = key;
     if (existing) return;
-    const tab: FileTab = { kind: 'file', key, path, content: '', saved: '', version: '', loading: true, binary: false, tooLarge: false, preview: isMarkdownFile(path), imageURL: '', error: '', stale: false };
+    const tab: FileTab = { kind: 'file', key, path, content: '', saved: '', version: '', loading: true, binary: false, tooLarge: false, preview: isMarkdownFile(path), imageURL: '', mediaURL: '', error: '', stale: false };
     tabs = [...tabs, tab];
     await loadFileTab(key);
   }
@@ -454,7 +470,25 @@
     if (!tab) return;
     patchTab(key, { loading: true, error: '' });
     try {
-      if (isImagePath(tab.path)) {
+      const kind = previewKind(tab.path);
+      if (kind === 'pdf') {
+        // A sandboxed response (CSP sandbox) is refused by Chrome's PDF
+        // viewer, so PDFs load as a blob, like images.
+        const blob = await fetchDeveloperFileBlob(tab.path);
+        if (tab.mediaURL.startsWith('blob:')) URL.revokeObjectURL(tab.mediaURL);
+        patchTab(key, { mediaURL: URL.createObjectURL(new Blob([blob], { type: 'application/pdf' })), loading: false, binary: true, stale: false });
+        return;
+      }
+      if (kind === 'video' || kind === 'audio') {
+        // Streamed by the server with Range support: the element seeks
+        // without downloading the whole file. A cache-busting key makes
+        // Reload fetch the current bytes.
+        const url = new URL(developerFileURL(tab.path));
+        url.searchParams.set('v', String(Date.now()));
+        patchTab(key, { mediaURL: url.toString(), loading: false, binary: true, stale: false });
+        return;
+      }
+      if (kind === 'image') {
         const blob = await fetchDeveloperFileBlob(tab.path);
         if (tab.imageURL) URL.revokeObjectURL(tab.imageURL);
         patchTab(key, { imageURL: URL.createObjectURL(blob), loading: false, binary: true, stale: false });
@@ -505,6 +539,7 @@
     const tab = tabs.find(t => t.key === key);
     if (tab?.kind === 'file' && tab.content !== tab.saved && !confirm(`Discard unsaved changes to ${baseName(tab.path)}?`)) return;
     if (tab?.kind === 'file' && tab.imageURL) URL.revokeObjectURL(tab.imageURL);
+    if (tab?.kind === 'file' && tab.mediaURL.startsWith('blob:')) URL.revokeObjectURL(tab.mediaURL);
     const index = tabs.findIndex(t => t.key === key);
     tabs = tabs.filter(t => t.key !== key);
     if (activeKey === key) activeKey = tabs[Math.min(index, tabs.length - 1)]?.key ?? '';
@@ -512,60 +547,206 @@
 
   async function download(path: string) {
     if (!runtimeAvailable) return;
-    try {
-      const blob = await fetchDeveloperFileBlob(path);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = baseName(path); a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (e: any) {
-      addToast(e?.message || 'Download failed', 'alert');
-    }
+    // A plain link: the server streams the file, so large files never sit
+    // in the page's memory. The download attribute keeps a failed request
+    // (stopped space, deleted file) in the downloads bar instead of
+    // navigating away from the page.
+    const a = document.createElement('a');
+    a.href = developerFileURL(path, { download: true });
+    a.download = baseName(path);
+    a.rel = 'noopener';
+    a.click();
   }
 
   // ─── Tree actions ───
 
   function showMenu(event: MouseEvent, entry: DeveloperFileEntry | null, folder = '') {
     if (!runtimeAvailable) return;
-    menu = { x: Math.min(event.clientX, window.innerWidth - 200), y: Math.min(event.clientY, window.innerHeight - 260), entry, folder: entry ? (entry.type === 'dir' ? entry.path : parentPath(entry.path)) : folder };
+    menu = { x: Math.min(event.clientX, window.innerWidth - 250), y: Math.min(event.clientY, window.innerHeight - 440), entry, folder: entry ? (entry.type === 'dir' ? entry.path : parentPath(entry.path)) : folder };
   }
 
   async function createEntry(folder: string, type: 'file' | 'dir') {
     if (!runtimeAvailable) return;
     menu = null;
-    const name = prompt(type === 'dir' ? 'New folder name' : 'New file name');
-    if (name === null) return;
-    const problem = validEntryName(name);
-    if (problem) { addToast(problem, 'alert'); return; }
-    const path = joinPath(folder, name.trim());
-    try {
-      await createDeveloperFile(path, type);
-      if (folder) expanded = { ...expanded, [folder]: true };
-      await loadFolder(folder);
-      if (type === 'file') await openFile(path);
-    } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not create it', 'alert');
+    // The new name is typed inline in the tree, inside the target folder.
+    if (folder && !expanded[folder]) {
+      expanded = { ...expanded, [folder]: true };
+      if (!listings[folder]) await loadFolder(folder);
     }
+    sidebarView = 'files';
+    showLeft = true;
+    treeFilter = '';
+    draft = { mode: 'create', folder, type };
   }
 
   async function renameEntry(entry: DeveloperFileEntry) {
     if (!runtimeAvailable) return;
     menu = null;
-    const name = prompt('New name', entry.name);
-    if (name === null || name.trim() === entry.name) return;
+    draft = { mode: 'rename', path: entry.path };
+  }
+
+  /** Applies the inline input. Blur and Enter both commit; an unchanged or empty name cancels. */
+  async function commitDraft(current: TreeDraft, rawName: string) {
+    if (!runtimeAvailable || draft !== current) return;
+    draft = null;
+    const name = rawName.trim();
+    if (current.mode === 'create') {
+      if (!name) return;
+      const problem = validEntryName(name);
+      if (problem) { addToast(problem, 'alert'); return; }
+      const path = joinPath(current.folder, name);
+      try {
+        await createDeveloperFile(path, current.type);
+        await loadFolder(current.folder);
+        focusedPath = path;
+        if (current.type === 'file') await openFile(path);
+      } catch (e: any) {
+        addToast(e?.response?.data?.message || 'Could not create it', 'alert');
+      }
+      return;
+    }
+    const from = current.path;
+    if (!name || name === baseName(from)) return;
     const problem = validEntryName(name);
     if (problem) { addToast(problem, 'alert'); return; }
-    const to = joinPath(parentPath(entry.path), name.trim());
+    await moveEntry(from, joinPath(parentPath(from), name));
+  }
+
+  /** Renames or moves `from` to `to`, keeping open tabs, the project and the clipboard pointed at it. */
+  async function moveEntry(from: string, to: string) {
+    if (!runtimeAvailable) return;
+    if (from === to) return;
+    const dirtyInside = tabs.some(t => t.kind === 'file' && isWithin(t.path, from) && t.content !== t.saved);
+    if (dirtyInside && !confirm(`${baseName(from)} has unsaved edits open. Move it anyway? The edits stay in their tabs.`)) return;
     try {
-      await renameDeveloperFile(entry.path, to);
-      tabs = tabs.map(t => (t.kind === 'file' && isWithin(t.path, entry.path) ? { ...t, path: renamedPath(t.path, entry.path, to), key: `file:${renamedPath(t.path, entry.path, to)}` } : t));
-      if (activeKey.startsWith('file:') && isWithin(activeKey.slice(5), entry.path)) activeKey = `file:${renamedPath(activeKey.slice(5), entry.path, to)}`;
-      if (project === entry.path) project = to;
-      await loadFolder(parentPath(entry.path));
+      await renameDeveloperFile(from, to);
+      tabs = tabs.map(t => (t.kind === 'file' && isWithin(t.path, from) ? { ...t, path: renamedPath(t.path, from, to), key: `file:${renamedPath(t.path, from, to)}` } : t));
+      if (activeKey.startsWith('file:') && isWithin(activeKey.slice(5), from)) activeKey = `file:${renamedPath(activeKey.slice(5), from, to)}`;
+      if (project === from) project = to;
+      if (clipboard && isWithin(clipboard.path, from)) clipboard = null;
+      expanded = Object.fromEntries(Object.entries(expanded).map(([k, v]) => [renamedPath(k, from, to), v]));
+      focusedPath = to;
+      await Promise.all([...new Set([parentPath(from), parentPath(to)])].map(loadFolder));
       void refreshGitMarks();
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Could not rename it', 'alert');
+      addToast(e?.response?.data?.message || 'Could not move it', 'alert');
     }
+  }
+
+  /** Dropped on a folder: moves a tree entry there under the same name. */
+  async function dropMove(from: string, toFolder: string) {
+    if (!runtimeAvailable) return;
+    if (isWithin(toFolder, from)) { addToast('A folder cannot be moved into itself.', 'alert'); return; }
+    const target = joinPath(toFolder, baseName(from));
+    if ((listings[toFolder] ?? []).some(e => e.path === target)) { addToast(`${baseName(from)} already exists in ${toFolder || 'the space'}.`, 'alert'); return; }
+    await moveEntry(from, target);
+  }
+
+  function setClipboard(entry: DeveloperFileEntry, mode: 'cut' | 'copy') {
+    menu = null;
+    clipboard = { path: entry.path, type: entry.type, mode };
+    addToast(`${mode === 'cut' ? 'Cut' : 'Copied'} ${entry.name}. Paste it into a folder.`, 'info');
+  }
+
+  /** Pastes the clipboard into `folder`; a copy next to an existing name gets " copy". */
+  async function pasteInto(folder: string) {
+    if (!runtimeAvailable) return;
+    menu = null;
+    const item = clipboard;
+    if (!item) return;
+    if (item.type === 'dir' && isWithin(folder, item.path)) { addToast('A folder cannot be pasted into itself.', 'alert'); return; }
+    if (!listings[folder]) await loadFolder(folder);
+    const taken = new Set((listings[folder] ?? []).map(e => e.name));
+    if (item.mode === 'cut') {
+      if (parentPath(item.path) === folder) { clipboard = null; return; }
+      if (taken.has(baseName(item.path))) { addToast(`${baseName(item.path)} already exists here.`, 'alert'); return; }
+      await moveEntry(item.path, joinPath(folder, baseName(item.path)));
+      clipboard = null;
+    } else {
+      await copyEntry(item.path, joinPath(folder, copyName(baseName(item.path), taken, item.type === 'dir')));
+    }
+    if (folder) expanded = { ...expanded, [folder]: true };
+  }
+
+  async function duplicateEntry(entry: DeveloperFileEntry) {
+    if (!runtimeAvailable) return;
+    menu = null;
+    const folder = parentPath(entry.path);
+    const taken = new Set((listings[folder] ?? []).map(e => e.name));
+    await copyEntry(entry.path, joinPath(folder, copyName(entry.name, taken, entry.type === 'dir')));
+  }
+
+  async function copyEntry(from: string, to: string) {
+    if (!runtimeAvailable) return;
+    try {
+      await copyDeveloperFile(from, to);
+      await loadFolder(parentPath(to));
+      focusedPath = to;
+      void refreshGitMarks();
+    } catch (e: any) {
+      addToast(e?.response?.data?.message || 'Could not copy it', 'alert');
+    }
+  }
+
+  async function copyPath(path: string, absolute: boolean) {
+    menu = null;
+    const text = absolute ? (isMachine ? path : `/workspace/${path}`) : path;
+    try { await navigator.clipboard.writeText(text); addToast('Path copied.', 'info'); }
+    catch { addToast(text, 'info'); }
+  }
+
+  function terminalAt(folder: string) {
+    if (!runtimeAvailable) return;
+    menu = null;
+    terminals = [...terminals, { id: `t${Date.now()}`, cwd: folder, generation: 0 }];
+    activeTerminal = terminals[terminals.length - 1].id;
+    showTerminal = true;
+    terminalMinimized = false;
+  }
+
+  function collapseAll() {
+    expanded = project ? { [project]: true } : {};
+  }
+
+  /** Arrow keys, Enter, F2, Delete and clipboard shortcuts on the focused tree row. */
+  function treeKeydown(event: KeyboardEvent) {
+    if (!runtimeAvailable || draft || (event.target as HTMLElement).tagName === 'INPUT') return;
+    const rows = flattenTree(listings, expanded, treeRoot, showHidden, treeFilter);
+    if (!rows.length) return;
+    const index = rows.findIndex(r => r.path === focusedPath);
+    const current = index >= 0 ? rows[index] : undefined;
+    const go = (row: DeveloperFileEntry | undefined) => {
+      if (!row) return;
+      focusedPath = row.path;
+      void tick().then(() => document.querySelector<HTMLElement>(`[data-tree-path="${CSS.escape(row.path)}"]`)?.focus());
+    };
+    const mod = event.ctrlKey || event.metaKey;
+    let handled = true;
+    switch (event.key) {
+      case 'ArrowDown': go(rows[Math.min(rows.length - 1, index + 1)]); break;
+      case 'ArrowUp': go(rows[Math.max(0, index - 1)]); break;
+      case 'Home': go(rows[0]); break;
+      case 'End': go(rows[rows.length - 1]); break;
+      case 'ArrowRight':
+        if (current?.type === 'dir') { if (!expanded[current.path]) void toggleFolder(current.path); else go(rows[index + 1]); }
+        break;
+      case 'ArrowLeft':
+        if (current?.type === 'dir' && expanded[current.path]) void toggleFolder(current.path);
+        else go(rows.find(r => r.path === parentPath(current?.path ?? '')));
+        break;
+      case 'Enter':
+        if (current) { if (current.type === 'dir') void toggleFolder(current.path); else void openFile(current.path); }
+        break;
+      case 'F2': if (current) void renameEntry(current); break;
+      case 'Delete': if (current) void deleteEntry(current); break;
+      default:
+        if (mod && event.key.toLowerCase() === 'c' && current) setClipboard(current, 'copy');
+        else if (mod && event.key.toLowerCase() === 'x' && current) setClipboard(current, 'cut');
+        else if (mod && event.key.toLowerCase() === 'v' && clipboard) void pasteInto(current ? (current.type === 'dir' ? current.path : parentPath(current.path)) : treeRoot);
+        else if (mod && event.key.toLowerCase() === 'd' && current) void duplicateEntry(current);
+        else handled = false;
+    }
+    if (handled) event.preventDefault();
   }
 
   async function deleteEntry(entry: DeveloperFileEntry) {
@@ -578,6 +759,8 @@
       tabs = tabs.filter(t => !(t.kind === 'file' && isWithin(t.path, entry.path)));
       if (activeKey && !tabs.some(t => t.key === activeKey)) activeKey = tabs[0]?.key ?? '';
       if (project === entry.path) project = '';
+      if (clipboard && isWithin(clipboard.path, entry.path)) clipboard = null;
+      if (isWithin(focusedPath, entry.path)) focusedPath = parentPath(entry.path);
       await loadFolder(parentPath(entry.path));
       void refreshGitMarks();
     } catch (e: any) {
@@ -585,26 +768,81 @@
     }
   }
 
-  function pickUpload(folder: string) {
+  function pickUpload(folder: string, folders = false) {
     if (!runtimeAvailable) return;
     menu = null;
     uploadFolder = folder;
-    uploadInput.click();
+    (folders ? folderUploadInput : uploadInput).click();
   }
 
+  /** Plain file list (picker or a drop without folders). */
   async function uploadFiles(folder: string, files: FileList | File[]) {
     if (!runtimeAvailable) return;
-    const list = [...files];
-    if (!list.length) return;
-    let failed = 0;
-    for (const file of list) {
-      try { await uploadDeveloperFile(folder, file); }
-      catch (e: any) { failed++; addToast(`${file.name}: ${e?.response?.data?.message || 'upload failed'}`, 'alert'); }
+    await uploadItems(folder, [...files].map(file => ({ file, relativePath: file.name })));
+  }
+
+  /** A drop on the tree: folders are walked so their structure is kept. */
+  async function uploadDrop(folder: string, transfer: DataTransfer) {
+    if (!runtimeAvailable) return;
+    const { items, truncated } = await droppedItems(transfer);
+    if (truncated) addToast(`Only the first ${MAX_UPLOAD_FILES} files of the drop are uploaded.`, 'alert');
+    await uploadItems(folder, items);
+  }
+
+  /**
+   * Uploads files keeping their relative folders: folders are created first
+   * (shallowest first), then files one at a time with a progress strip.
+   * Cancel stops after the file in flight.
+   */
+  async function uploadItems(folder: string, items: UploadItem[]) {
+    if (!runtimeAvailable) return;
+    if (!items.length) return;
+    if (upload) { addToast('An upload is already running.', 'alert'); return; }
+    if (items.length > MAX_UPLOAD_FILES) {
+      addToast(`Only the first ${MAX_UPLOAD_FILES} files are uploaded.`, 'alert');
+      items = items.slice(0, MAX_UPLOAD_FILES);
     }
-    if (folder) expanded = { ...expanded, [folder]: true };
-    await loadFolder(folder);
-    if (list.length - failed > 0) addToast(`Uploaded ${list.length - failed} file${list.length - failed === 1 ? '' : 's'}`);
-    void refreshGitMarks();
+    const totalBytes = items.reduce((sum, item) => sum + item.file.size, 0);
+    upload = { done: 0, total: items.length, bytes: 0, totalBytes, current: '', cancelled: false, failed: 0 };
+    try {
+      for (const sub of uploadFolders(items)) {
+        try { await createDeveloperFile(joinPath(folder, sub), 'dir'); }
+        catch (e: any) { if (e?.response?.status !== 409) throw e; }
+      }
+      for (const item of items) {
+        if (upload.cancelled) break;
+        upload.current = item.relativePath;
+        const target = joinPath(folder, parentPath(item.relativePath));
+        try { await uploadDeveloperFile(target, item.file); }
+        catch (e: any) {
+          upload.failed++;
+          if (upload.failed <= 3) addToast(`${item.relativePath}: ${e?.response?.data?.message || 'upload failed'}`, 'alert');
+        }
+        upload.done++;
+        upload.bytes += item.file.size;
+      }
+    } catch (e: any) {
+      addToast(e?.response?.data?.message || 'Upload failed', 'alert');
+    } finally {
+      const { done, failed, cancelled } = upload;
+      upload = null;
+      if (folder) expanded = { ...expanded, [folder]: true };
+      await loadFolder(folder);
+      const ok = done - failed;
+      if (ok > 0) addToast(`Uploaded ${ok} file${ok === 1 ? '' : 's'}${failed ? `, ${failed} failed` : ''}${cancelled ? ' (cancelled)' : ''}`);
+      void refreshGitMarks();
+    }
+  }
+
+  /** Folders download as a zip the server streams; the browser handles the file. */
+  function downloadFolder(path: string) {
+    if (!runtimeAvailable) return;
+    menu = null;
+    const a = document.createElement('a');
+    a.href = developerFileURL(path, { folder: true });
+    a.download = `${baseName(path) || 'workspace'}.zip`;
+    a.rel = 'noopener';
+    a.click();
   }
 
   // ─── Projects ───
@@ -728,6 +966,12 @@
       if (showTerminal && !terminals.length) newTerminal();
     }
     if (event.key === 'Escape') { menu = null; projectMenu = false; spaceMenu = false; }
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'e' && runtimeAvailable) {
+      event.preventDefault();
+      showLeft = true;
+      sidebarView = 'files';
+      void tick().then(() => (document.querySelector<HTMLElement>('[data-tree-path][tabindex="0"]') ?? document.querySelector<HTMLElement>('[data-tree-path]'))?.focus());
+    }
   }
 
   function tabLabel(tab: Tab) {
@@ -740,6 +984,7 @@
 <svelte:window onkeydown={keydown} onclick={() => { menu = null; spaceMenu = false; }} />
 
 <input bind:this={uploadInput} type="file" multiple class="hidden" onchange={event => { const files = event.currentTarget.files; if (files) void uploadFiles(uploadFolder, files); event.currentTarget.value = ''; }} />
+<input bind:this={folderUploadInput} type="file" multiple webkitdirectory class="hidden" onchange={event => { const files = event.currentTarget.files; if (files) void uploadItems(uploadFolder, pickedItems(files)); event.currentTarget.value = ''; }} />
 
 {#if loadError}
   <div class="p-6"><p role="alert" class="settings-error">{loadError}</p><button class="settings-button mt-3" onclick={boot}>Try again</button></div>
@@ -816,7 +1061,7 @@
       {#if runtimeConnected && space.status === 'ready' && !starting}
         <button type="button" onclick={stop} class="p-1.5 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title={isMachine ? 'Disconnect the page (the computer stays connected)' : 'Stop the container (files are kept)'} aria-label="Stop the space"><Power size={14} /></button>
       {:else if !starting}
-        <button type="button" onclick={start} disabled={starting || !!space.active_control_id || (isMachine && !machineOnline)} class="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-dark-base hover:bg-dark-highest bg-accent disabled:opacity-50" title={isMachine ? (machineOnline ? 'Open the folder on your computer' : 'Run `at machine connect` on the computer first') : 'Start the container'}>{isMachine ? 'Open' : 'Start'}</button>
+        <button type="button" onclick={start} disabled={starting || !!space.active_control_id || (isMachine ? !machineOnline : !!space.runtime?.unavailable)} class="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-dark-base hover:bg-dark-highest bg-accent disabled:opacity-50" title={isMachine ? (machineOnline ? 'Open the folder on your computer' : 'Run `at machine connect` on the computer first') : space.runtime?.unavailable ? (space.runtime.notice || 'Containers are not available on this server') : 'Start the container'}>{isMachine ? 'Open' : 'Start'}</button>
       {/if}
       {#if !isMachine}
         <button type="button" onclick={() => (settingsOpen ? (settingsOpen = false) : openSettings())} class={['p-1.5 hover:text-dark-text hover:bg-dark-elevated', settingsOpen ? 'text-dark-text' : 'text-dark-text-muted']} title="Space settings (image and resource limits)" aria-label="Space settings" aria-expanded={settingsOpen}><Settings size={14} /></button>
@@ -882,8 +1127,8 @@
     </p>
   {/if}
 
-  {#if space?.runtime?.notice}
-    <p class="border-b border-dark-border px-3 py-2 text-xs text-dark-text-secondary">{space.runtime.notice}</p>
+  {#if space?.runtime?.notice && !(isMachine && space.runtime.unavailable)}
+    <p class="border-b border-dark-border px-3 py-2 text-xs text-dark-text-secondary">{space.runtime.notice}{#if space.runtime.unavailable} <a href="#/docs?g=developer-computers" class="underline underline-offset-2 hover:text-dark-text">Connect your computer instead</a>.{/if}</p>
   {/if}
 
   {#if settingsOpen && space}
@@ -960,19 +1205,25 @@
     <!-- Left: explorer -->
     {#if showLeft}
       <aside class="grain-background flex min-h-0 shrink-0 flex-col border-r border-dark-border bg-dark-base max-md:absolute max-md:inset-y-10 max-md:left-0 max-md:z-20 max-md:w-[85vw] max-md:shadow-xl" style={`width:${leftWidth}px`}>
-        <a href={chatProjectLink(project)} class="flex items-center gap-2 border-b border-dark-border px-3 py-2 text-xs text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text" title="Chats can read, edit and commit in this space with the Developer Space tools">
-          <MessageSquare size={13} class="shrink-0" />
-          <span class="min-w-0 flex-1 truncate">Work on {project || 'the space'} in Chats</span>
+        <a href={chatProjectLink(project)} class="group flex h-9 shrink-0 items-center gap-2 border-b border-dark-border px-3 text-xs text-dark-text-secondary hover:bg-dark-surface hover:text-dark-text" title="Chats can read, edit and commit in this space with the Developer Space tools">
+          <MessageSquare size={13} class="shrink-0 text-accent" />
+          <span class="min-w-0 flex-1 truncate">Work on <span class="font-semibold text-dark-text">{project || 'the space'}</span> in Chats</span>
+          <ChevronRight size={12} class="shrink-0 text-dark-text-faint group-hover:text-dark-text" />
         </a>
 
-        <div class="flex items-center gap-0.5 border-b border-dark-border px-1 py-1">
-          <button type="button" onclick={() => (sidebarView = 'files')} class={['px-2 py-0.5 text-[11px] font-semibold', sidebarView === 'files' ? 'text-dark-text' : 'text-dark-text-muted hover:text-dark-text-secondary']}>Files</button>
-          <button type="button" onclick={() => (sidebarView = 'search')} class={['px-2 py-0.5 text-[11px] font-semibold', sidebarView === 'search' ? 'text-dark-text' : 'text-dark-text-muted hover:text-dark-text-secondary']}>Search</button>
+        <div class="flex h-9 shrink-0 items-center gap-0.5 border-b border-dark-border px-1">
+          <div role="tablist" aria-label="Side bar" class="flex items-stretch self-stretch">
+            <button type="button" role="tab" aria-selected={sidebarView === 'files'} onclick={() => (sidebarView = 'files')} class={['relative px-2.5 text-[11px] font-semibold', sidebarView === 'files' ? 'text-dark-text' : 'text-dark-text-muted hover:text-dark-text-secondary']}>Files{#if sidebarView === 'files'}<span class="absolute inset-x-1.5 bottom-0 h-0.5 bg-accent"></span>{/if}</button>
+            <button type="button" role="tab" aria-selected={sidebarView === 'search'} onclick={() => (sidebarView = 'search')} class={['relative px-2.5 text-[11px] font-semibold', sidebarView === 'search' ? 'text-dark-text' : 'text-dark-text-muted hover:text-dark-text-secondary']}>Search{#if sidebarView === 'search'}<span class="absolute inset-x-1.5 bottom-0 h-0.5 bg-accent"></span>{/if}</button>
+          </div>
           <span class="flex-1"></span>
           {#if sidebarView === 'files' && runtimeAvailable}
-            <button type="button" onclick={() => createEntry(project, 'file')} class="p-1 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title="New file" aria-label="New file"><FilePlus size={13} /></button>
-            <button type="button" onclick={() => createEntry(project, 'dir')} class="p-1 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title="New folder" aria-label="New folder"><FolderPlus size={13} /></button>
-            <button type="button" onclick={() => pickUpload(project)} class="p-1 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title="Upload files" aria-label="Upload files"><Upload size={13} /></button>
+            <button type="button" onclick={() => createEntry(focusedEntry?.type === 'dir' ? focusedEntry.path : focusedEntry ? parentPath(focusedEntry.path) : treeRoot, 'file')} class="p-1 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title="New file" aria-label="New file"><FilePlus size={13} /></button>
+            <button type="button" onclick={() => createEntry(focusedEntry?.type === 'dir' ? focusedEntry.path : focusedEntry ? parentPath(focusedEntry.path) : treeRoot, 'dir')} class="p-1 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title="New folder" aria-label="New folder"><FolderPlus size={13} /></button>
+            <button type="button" onclick={() => pickUpload(focusedEntry?.type === 'dir' ? focusedEntry.path : treeRoot)} class="p-1 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title="Upload files (or drop files and folders on the tree)" aria-label="Upload files"><Upload size={13} /></button>
+            <button type="button" onclick={() => pickUpload(focusedEntry?.type === 'dir' ? focusedEntry.path : treeRoot, true)} class="p-1 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title="Upload a folder" aria-label="Upload a folder"><FolderUp size={13} /></button>
+            <button type="button" onclick={() => (showHidden = !showHidden)} class={['p-1 hover:bg-dark-elevated', showHidden ? 'text-dark-text' : 'text-dark-text-muted hover:text-dark-text']} title={showHidden ? 'Hide dotfiles (.env, .git, …)' : 'Show dotfiles (.env, .git, …)'} aria-label="Show hidden files" aria-pressed={showHidden}>{#if showHidden}<Eye size={13} />{:else}<EyeOff size={13} />{/if}</button>
+            <button type="button" onclick={collapseAll} class="p-1 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title="Collapse all folders" aria-label="Collapse all folders"><ChevronsDownUp size={13} /></button>
             <button type="button" onclick={refreshTree} class="p-1 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title="Refresh" aria-label="Refresh files"><RefreshCw size={13} /></button>
           {/if}
         </div>
@@ -980,27 +1231,82 @@
         {#if !runtimeAvailable}
           <p role="status" class="min-h-0 flex-1 px-3 py-3 text-xs text-dark-text-muted">{starting ? 'Starting your space…' : 'Start the space to browse, create or upload files.'}</p>
         {:else if sidebarView === 'files'}
-          <div
-            role="region"
-            aria-label="Files"
-            class="min-h-0 flex-1 overflow-auto py-1"
-            oncontextmenu={event => { if (event.target === event.currentTarget) { event.preventDefault(); showMenu(event, null, project); } }}
-            ondragover={event => event.preventDefault()}
-            ondrop={event => { event.preventDefault(); if (event.dataTransfer?.files.length) void uploadFiles(project, event.dataTransfer.files); }}
-          >
+          <div class="flex shrink-0 items-center gap-1.5 border-b border-dark-border-subtle px-2 py-1.5">
+            <Search size={12} class="shrink-0 text-dark-text-faint" />
+            <input bind:value={treeFilter} placeholder="Filter file names" aria-label="Filter file names" spellcheck="false" class="min-w-0 flex-1 bg-transparent text-xs text-dark-text placeholder:text-dark-text-faint focus:outline-none" onkeydown={event => { if (event.key === 'Escape') { treeFilter = ''; (event.currentTarget as HTMLInputElement).blur(); } }} />
+            {#if treeFilter}<button type="button" onclick={() => (treeFilter = '')} class="p-0.5 text-dark-text-muted hover:text-dark-text" aria-label="Clear filter"><X size={12} /></button>{/if}
+          </div>
+          <!-- Breadcrumb: where the tree is rooted; clicking a segment lists from there. -->
+          <nav aria-label="Location" class="flex shrink-0 items-center gap-0.5 overflow-x-auto whitespace-nowrap px-2 pt-1.5 pb-1 text-[11px] text-dark-text-muted">
+            <button type="button" onclick={() => { if (project) { project = ''; void refreshGitMarks(); } }} class={['px-1 hover:text-dark-text', !project ? 'text-dark-text-secondary' : '']} title={isMachine ? 'The whole space' : '/workspace'}>{isMachine ? (space?.name || 'space') : 'workspace'}</button>
             {#if project}
-              <FileTree {listings} {expanded} loading={folderLoading} folder={project} selected={activeTab?.kind === 'file' ? activeTab.path : ''} {dirty} changed={gitChanged} ontoggle={toggleFolder} onopen={entry => openFile(entry.path)} onmenu={(event, entry) => showMenu(event, entry)} ondropfiles={(folder, files) => uploadFiles(folder, files)} />
-            {:else}
-              <FileTree {listings} {expanded} loading={folderLoading} folder="" selected={activeTab?.kind === 'file' ? activeTab.path : ''} {dirty} changed={gitChanged} ontoggle={toggleFolder} onopen={entry => openFile(entry.path)} onmenu={(event, entry) => showMenu(event, entry)} ondropfiles={(folder, files) => uploadFiles(folder, files)} />
-              {#if listings['']?.length === 0}
-                <div class="px-3 py-3 text-xs text-dark-text-muted">
-                  <p>Your space is empty.</p>
-                  <button type="button" onclick={() => (newProjectMode = 'clone')} class="mt-2 inline-flex items-center gap-1.5 underline-offset-2 hover:underline text-dark-text"><GitBranch size={12} /> Clone a repository</button><br />
-                  <button type="button" onclick={() => (newProjectMode = 'folder')} class="mt-1 inline-flex items-center gap-1.5 underline-offset-2 hover:underline text-dark-text"><FolderPlus size={12} /> Create an empty project</button>
-                </div>
-              {/if}
+              <ChevronRight size={11} class="shrink-0 text-dark-text-faint" />
+              <span class="px-1 font-semibold text-dark-text-secondary">{project}</span>
+            {/if}
+            {#if clipboard}
+              <span class="ml-auto inline-flex shrink-0 items-center gap-1 pl-2 text-dark-text-faint" title={clipboard.path}>
+                {#if clipboard.mode === 'cut'}<Scissors size={11} />{:else}<Copy size={11} />{/if}{baseName(clipboard.path)}
+                <button type="button" onclick={() => (clipboard = null)} class="hover:text-dark-text" aria-label="Clear clipboard"><X size={11} /></button>
+              </span>
+            {/if}
+          </nav>
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            aria-label="Files"
+            class="min-h-0 flex-1 overflow-auto pb-6"
+            onkeydown={treeKeydown}
+            oncontextmenu={event => { if (!(event.target as HTMLElement).closest('[data-tree-path]')) { event.preventDefault(); showMenu(event, null, treeRoot); } }}
+            ondragover={event => { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = event.dataTransfer.types.includes(TREE_DRAG_TYPE) ? 'move' : 'copy'; }}
+            ondrop={event => {
+              event.preventDefault();
+              const moved = event.dataTransfer?.getData(TREE_DRAG_TYPE);
+              if (moved) { if (parentPath(moved) !== treeRoot) void dropMove(moved, treeRoot); }
+              else if (event.dataTransfer?.files.length) void uploadDrop(treeRoot, event.dataTransfer);
+            }}
+          >
+            <FileTree
+              {listings} {expanded} loading={folderLoading} folder={treeRoot}
+              selected={activeTab?.kind === 'file' ? activeTab.path : ''} focused={focusedPath}
+              cut={clipboard?.mode === 'cut' ? clipboard.path : ''} {showHidden} filter={treeFilter} {draft}
+              {dirty} changed={gitChanged}
+              ontoggle={toggleFolder} onopen={entry => openFile(entry.path)} onfocus={path => (focusedPath = path)}
+              onmenu={(event, entry) => showMenu(event, entry)}
+              ondropfiles={(folder, transfer) => uploadDrop(folder, transfer)}
+              onmove={(from, to) => dropMove(from, to)}
+              oncommit={commitDraft} oncanceldraft={() => (draft = null)}
+            />
+            {#if !project && listings['']?.length === 0 && !draft}
+              <div class="px-3 py-3 text-xs text-dark-text-muted">
+                <p>Your space is empty.</p>
+                <button type="button" onclick={() => (newProjectMode = 'clone')} class="mt-2 inline-flex items-center gap-1.5 underline-offset-2 hover:underline text-dark-text"><GitBranch size={12} /> Clone a repository</button><br />
+                <button type="button" onclick={() => (newProjectMode = 'folder')} class="mt-1 inline-flex items-center gap-1.5 underline-offset-2 hover:underline text-dark-text"><FolderPlus size={12} /> Create an empty project</button>
+              </div>
+            {:else if !showHidden && (listings[treeRoot] ?? []).length > 0 && (listings[treeRoot] ?? []).every(e => isHiddenName(e.name))}
+              <p class="px-3 py-3 text-xs text-dark-text-muted">Only hidden files here. <button type="button" class="underline underline-offset-2 hover:text-dark-text" onclick={() => (showHidden = true)}>Show them</button></p>
             {/if}
           </div>
+          {#if upload}
+            <!-- Upload progress: files and bytes; Cancel stops after the current file. -->
+            <div class="shrink-0 border-t border-dark-border px-3 py-2 text-[11px] text-dark-text-secondary" role="status">
+              <div class="flex items-center gap-2">
+                <LoaderCircle size={12} class="shrink-0 animate-spin text-accent motion-reduce:animate-none" />
+                <span class="min-w-0 flex-1 truncate" title={upload.current}>Uploading {upload.done + 1 > upload.total ? upload.total : upload.done + 1}/{upload.total} · {upload.current}</span>
+                <button type="button" onclick={() => { if (upload) upload.cancelled = true; }} disabled={upload.cancelled} class="shrink-0 px-1.5 text-dark-text-muted hover:text-dark-text disabled:opacity-50">{upload.cancelled ? 'Stopping…' : 'Cancel'}</button>
+              </div>
+              <div class="mt-1.5 h-1 bg-dark-elevated"><div class="h-full bg-accent" style={`width:${upload.totalBytes ? Math.round((upload.bytes / upload.totalBytes) * 100) : Math.round((upload.done / upload.total) * 100)}%`}></div></div>
+              <p class="mt-1 text-dark-text-faint">{formatSize(upload.bytes)} of {formatSize(upload.totalBytes)}{upload.failed ? ` · ${upload.failed} failed` : ''}</p>
+            </div>
+          {/if}
+          {#if focusedEntry}
+            {@const kind = fileIcons[fileKind(focusedEntry.name)]}
+            <!-- Details of the focused entry. -->
+            <div class="flex shrink-0 items-center gap-2 border-t border-dark-border px-3 py-1.5 text-[11px] text-dark-text-muted" title={focusedEntry.path}>
+              {#if focusedEntry.type === 'dir'}<FolderOpen size={12} class="shrink-0 text-[var(--oc-peach)]" />{:else if focusedEntry.type === 'symlink'}<Link2 size={12} class="shrink-0" />{:else}<kind.icon size={12} class={`shrink-0 ${kind.tone}`} />{/if}
+              <span class="min-w-0 flex-1 truncate text-dark-text-secondary">{focusedEntry.name}</span>
+              {#if focusedEntry.type !== 'dir'}<span class="shrink-0">{formatSize(focusedEntry.size)}</span>{/if}
+              {#if focusedEntry.mtime}<span class="shrink-0">{new Date(focusedEntry.mtime * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}</span>{/if}
+            </div>
+          {/if}
         {:else}
           <div class="flex min-h-0 flex-1 flex-col">
             <form class="p-2" onsubmit={event => { event.preventDefault(); void runSearch(); }}>
@@ -1011,10 +1317,13 @@
             </form>
             <ul class="min-h-0 flex-1 overflow-y-auto text-xs">
               {#each searchResults as match, i (i)}
-                <li><button type="button" onclick={() => openFile(joinPath(project, match.path))} class="block w-full px-3 py-1 text-left hover:bg-dark-elevated">
-                  <span class="block truncate font-mono text-dark-text">{match.path}<span class="text-dark-text-muted">:{match.line}</span></span>
-                  <span class="block truncate font-mono text-dark-text-muted">{match.text.trim()}</span>
+                {@const kind = fileIcons[fileKind(baseName(match.path))]}
+                <li><button type="button" onclick={() => openFile(joinPath(project, match.path))} class="block w-full border-l-2 border-transparent px-3 py-1 text-left hover:border-accent hover:bg-dark-surface">
+                  <span class="flex min-w-0 items-center gap-1.5 font-mono text-dark-text"><kind.icon size={12} class={`shrink-0 ${kind.tone}`} /><span class="truncate">{match.path}</span><span class="shrink-0 text-dark-text-faint">:{match.line}</span></span>
+                  <span class="block truncate pl-[18px] font-mono text-dark-text-muted">{match.text.trim()}</span>
                 </button></li>
+              {:else}
+                {#if searchQuery.trim() && !searching}<li class="px-3 py-2 text-dark-text-faint">Press Enter to search {project || 'all files'}.</li>{/if}
               {/each}
               {#if searchTruncated}<li class="px-3 py-1 text-dark-text-muted">Showing the first 2000 matches.</li>{/if}
             </ul>
@@ -1028,12 +1337,14 @@
     <div class="flex min-h-0 min-w-0 flex-1 flex-col">
       <div class="flex h-9 shrink-0 items-end overflow-x-auto border-b border-dark-border bg-dark-surface">
         {#each tabs as tab (tab.key)}
-          <div data-tab-key={tab.key} class={['group flex h-9 shrink-0 items-center gap-1.5 border-r border-dark-border pl-3 pr-1.5 text-xs', tab.key === activeKey ? 'bg-dark-base text-dark-text' : 'text-dark-text-muted hover:bg-dark-elevated']}>
-            <button type="button" onclick={() => (activeKey = tab.key)} class="inline-flex max-w-52 items-center gap-1.5" title={tab.kind === 'file' ? tab.path : tab.kind === 'diff' ? tab.file : ''}>
+          {@const tabKind = tab.kind === 'file' ? fileIcons[fileKind(baseName(tab.path))] : null}
+          <div data-tab-key={tab.key} class={['group relative flex h-9 shrink-0 items-center gap-1.5 border-r border-dark-border pl-3 pr-1.5 text-xs', tab.key === activeKey ? 'bg-dark-base text-dark-text' : 'text-dark-text-muted hover:bg-dark-elevated hover:text-dark-text-secondary']}>
+            {#if tab.key === activeKey}<span aria-hidden="true" class="absolute inset-x-0 top-0 h-0.5 bg-accent"></span>{/if}
+            <button type="button" onclick={() => (activeKey = tab.key)} onauxclick={event => { if (event.button === 1) { event.preventDefault(); closeTab(tab.key); } }} class="inline-flex max-w-52 items-center gap-1.5" title={tab.kind === 'file' ? tab.path : tab.kind === 'diff' ? tab.file : ''}>
               {#if tab.kind === 'diff'}
-                <GitCompare size={13} class="shrink-0" />
-              {:else}
-                <FileText size={13} class="shrink-0" />
+                <GitCompare size={13} class="shrink-0 text-[var(--oc-peach)]" />
+              {:else if tabKind}
+                <tabKind.icon size={13} class={`shrink-0 ${tabKind.tone}`} />
               {/if}
               <span class="truncate">{tabLabel(tab)}</span>
             </button>
@@ -1056,7 +1367,12 @@
               <p role="status" class="p-4 text-xs text-dark-text-muted">Start the space to access this file. Unsaved edits are kept.</p>
             {:else if tab.kind === 'file'}
               <div class="flex h-8 shrink-0 items-center gap-2 border-b border-dark-border px-3 text-xs text-dark-text-muted">
-                <span class="min-w-0 flex-1 truncate font-mono">{tab.path}</span>
+                <span class="flex min-w-0 flex-1 items-center gap-0.5 truncate font-mono" title={tab.path}>
+                  {#each tab.path.split('/') as segment, i (i)}
+                    {#if i > 0}<ChevronRight size={11} class="shrink-0 text-dark-text-faint" />{/if}
+                    <span class={i === tab.path.split('/').length - 1 ? 'text-dark-text-secondary' : ''}>{segment}</span>
+                  {/each}
+                </span>
                 {#if isMarkdownFile(tab.path) && !tab.binary}
                   <button type="button" onclick={() => patchTab(tab.key, { preview: !tab.preview })} class="px-1.5 py-0.5 hover:bg-dark-elevated">{tab.preview ? 'Edit' : 'Preview'}</button>
                 {/if}
@@ -1077,9 +1393,31 @@
                 {#if tab.loading}
                   <p class="p-4 text-sm text-dark-text-muted">Loading…</p>
                 {:else if tab.error}
-                  <p role="alert" class="p-4 text-sm text-red-400">{tab.error}</p>
+                  <div class="p-4 text-sm">
+                    <p role="alert" class="text-red-400">{tab.error}</p>
+                    <button type="button" onclick={() => download(tab.path)} class="mt-2 inline-flex items-center gap-1.5 border border-dark-border px-3 py-1.5 text-xs hover:bg-dark-elevated"><Download size={13} /> Download</button>
+                  </div>
+                {:else if tab.mediaURL && previewKind(tab.path) === 'video'}
+                  <div class="flex h-full items-center justify-center bg-black p-2">
+                    <!-- svelte-ignore a11y_media_has_caption -->
+                    <video src={tab.mediaURL} controls preload="metadata" class="max-h-full max-w-full" onerror={() => patchTab(tab.key, { error: 'This browser cannot play this video format. Download it instead.' })}></video>
+                  </div>
+                {:else if tab.mediaURL && previewKind(tab.path) === 'audio'}
+                  {@const kindIcon = fileIcons[fileKind(baseName(tab.path))]}
+                  <div class="flex h-full flex-col items-center justify-center gap-4 p-6">
+                    <kindIcon.icon size={48} class={kindIcon.tone} />
+                    <p class="font-mono text-sm text-dark-text-secondary">{baseName(tab.path)}</p>
+                    <audio src={tab.mediaURL} controls preload="metadata" class="w-full max-w-lg" onerror={() => patchTab(tab.key, { error: 'This browser cannot play this audio format. Download it instead.' })}></audio>
+                  </div>
+                {:else if tab.mediaURL && previewKind(tab.path) === 'pdf'}
+                  <iframe src={tab.mediaURL} title={tab.path} class="h-full w-full border-0 bg-white"></iframe>
                 {:else if tab.imageURL}
-                  <div class="flex h-full items-center justify-center overflow-auto bg-[conic-gradient(#eee_25%,#fff_0_50%,#eee_0_75%,#fff_0)] bg-[length:16px_16px] p-4 bg-none"><img src={tab.imageURL} alt={tab.path} class="max-h-full max-w-full" /></div>
+                  <div class="flex h-full flex-col">
+                    <div class="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[conic-gradient(var(--color-dark-surface)_25%,var(--color-dark-base)_0_50%,var(--color-dark-surface)_0_75%,var(--color-dark-base)_0)] bg-[length:16px_16px] p-4">
+                      <img src={tab.imageURL} alt={tab.path} class="max-h-full max-w-full" onload={event => { const img = event.currentTarget as HTMLImageElement; imageSizes = { ...imageSizes, [tab.key]: `${img.naturalWidth} × ${img.naturalHeight}` }; }} />
+                    </div>
+                    {#if imageSizes[tab.key]}<p class="shrink-0 border-t border-dark-border px-3 py-1 text-[11px] text-dark-text-muted">{imageSizes[tab.key]} px</p>{/if}
+                  </div>
                 {:else if tab.binary || tab.tooLarge}
                   <div class="p-4 text-sm text-dark-text-secondary">
                     <p>{tab.tooLarge ? 'This file is larger than the 2 MiB editor limit.' : 'This is a binary file and cannot be edited here.'}</p>
@@ -1158,26 +1496,54 @@
 </div>
 {/if}
 
+{#snippet menuItem(label: string, icon: typeof Copy | null, run: () => void, hint = '', danger = false)}
+  {@const Icon = icon}
+  <button type="button" role="menuitem" onclick={run} class={['flex w-full items-center gap-2 px-3 py-1.5 text-left', danger ? 'text-[var(--oc-red)] hover:bg-red-950/40' : 'text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text']}>
+    <span class="flex w-3.5 shrink-0 justify-center">{#if Icon}<Icon size={13} />{/if}</span>
+    <span class="flex-1">{label}</span>
+    {#if hint}<kbd class="font-sans text-[10px] text-dark-text-faint">{hint}</kbd>{/if}
+  </button>
+{/snippet}
+
 {#if menu && runtimeAvailable}
-  <div role="menu" tabindex="-1" class="fixed z-50 w-48 border border-dark-border bg-dark-surface py-1 text-xs shadow-lg" style={`left:${menu.x}px;top:${menu.y}px`} onclick={event => event.stopPropagation()} onkeydown={() => {}}>
-    {#if menu.entry && menu.entry.type !== 'dir'}
-      <button type="button" role="menuitem" onclick={() => { const p = menu!.entry!.path; menu = null; void openFile(p); }} class="block w-full px-3 py-1.5 text-left hover:bg-dark-elevated">Open</button>
-      <button type="button" role="menuitem" onclick={() => { const p = menu!.entry!.path; menu = null; void download(p); }} class="block w-full px-3 py-1.5 text-left hover:bg-dark-elevated">Download</button>
+  {@const entry = menu.entry}
+  {@const folder = menu.folder}
+  <div role="menu" tabindex="-1" class="fixed z-50 w-60 border border-dark-border bg-dark-surface py-1 text-xs shadow-lg" style={`left:${menu.x}px;top:${menu.y}px`} onclick={event => event.stopPropagation()} onkeydown={() => {}}>
+    {#if entry}
+      <p class="truncate border-b border-dark-border-subtle px-3 pb-1.5 pt-0.5 font-mono text-[11px] text-dark-text-faint" title={entry.path}>{entry.path}</p>
     {/if}
-    <button type="button" role="menuitem" onclick={() => createEntry(menu!.folder, 'file')} class="block w-full px-3 py-1.5 text-left hover:bg-dark-elevated">New file</button>
-    <button type="button" role="menuitem" onclick={() => createEntry(menu!.folder, 'dir')} class="block w-full px-3 py-1.5 text-left hover:bg-dark-elevated">New folder</button>
-    <button type="button" role="menuitem" onclick={() => pickUpload(menu!.folder)} class="block w-full px-3 py-1.5 text-left hover:bg-dark-elevated">Upload files…</button>
-    {#if menu.entry?.type === 'dir'}
-      <div class="my-1 border-t border-dark-border"></div>
-      {#if !menu.entry.path.includes('/')}
-        <button type="button" role="menuitem" onclick={() => { const p = menu!.entry!.path; menu = null; void openProject(p); }} class="block w-full px-3 py-1.5 text-left hover:bg-dark-elevated">Open as project</button>
-      {/if}
-      <button type="button" role="menuitem" onclick={() => { const cwd = menu!.entry!.path; menu = null; terminals = [...terminals, { id: `t${Date.now()}`, cwd, generation: 0 }]; activeTerminal = terminals[terminals.length - 1].id; showTerminal = true; terminalMinimized = false; }} class="block w-full px-3 py-1.5 text-left hover:bg-dark-elevated">Open terminal here</button>
+    {#if entry && entry.type !== 'dir'}
+      {@render menuItem('Open', FileText, () => { menu = null; void openFile(entry.path); }, 'Enter')}
+      {@render menuItem('Download', Download, () => { menu = null; void download(entry.path); })}
+      <div class="my-1 border-t border-dark-border-subtle"></div>
     {/if}
-    {#if menu.entry}
-      <div class="my-1 border-t border-dark-border"></div>
-      <button type="button" role="menuitem" onclick={() => renameEntry(menu!.entry!)} class="block w-full px-3 py-1.5 text-left hover:bg-dark-elevated">Rename…</button>
-      <button type="button" role="menuitem" onclick={() => deleteEntry(menu!.entry!)} class="block w-full px-3 py-1.5 text-left text-red-400 hover:bg-red-950/40">Delete</button>
+    {@render menuItem('New file', FilePlus, () => createEntry(folder, 'file'))}
+    {@render menuItem('New folder', FolderPlus, () => createEntry(folder, 'dir'))}
+    {@render menuItem('Upload files…', Upload, () => pickUpload(folder))}
+    {@render menuItem('Upload folder…', FolderUp, () => pickUpload(folder, true))}
+    {#if entry?.type === 'dir' || !entry}
+      {@render menuItem('Download as zip', FolderDown, () => downloadFolder(entry ? entry.path : folder))}
+      {@render menuItem('Open terminal here', SquareTerminal, () => terminalAt(folder))}
+    {/if}
+    {#if entry?.type === 'dir' && !entry.path.includes('/') && project !== entry.path}
+      {@render menuItem('Open as project', FolderGit2, () => { menu = null; void openProject(entry.path); })}
+    {/if}
+    <div class="my-1 border-t border-dark-border-subtle"></div>
+    {#if entry}
+      {@render menuItem('Cut', Scissors, () => setClipboard(entry, 'cut'), 'Ctrl+X')}
+      {@render menuItem('Copy', Copy, () => setClipboard(entry, 'copy'), 'Ctrl+C')}
+    {/if}
+    {#if clipboard}
+      {@render menuItem(`Paste ${baseName(clipboard.path)}`, ClipboardPaste, () => pasteInto(folder), 'Ctrl+V')}
+    {/if}
+    {#if entry}
+      {@render menuItem('Duplicate', Files, () => duplicateEntry(entry), 'Ctrl+D')}
+      <div class="my-1 border-t border-dark-border-subtle"></div>
+      {@render menuItem('Copy path', null, () => copyPath(entry.path, true))}
+      {@render menuItem('Copy relative path', null, () => copyPath(entry.path, false))}
+      <div class="my-1 border-t border-dark-border-subtle"></div>
+      {@render menuItem('Rename', Pencil, () => renameEntry(entry), 'F2')}
+      {@render menuItem('Delete', Trash2, () => deleteEntry(entry), 'Del', true)}
     {/if}
   </div>
 {/if}

@@ -121,3 +121,71 @@ test('links between Chats and Developer Spaces carry the project and file', () =
   assert.equal(helper.chatProjectLink(''), '#/chats?developer=1');
   assert.equal(helper.developerFileLink('notes', 'daily/a b.md'), '#/developer-spaces?project=notes&file=notes%2Fdaily%2Fa+b.md');
 });
+
+test('file tree shows dotfiles on request and filters by name', () => {
+  const entries = [
+    { name: '.env', path: 'p/.env', type: 'file' },
+    { name: '.github', path: 'p/.github', type: 'dir' },
+    { name: 'src', path: 'p/src', type: 'dir' },
+    { name: 'main.go', path: 'p/main.go', type: 'file' },
+  ];
+  assert.deepEqual(helper.visibleEntries(entries, false).map(e => e.name), ['src', 'main.go']);
+  assert.equal(helper.visibleEntries(entries, true).length, 4);
+  assert.deepEqual(helper.visibleEntries(entries, true, 'MAIN').map(e => e.name), ['.github', 'src', 'main.go'], 'folders stay while filtering');
+});
+
+test('filtered folders stay only when something loaded below them matches', () => {
+  const listings = {
+    p: [{ name: 'src', path: 'p/src', type: 'dir' }, { name: 'docs', path: 'p/docs', type: 'dir' }],
+    'p/src': [{ name: 'main.go', path: 'p/src/main.go', type: 'file' }],
+    'p/docs': [{ name: 'a.md', path: 'p/docs/a.md', type: 'file' }],
+  };
+  assert.equal(helper.subtreeMatches(listings, 'p/src', 'main', true), true);
+  assert.equal(helper.subtreeMatches(listings, 'p/docs', 'main', true), false);
+  assert.deepEqual(helper.flattenTree(listings, {}, 'p', true, 'main').map(e => e.path), ['p/src', 'p/src/main.go']);
+  assert.deepEqual(helper.flattenTree(listings, { 'p/docs': true }, 'p', true).map(e => e.path), ['p/src', 'p/docs', 'p/docs/a.md']);
+});
+
+test('pasted copies get a free name that keeps the extension', () => {
+  assert.equal(helper.copyName('a.go', new Set()), 'a.go');
+  assert.equal(helper.copyName('a.go', new Set(['a.go'])), 'a copy.go');
+  assert.equal(helper.copyName('a.go', new Set(['a.go', 'a copy.go'])), 'a copy 2.go');
+  assert.equal(helper.copyName('.env', new Set(['.env'])), '.env copy');
+  assert.equal(helper.copyName('v1.2', new Set(['v1.2']), true), 'v1.2 copy', 'folders keep their whole name');
+});
+
+test('file kinds and sizes', () => {
+  assert.equal(helper.fileKind('main.go'), 'code');
+  assert.equal(helper.fileKind('.env.local'), 'secret');
+  assert.equal(helper.fileKind('.gitignore'), 'git');
+  assert.equal(helper.fileKind('go.sum'), 'lock');
+  assert.equal(helper.fileKind('README.md'), 'markdown');
+  assert.equal(helper.formatSize(512), '512 B');
+  assert.equal(helper.formatSize(1536), '1.5 KB');
+  assert.equal(helper.formatSize(5 * 1024 * 1024), '5.0 MB');
+});
+
+test('media files open in a viewer, everything else in the editor', () => {
+  assert.equal(helper.previewKind('a/clip.MP4'), 'video');
+  assert.equal(helper.previewKind('song.flac'), 'audio');
+  assert.equal(helper.previewKind('doc.pdf'), 'pdf');
+  assert.equal(helper.previewKind('logo.png'), 'image');
+  assert.equal(helper.previewKind('logo.svg'), 'text', 'SVG can carry script; it stays text');
+  assert.equal(helper.previewKind('main.go'), 'text');
+});
+
+test('folder uploads create parents first and refuse escaping paths', () => {
+  assert.deepEqual(helper.uploadFolders([
+    { relativePath: 'site/css/a.css' }, { relativePath: 'site/index.html' }, { relativePath: 'site/css/deep/b.css' }, { relativePath: 'top.txt' },
+  ]), ['site', 'site/css', 'site/css/deep']);
+  for (const bad of ['../x', 'a/../b', '/abs', 'a//b', 'a\\b', '']) assert.equal(helper.safeRelativePath(bad), false, bad);
+  assert.equal(helper.safeRelativePath('a/b.txt'), true);
+});
+
+test('downloads and media use streamed links, not page-memory blobs', () => {
+  const download = pageSource.match(/async function download\(path: string\) \{([\s\S]*?)\n  \}/)[1];
+  assert.match(download, /developerFileURL\(path, \{ download: true \}\)/);
+  assert.doesNotMatch(download, /fetchDeveloperFileBlob/);
+  assert.match(pageSource, /developerFileURL\(path, \{ folder: true \}\)/);
+  assert.match(pageSource, /<video src=\{tab\.mediaURL\}/);
+});

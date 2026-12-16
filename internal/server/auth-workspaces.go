@@ -206,6 +206,11 @@ func nativeBlobReadPath(cookiePath, path string) bool {
 	if path == cookiePath+"api/v1/files/serve" || path == cookiePath+"api/v1/storage/files/serve" {
 		return true
 	}
+	// Developer Space media play in <video>/<audio> (Range requests) and
+	// folders download through a plain link; neither can send the header.
+	if path == cookiePath+"api/v1/developer-space/files/raw" || path == cookiePath+"api/v1/developer-space/files/archive" {
+		return true
+	}
 	if rest, ok := strings.CutPrefix(path, cookiePath+"api/v1/chats/shares/"); ok {
 		parts := strings.Split(rest, "/")
 		if len(parts) == 3 && parts[0] != "" && parts[1] == "media" && parts[2] != "" {

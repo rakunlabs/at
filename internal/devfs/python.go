@@ -125,6 +125,30 @@ elif op == "rename":
     os.rename(source, dest)
     print(json.dumps(entry(dest)))
 
+elif op == "copy":
+    source = resolve(args[0])
+    if source == root:
+        fail("cannot copy the project root")
+    dest = resolve(args[1], must_exist=False)
+    if dest.exists() or dest.is_symlink():
+        fail("destination already exists")
+    if dest == source or source in dest.parents:
+        fail("cannot copy a folder into itself")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    def copy_tree(src, dst):
+        st = src.lstat()
+        if stat.S_ISLNK(st.st_mode):
+            os.symlink(os.readlink(src), dst)
+        elif stat.S_ISDIR(st.st_mode):
+            os.mkdir(dst, stat.S_IMODE(st.st_mode) | 0o700)
+            for child in sorted(os.listdir(src)):
+                copy_tree(src / child, dst / child)
+        elif stat.S_ISREG(st.st_mode):
+            shutil.copyfile(src, dst, follow_symlinks=False)
+            os.chmod(dst, stat.S_IMODE(st.st_mode))
+    copy_tree(source, dest)
+    print(json.dumps(entry(dest)))
+
 elif op == "delete":
     rel = args[0].strip().strip("/")
     if rel in ("", "."):

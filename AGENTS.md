@@ -5172,6 +5172,39 @@ and Stop/Reset close admission before runtime effects. Update and Delete refuse
 while another control is open (`ErrDeveloperSpaceBusy`). Regressions:
 `developer-control_test.go`, `container/activity_test.go`.
 
+**File management in the explorer.** The tree shows dotfiles by default
+(eye toggle, remembered in the layout; `projects` still skips them), filters
+names as you type (folders stay while something loaded below matches;
+`subtreeMatches`), and creates/renames inline (`TreeDraft`, Enter/blur commit,
+Esc cancels). Cut/copy/paste, duplicate (`copyName`: "a copy.go"), drag to
+move, copy path, upload of files or whole folders (drop or
+`webkitdirectory`; `developer-upload.ts` walks dropped folders, refuses `..`
+segments, ≤5000 files, folders created shallowest first, progress strip with
+Cancel), "Download as zip" and a details footer. Keys on the tree: arrows,
+Enter, F2, Delete, Ctrl+C/X/V/D; Ctrl+Shift+E focuses it. Pure logic is in
+`helper/developer-space.ts` (`visibleEntries`, `flattenTree`, `fileKind`,
+`previewKind`, `uploadFolders`, `safeRelativePath`).
+
+New helper operations (Go helper and `PythonScript` kept identical, see
+`TestPythonParity`): `copy` (links copied as links, never followed; no copy
+into itself) and the streamed `cat` / `zip` (`internal/devfs/stream.go`: one
+JSON head line, then raw bytes). `cat` takes an offset/length, so
+`GET /developer-space/files/raw` answers HTTP Range requests (206,
+`Accept-Ranges`) and streams through `StartProcess` instead of buffering;
+videos seek, and large downloads use a plain link. Python spaces fall back
+to the old buffered read (16 MiB). `GET /developer-space/files/archive`
+streams a folder as a zip (links stored as links, ≤50000 files, ≤4 GiB;
+needs the helper, else 501). Both raw and archive accept the `workspace_id`
+query selector (`nativeBlobReadPath`) because `<video>` and links cannot send
+headers. Served types are limited to images (not SVG), video, audio, PDF and
+plain text; everything else is `application/octet-stream`, always sandboxed
+(`developerContentType`). The editor area previews images (with pixel size),
+video, audio and PDF. Computer spaces never need python3: the agent runs the
+helper in-process. Regressions: `internal/devfs/stream_test.go`,
+`TestParseByteRange`, `TestDeveloperContentTypeNeverServesScript`, the
+raw/archive/copy steps in `TestDeveloperMachineEndToEnd`,
+`_ui/tests/developer-space.test.mjs`.
+
 **Source control** works on the selected project: NUL-separated
 `git status --porcelain=v2` (paths with spaces are safe), per-file diff (untracked
 files via `--no-index`), stage/unstage, confirmed discard, commit, branch

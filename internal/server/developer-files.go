@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 	"path"
 	"strings"
@@ -221,6 +220,31 @@ func (s *Server) RenameDeveloperFileAPI(w http.ResponseWriter, r *http.Request) 
 	developerFSResponse(w, raw, err)
 }
 
+// CopyDeveloperFileAPI duplicates a file or folder inside the space. Links in
+// a copied folder are copied as links, never followed.
+func (s *Server) CopyDeveloperFileAPI(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpResponse(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	from, err1 := service.CleanDeveloperPath(req.From)
+	to, err2 := service.CleanDeveloperPath(req.To)
+	if err1 != nil || err2 != nil || from == "" || to == "" {
+		httpResponse(w, "from and to must be paths inside the space", http.StatusBadRequest)
+		return
+	}
+	h, ok := s.developerRuntime(w, r)
+	if !ok {
+		return
+	}
+	raw, err := s.runDeveloperFS(r.Context(), h, nil, "copy", "", from, to)
+	developerFSResponse(w, raw, err)
+}
+
 func (s *Server) DeleteDeveloperFileAPI(w http.ResponseWriter, r *http.Request) {
 	rel, err := developerQueryPath(r, "path")
 	if err != nil || rel == "" {
@@ -270,8 +294,10 @@ func (s *Server) UploadDeveloperFileAPI(w http.ResponseWriter, r *http.Request) 
 	developerFSResponse(w, raw, err)
 }
 
-// DownloadDeveloperFileAPI returns raw bytes, used for image previews and
-// downloads. Output is bounded by the container runtime's 16 MiB cap.
+// DownloadDeveloperFileAPI returns raw bytes, used for previews and
+// downloads. With the at-devfs helper the bytes stream from the space and
+// HTTP Range requests are honoured, so videos seek and large files never sit
+// in memory; the python3 fallback still reads the whole file (16 MiB cap).
 func (s *Server) DownloadDeveloperFileAPI(w http.ResponseWriter, r *http.Request) {
 	rel, err := developerQueryPath(r, "path")
 	if err != nil || rel == "" {
@@ -280,6 +306,9 @@ func (s *Server) DownloadDeveloperFileAPI(w http.ResponseWriter, r *http.Request
 	}
 	h, ok := s.developerRuntime(w, r)
 	if !ok {
+		return
+	}
+	if s.streamDeveloperFile(w, r, h, rel) {
 		return
 	}
 	if _, err := s.runDeveloperFS(r.Context(), h, nil, "read", "", rel); err != nil {
@@ -291,17 +320,9 @@ func (s *Server) DownloadDeveloperFileAPI(w http.ResponseWriter, r *http.Request
 		httpResponse(w, developerCommandFailure("read file", stderr, err).Error(), http.StatusBadGateway)
 		return
 	}
-	contentType := mime.TypeByExtension(path.Ext(rel))
-	if contentType == "" || strings.HasPrefix(contentType, "text/html") || strings.Contains(contentType, "svg") || strings.Contains(contentType, "javascript") {
-		contentType = "application/octet-stream"
-	}
+	contentType := developerContentType(rel)
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	w.Header().Set("Cache-Control", "private, no-store")
-	if r.URL.Query().Get("download") == "1" {
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(rel)}))
-	}
+	setDeveloperRawHeaders(w, r, rel)
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, bytes.NewReader([]byte(data)))
 }

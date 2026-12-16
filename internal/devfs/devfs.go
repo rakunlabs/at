@@ -58,6 +58,11 @@ func Run(workspace string, argv []string, stdin io.Reader, stdout, stderr io.Wri
 	if len(argv) >= 2 && argv[0] == "http-stream" {
 		return relayHTTPStream(argv[2:], stdin, stdout)
 	}
+	// Raw file bytes and folder archives stream too: one JSON head line,
+	// then the payload, so large media and folders never sit in memory.
+	if len(argv) >= 2 && (argv[0] == "cat" || argv[0] == "zip") {
+		return runStream(workspace, argv, stdout, stderr)
+	}
 	result, err := run(workspace, argv, stdin)
 	if err != nil {
 		var r *refusal
@@ -95,20 +100,10 @@ func run(workspace string, argv []string, stdin io.Reader) (any, error) {
 		return relayHTTP(args, stdin)
 	}
 
-	ws, err := resolvePath(workspace, true)
+	o, err := openRoot(workspace, rootArg)
 	if err != nil {
-		return nil, fmt.Errorf("resolve workspace: %w", err)
+		return nil, err
 	}
-	root := ws
-	if rootArg != "" {
-		if root, err = resolvePath(filepath.Join(ws, rootArg), false); err != nil {
-			return nil, err
-		}
-	}
-	if !within(root, ws) {
-		return nil, refuse("path escapes the workspace")
-	}
-	o := &fsOp{root: root}
 
 	arg := func(i int) string {
 		if i < len(args) {
@@ -146,6 +141,11 @@ func run(workspace string, argv []string, stdin io.Reader) (any, error) {
 			return nil, err
 		}
 		return o.rename(args[0], args[1])
+	case "copy":
+		if err := need(2); err != nil {
+			return nil, err
+		}
+		return o.copy(args[0], args[1])
 	case "delete":
 		if err := need(1); err != nil {
 			return nil, err
@@ -450,6 +450,84 @@ func (o *fsOp) rename(from, to string) (any, error) {
 		return nil, err
 	}
 	return o.entry(dest)
+}
+
+// copy duplicates a file or a folder tree. Symlinks inside are copied as
+// links (never followed), so a copy cannot pull in anything from outside the
+// project; a link that escapes stays as unreadable through the tools as the
+// original. The source itself is resolved like any other path.
+func (o *fsOp) copy(from, to string) (any, error) {
+	source, err := o.resolve(from, true, false)
+	if err != nil {
+		return nil, err
+	}
+	if source == o.root {
+		return nil, refuse("cannot copy the project root")
+	}
+	dest, err := o.resolve(to, false, false)
+	if err != nil {
+		return nil, err
+	}
+	if exists(dest) || isSymlink(dest) {
+		return nil, refuse("destination already exists")
+	}
+	if within(dest, source) {
+		return nil, refuse("cannot copy a folder into itself")
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o777); err != nil {
+		return nil, err
+	}
+	if err := copyTree(source, dest); err != nil {
+		return nil, err
+	}
+	return o.entry(dest)
+}
+
+func copyTree(source, dest string) error {
+	info, err := os.Lstat(source)
+	if err != nil {
+		return err
+	}
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		target, err := os.Readlink(source)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(target, dest)
+	case info.IsDir():
+		if err := os.Mkdir(dest, info.Mode().Perm()|0o700); err != nil {
+			return err
+		}
+		children, err := os.ReadDir(source)
+		if err != nil {
+			return err
+		}
+		for _, c := range children {
+			if err := copyTree(filepath.Join(source, c.Name()), filepath.Join(dest, c.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	case info.Mode().IsRegular():
+		in, err := os.Open(source)
+		if err != nil {
+			return err
+		}
+		defer in.Close() //nolint:errcheck
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			_ = out.Close()
+			return err
+		}
+		return out.Close()
+	default:
+		// Sockets, FIFOs and devices are skipped rather than reproduced.
+		return nil
+	}
 }
 
 func (o *fsOp) remove(rel string) (any, error) {

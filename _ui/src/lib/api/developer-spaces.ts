@@ -47,6 +47,8 @@ export const DEFAULT_DEVELOPER_IMAGE = 'debian:13.8-slim';
 export interface DeveloperRuntime {
   backend: string; preserves_root_on_stop: boolean; persistent_home: boolean;
   multi_replica: boolean; notice?: string;
+  /** The backend cannot run sandboxes on this server (e.g. no docker CLI); notice says why. */
+  unavailable?: boolean;
   /** Kata runtime the server uses for microVM spaces; empty when unavailable. */
   microvm_runtime?: string; microvm_notice?: string;
   /** "sysbox-runc" when Sysbox is available; otherwise sysbox_notice says why. */
@@ -149,6 +151,7 @@ export async function readDeveloperFile(path: string) { return (await api.get<De
 export async function writeDeveloperFile(path: string, content: string, version = '') { return (await api.put<{ path: string; size: number; version: string }>('/developer-space/files/content', { path, content, version })).data; }
 export async function createDeveloperFile(path: string, type: 'file' | 'dir') { return (await api.post<DeveloperFileEntry>('/developer-space/files', { path, type })).data; }
 export async function renameDeveloperFile(from: string, to: string) { return (await api.post<DeveloperFileEntry>('/developer-space/files/rename', { from, to })).data; }
+export async function copyDeveloperFile(from: string, to: string) { return (await api.post<DeveloperFileEntry>('/developer-space/files/copy', { from, to })).data; }
 export async function deleteDeveloperFile(path: string) { await api.delete('/developer-space/files', { params: { path } }); }
 export async function uploadDeveloperFile(folder: string, file: File) {
   const form = new FormData();
@@ -166,6 +169,20 @@ export async function fetchDeveloperFileBlob(path: string): Promise<Blob> {
   const response = await authFetch(url);
   if (!response.ok) throw new Error((await response.text()) || `download failed (${response.status})`);
   return response.blob();
+}
+
+/**
+ * A URL a <video>/<audio> element or a plain link can use directly: it
+ * carries the workspace and space as query selectors, because native
+ * elements cannot send headers. The server streams it with Range support.
+ */
+export function developerFileURL(path: string, opts: { download?: boolean; folder?: boolean } = {}): string {
+  const url = new URL(`api/v1/developer-space/files/${opts.folder ? 'archive' : 'raw'}`, document.baseURI);
+  url.searchParams.set('path', path);
+  if (workspaceTransport.selected) url.searchParams.set('workspace_id', workspaceTransport.selected);
+  if (developerSpaceSelection.id) url.searchParams.set('space', developerSpaceSelection.id);
+  if (opts.download) url.searchParams.set('download', '1');
+  return url.toString();
 }
 
 // ─── Git ───
