@@ -150,7 +150,7 @@
   } from '@/lib/api/media';
   import ConversationList from '@/lib/components/playground/ConversationList.svelte';
   import ShareDialog from '@/lib/components/playground/ShareDialog.svelte';
-  import { X, Check, SquareTerminal, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight, CornerDownLeft } from 'lucide-svelte';
+  import { X, Check, SquareTerminal, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight, CornerDownLeft, RefreshCw } from 'lucide-svelte';
   import { onDestroy, untrack, tick } from 'svelte';
   import { push, router } from 'svelte-spa-router';
   import { callDeveloperTool, listDeveloperSpaces, listDeveloperTools, type DeveloperInstructions, type DeveloperMCPServerStatus, type DeveloperSpace, type DeveloperToolDef, type DeveloperToolsInfo } from '@/lib/api/developer-spaces';
@@ -3097,6 +3097,28 @@
   function refreshTools() {
     workbenchChanged();
     return discoverTools();
+  }
+
+  /**
+   * Reloads the workbench catalogues — MCP sets, skills, server tools and
+   * local MCP servers — and rediscovers the selected tools, so a source added
+   * or changed elsewhere shows up without reloading the page. Selections are
+   * kept; the per-page tool caches are cleared so selected sources reconnect.
+   */
+  let refreshingCatalogs = $state(false);
+  async function refreshCatalogs() {
+    if (refreshingCatalogs) return;
+    refreshingCatalogs = true;
+    try {
+      await Promise.all([loadSkills(), loadBuiltinTools(), loadMCPSets(), loadLocalServers()]);
+      if (disposed) return;
+      mcpSetToolCache.clear();
+      localToolCache.clear();
+      mcpSetStatus = {};
+      await discoverTools();
+    } finally {
+      refreshingCatalogs = false;
+    }
   }
 
   async function discoverTools() {
@@ -6252,6 +6274,15 @@
               {#if activePresetId}
                 <span class="border border-emerald-900/60 px-1.5 py-0.5 text-emerald-300">Applied</span>
               {/if}
+              <button
+                onclick={() => void refreshCatalogs()}
+                disabled={refreshingCatalogs}
+                aria-label="Refresh MCP sets, skills and tools"
+                title="Refresh MCP sets, skills and tools — picks up sources added since this page opened"
+                class="p-1 text-dark-text-muted hover:bg-dark-elevated hover:text-dark-text-secondary disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-accent"
+              >
+                <RefreshCw size={15} class={refreshingCatalogs ? 'animate-spin' : ''} />
+              </button>
               <button
                 onclick={() => (showWorkbench = false)}
                 aria-label="Close workbench"
