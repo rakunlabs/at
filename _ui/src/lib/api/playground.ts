@@ -276,6 +276,13 @@ export interface PlaygroundDefaults {
    * always starts at 'ask'.
    */
   developer_mode?: 'ask' | 'auto' | 'all';
+  /**
+   * The Developer Space the dev_* tools work in ('' = the default one) and
+   * further spaces the model may address. Spaces belong to the account, so a
+   * setup that picks a computer keeps picking it in every workspace.
+   */
+  developer_space?: string;
+  developer_spaces?: string[];
   /** Run each turn on the server so it continues after the page is closed. */
   background?: boolean;
   /** Model/tool steps per turn; 0 or absent means the default (20). */
@@ -288,7 +295,7 @@ export async function getPlaygroundDefaults(): Promise<PlaygroundDefaults> {
   return res.data || {};
 }
 
-const DEFAULTS_FIELDS = ['model', 'reasoning_effort', 'system_prompt', 'mcp_sets', 'skills', 'builtin_tools', 'frontend_tools', 'mcp_code_mode', 'developer_tools', 'background', 'max_iterations'] as const;
+const DEFAULTS_FIELDS = ['model', 'reasoning_effort', 'system_prompt', 'mcp_sets', 'skills', 'builtin_tools', 'frontend_tools', 'mcp_code_mode', 'developer_tools', 'developer_space', 'developer_spaces', 'background', 'max_iterations'] as const;
 
 /** Bodies are rebuilt from the allowlist: the endpoint rejects unknown fields. */
 export async function savePlaygroundDefaults(input: PlaygroundDefaults): Promise<PlaygroundDefaults> {

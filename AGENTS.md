@@ -5101,6 +5101,56 @@ tools). Regressions: `TestDeveloperSpaceMCPServers` (real agent, stdio and
 SSE-answering http servers built from `testdata/mcpecho`), `TestHTTPRelay`,
 `TestStartProcessStreamsAndCounts`, `_ui/tests/developer-mcp.test.mjs`.
 
+A third transport, `remote` (`url` + `headers`), reaches any http(s) MCP
+server **from inside the space** (devfs `http-url`, proxy variables of the
+space apply, ≤5 redirects), so a computer space uses that computer's LAN/VPN
+and a container its own network — never the AT server's. https needs CA
+certificates in the image. The Chats Developer Space tab shows the space the
+chat works in (server/computer and state) with its servers, attached spaces'
+servers labelled by space, and the session sidebar has a *Developer Space*
+section. `developer_space` / `developer_spaces` are part of
+`ChatWorkbenchSetup` (presets and account defaults carry them;
+`NormalizeChatDeveloperSpaces` drops them without the tools); applying a
+setup keeps only the reader's own spaces (`ownedDeveloperSpaces`), so a
+workspace preset naming its creator's space falls back to the default one.
+Regressions: `TestHTTPURLRelay`, the `far` server in
+`TestDeveloperSpaceMCPServers`, `TestNormalizeChatDeveloperSpaces`, the space
+case in `_ui/tests/chat-workbench.test.mjs`.
+
+A remote server may carry `auth` (`DeveloperMCPAuth` = `LocalMCPAuth`:
+scopes, public client ID, issuer override; no static `Authorization` header
+beside it) for OAuth sign-in (`developer-mcp-oauth.go`). It is the MCP set
+flow with one difference: discovery, dynamic registration, the code exchange
+and every refresh go through the space (`developerRelayClient`, devfs
+`http-url`), so a server on a computer's LAN/VPN can be signed in to and the
+AT host never contacts it; only the browser opens the sign-in page.
+`POST /developer-space/mcp-servers/oauth/start {name}` stores the usual
+`mcp_oauth_pending` row with `developer_space`/`developer_server`; the shared
+`/mcp/oauth/callback` exchanges through that space (re-admitted) and drops the
+pooled client. Tokens are the owner's personal connection with provider
+`devmcp-<space tag>-<server>` (reserved: MCP set upstreams may not use the
+prefix, and the host reconnect flow refuses it); `developerMCPTokenSource`
+reads it under the row lock per request. Server lists report `auth_status`
+(`signed_in` / `sign_in_required` / `reauth_required`);
+`DELETE …/mcp-servers/oauth?name=` signs out, and removing the server deletes
+the account. Regression: `TestDeveloperSpaceMCPOAuth`.
+
+Start takes `mode`: `browser` (default, above) or `computer` for spaces on a
+connected computer (`developer-mcp-oauth-computer.go`). Then devfs
+`oauth-loopback` runs on the computer: it listens on its own `127.0.0.1`,
+reports the port, receives `{state, open}` and opens the URL in that
+computer's default browser (`xdg-open` / `open` / `rundll32`; only http(s);
+`devfs.OpenURL` is swappable for tests), accepts only `/callback` with that
+state, and prints the code (RFC 8252 loopback). AT never sees the redirect:
+it registers a client for that loopback URI (no reuse, the port changes),
+keeps the ceremony in memory (`developerSignIns`, per account, one per
+space+server, replica-local like the helper's stream) and exchanges the code
+through the space. The page polls `GET …/oauth/sign-ins/{id}` (`DELETE`
+cancels), and offers the link to copy when the computer has no browser
+opener. For people who can reach the computer but not the sign-in page from
+this browser. Regressions: `TestDeveloperSpaceMCPOAuthOnComputer`,
+`TestOAuthLoopback`.
+
 **Providers inside a space** (`config.developer_space`, `developer-provider.go`,
 UI: Providers → personal OpenAI-compatible provider → *Runs in*). A personal
 `openai` provider without an OAuth auth type may name one of its owner's

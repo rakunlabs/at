@@ -890,9 +890,15 @@
             </div>
             {#if ownsConnection(c)}
               <div class="flex items-center gap-1 shrink-0">
-                <button onclick={() => reconnectMCP(c)} class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-dark-text-secondary hover:bg-dark-elevated" title="Re-authorize this account">
-                  <RefreshCw size={12} /> Reconnect
-                </button>
+                {#if c.provider.startsWith('devmcp-')}
+                  <a href="#/developer-spaces" class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-dark-text-secondary hover:bg-dark-elevated" title="This account belongs to an MCP server of a Developer Space; sign in again from that space">
+                    <RefreshCw size={12} /> Sign in from the space
+                  </a>
+                {:else}
+                  <button onclick={() => reconnectMCP(c)} class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-dark-text-secondary hover:bg-dark-elevated" title="Re-authorize this account">
+                    <RefreshCw size={12} /> Reconnect
+                  </button>
+                {/if}
                 <button onclick={() => remove(c)} class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-red-400 hover:bg-red-900/20" title="Disconnect">
                   <Trash2 size={12} /> Disconnect
                 </button>

@@ -76,6 +76,10 @@ func (s *Server) PlaygroundDefaultsAPI(w http.ResponseWriter, r *http.Request) {
 		// The account default seeds every new chat, which must start at
 		// "ask": an approval mode is chosen per chat or through a preset.
 		req.DeveloperMode = ""
+		if err := service.NormalizeChatDeveloperSpaces(&req); err != nil {
+			nativeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		encoded, err := json.Marshal(req)
 		if err != nil {
 			nativeError(w, http.StatusBadRequest, "invalid playground defaults")

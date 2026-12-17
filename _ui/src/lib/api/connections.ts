@@ -191,6 +191,14 @@ export function validMCPOAuthMessage(event: Pick<MessageEvent, 'origin' | 'sourc
  * user activation browsers require for popups.
  */
 export function connectMCPAccount(input: MCPOAuthStartInput): Promise<MCPOAuthResult> {
+  return runMCPOAuthPopup(() => startMCPOAuth(input));
+}
+
+/**
+ * The popup half of any MCP OAuth start: `start` returns the authorization
+ * URL, the shared callback reports back. Call it from a click handler.
+ */
+export function runMCPOAuthPopup(start: () => Promise<{ authorize_url: string }>): Promise<MCPOAuthResult> {
   const popup = window.open('about:blank', '_blank', 'popup,width=560,height=760');
   if (!popup) return Promise.reject(new Error('Allow popups for this site, then try again.'));
   popup.document.title = 'Connecting your MCP account…';
@@ -218,7 +226,7 @@ export function connectMCPAccount(input: MCPOAuthStartInput): Promise<MCPOAuthRe
     const timer = window.setInterval(() => { if (popup.closed && !channel) finish(new Error('The authorization window closed before completion.')); }, 500);
     const timeout = window.setTimeout(() => finish(new Error('Authorization expired. Start again.')), 600_000);
     window.addEventListener('message', receive);
-    startMCPOAuth(input).then(({ authorize_url }) => {
+    start().then(({ authorize_url }) => {
       if (settled) return;
       const url = new URL(authorize_url);
       if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('Invalid authorization URL');

@@ -3,6 +3,7 @@ package devfs
 import (
 	"bufio"
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,6 +130,92 @@ func relayRequest(args []string, stdin io.Reader, maxBody int) (*http.Request, i
 		httpReq.Header.Set(k, v)
 	}
 	return httpReq, port, nil
+}
+
+// relayHTTPURL runs the http-url operation: one request to any http(s) URL,
+// made from inside the space. It is how a Developer Space reaches a remote
+// MCP server with the space's own network — a computer's LAN, VPN or
+// corporate proxy — rather than the AT server's.
+//
+// argv: http-url <root> <method> <url>; stdin and the answer are the same
+// documents as "http". Proxy settings come from the space's environment.
+func relayHTTPURL(args []string, stdin io.Reader) (any, error) {
+	if len(args) < 2 {
+		return nil, refuse("missing arguments")
+	}
+	method := strings.ToUpper(args[0])
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodDelete:
+	default:
+		return nil, refuse("method must be GET, POST or DELETE")
+	}
+	target, err := url.Parse(args[1])
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" || target.User != nil {
+		return nil, refuse("url must be an http:// or https:// address without credentials")
+	}
+	var req httpRelayRequest
+	if stdin != nil {
+		data, err := io.ReadAll(io.LimitReader(stdin, httpRelayMaxBody+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > httpRelayMaxBody {
+			return nil, refuse("request body too large")
+		}
+		if len(bytes.TrimSpace(data)) > 0 {
+			if err := json.Unmarshal(data, &req); err != nil {
+				return nil, refuse("request must be JSON {headers, body}")
+			}
+		}
+	}
+	httpReq, err := http.NewRequest(method, target.String(), strings.NewReader(req.Body))
+	if err != nil {
+		return nil, refuse(err.Error())
+	}
+	for k, v := range req.Headers {
+		switch strings.ToLower(k) {
+		case "host", "content-length", "connection", "transfer-encoding":
+			continue
+		}
+		httpReq.Header.Set(k, v)
+	}
+	client := &http.Client{
+		Timeout: httpRelayTimeout,
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ResponseHeaderTimeout: httpRelayTimeout,
+			DisableCompression:    true,
+		},
+		// Go drops Authorization on a redirect to another host.
+		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		message := fmt.Sprintf("could not reach %s from the space: %v", target.Host, err)
+		var unknown x509.UnknownAuthorityError
+		if errors.As(err, &unknown) || strings.Contains(err.Error(), "certificate signed by unknown authority") {
+			message += " (the space has no CA certificates; install them, e.g. apt-get install ca-certificates)"
+		}
+		return nil, refuse(message)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	out := httpRelayResponse{Status: resp.StatusCode, Headers: relayHeaders(resp.Header)}
+	body, err := readRelayBody(resp)
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > httpRelayMaxBody {
+		body, out.Truncated = body[:httpRelayMaxBody], true
+	}
+	out.Body = string(body)
+	return out, nil
 }
 
 func relayClient(timeout time.Duration) *http.Client {

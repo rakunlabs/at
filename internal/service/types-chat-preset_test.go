@@ -63,3 +63,21 @@ func TestChatMaxIterations(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeChatDeveloperSpaces(t *testing.T) {
+	setup := ChatWorkbenchSetup{DeveloperTools: true, DeveloperSpace: " a ", DeveloperSpaces: []string{"b", "a", " b", "", "c"}}
+	if err := NormalizeChatDeveloperSpaces(&setup); err != nil {
+		t.Fatal(err)
+	}
+	if setup.DeveloperSpace != "a" || len(setup.DeveloperSpaces) != 2 || setup.DeveloperSpaces[0] != "b" || setup.DeveloperSpaces[1] != "c" {
+		t.Fatalf("normalized: %+v", setup)
+	}
+	off := ChatWorkbenchSetup{DeveloperSpace: "a", DeveloperSpaces: []string{"b"}}
+	if err := NormalizeChatDeveloperSpaces(&off); err != nil || off.DeveloperSpace != "" || off.DeveloperSpaces != nil {
+		t.Fatalf("without tools the choice must be dropped: %+v %v", off, err)
+	}
+	presets, err := NormalizeChatPresets([]ChatPreset{{Name: "Laptop", ChatWorkbenchSetup: ChatWorkbenchSetup{DeveloperTools: true, DeveloperSpace: "laptop", DeveloperSpaces: []string{"server"}}}})
+	if err != nil || presets[0].DeveloperSpace != "laptop" || presets[0].DeveloperSpaces[0] != "server" {
+		t.Fatalf("preset keeps the spaces: %+v %v", presets, err)
+	}
+}

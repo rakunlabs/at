@@ -62,7 +62,7 @@ func NormalizeMCPUpstreamAuth(upstreams []MCPUpstream) error {
 		if !mcpauth.ValidProvider(a.Provider) {
 			return fmt.Errorf("%s: provider key %q must be 2-64 lowercase letters, digits, '-' or '_'", label, a.Provider)
 		}
-		if a.Provider == GitSSHCredentialProvider {
+		if a.Provider == GitSSHCredentialProvider || strings.HasPrefix(a.Provider, DeveloperMCPProviderPrefix) {
 			return fmt.Errorf("%s: provider key %q is reserved", label, a.Provider)
 		}
 		if len(a.Accounts) == 0 {

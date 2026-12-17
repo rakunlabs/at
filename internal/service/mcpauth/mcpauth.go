@@ -578,8 +578,13 @@ func NewPKCE() (PKCE, error) {
 		return PKCE{}, fmt.Errorf("generate PKCE verifier: %w", err)
 	}
 	verifier := base64.RawURLEncoding.EncodeToString(b[:])
+	return PKCE{Verifier: verifier, Challenge: ChallengeFor(verifier)}, nil
+}
+
+// ChallengeFor is the S256 code challenge of a verifier.
+func ChallengeFor(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
-	return PKCE{Verifier: verifier, Challenge: base64.RawURLEncoding.EncodeToString(sum[:])}, nil
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // AuthorizeURL builds the authorization request.

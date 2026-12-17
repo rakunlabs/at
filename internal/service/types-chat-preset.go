@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -43,6 +44,14 @@ type ChatWorkbenchSetup struct {
 	// for unattended work keeps its mode; the account default never does, so a
 	// new chat always starts at "ask".
 	DeveloperMode string `json:"developer_mode,omitempty"`
+	// DeveloperSpace is the space the dev_* tools work in ("" = the
+	// account's default space) and DeveloperSpaces the further spaces the
+	// model may address. Spaces belong to the account and are reachable from
+	// every workspace, so a setup that picks a computer keeps picking it. A
+	// space the reader does not own falls back to the default one when the
+	// setup is applied (workspace presets name their creator's spaces).
+	DeveloperSpace  string   `json:"developer_space,omitempty"`
+	DeveloperSpaces []string `json:"developer_spaces,omitempty"`
 	// Background runs each turn on the server so it keeps going after the
 	// page is closed (the conversation config's "background"). Carried by
 	// setups so a new chat does not have to switch it on every time.
@@ -218,6 +227,9 @@ func NormalizeChatPresets(presets []ChatPreset) ([]ChatPreset, error) {
 			p.DeveloperMode = ""
 		}
 		var err error
+		if err = NormalizeChatDeveloperSpaces(&p.ChatWorkbenchSetup); err != nil {
+			return nil, fmt.Errorf("preset %q: %w", p.Name, err)
+		}
 		if p.MCPSets, err = normalizePresetSelection(p.Name, "MCP sets", p.MCPSets); err != nil {
 			return nil, err
 		}
@@ -275,4 +287,41 @@ func normalizePresetSelection(preset, label string, values []string) ([]string, 
 // ChatMCPCodeModeEnabled resolves a stored setting: absent means on.
 func ChatMCPCodeModeEnabled(v *bool) bool {
 	return v == nil || *v
+}
+
+// ChatDeveloperSpacesMax bounds the spaces a setup attaches.
+const ChatDeveloperSpacesMax = 32
+
+// NormalizeChatDeveloperSpaces trims and bounds a setup's space choice.
+// Without the Developer Space tools it means nothing and is dropped, so two
+// setups never differ by it alone. Ownership is checked where a space is
+// used, not here: a setup only names spaces.
+func NormalizeChatDeveloperSpaces(setup *ChatWorkbenchSetup) error {
+	setup.DeveloperSpace = strings.TrimSpace(setup.DeveloperSpace)
+	if !setup.DeveloperTools {
+		setup.DeveloperSpace, setup.DeveloperSpaces = "", nil
+		return nil
+	}
+	if len(setup.DeveloperSpace) > ChatPresetMaxSelectionLen {
+		return errors.New("developer_space is too long")
+	}
+	if len(setup.DeveloperSpaces) > ChatDeveloperSpacesMax {
+		return fmt.Errorf("at most %d attached Developer Spaces are supported", ChatDeveloperSpacesMax)
+	}
+	out := make([]string, 0, len(setup.DeveloperSpaces))
+	for _, id := range setup.DeveloperSpaces {
+		id = strings.TrimSpace(id)
+		if id == "" || id == setup.DeveloperSpace || slices.Contains(out, id) {
+			continue
+		}
+		if len(id) > ChatPresetMaxSelectionLen {
+			return errors.New("a developer_spaces entry is too long")
+		}
+		out = append(out, id)
+	}
+	setup.DeveloperSpaces = out
+	if len(out) == 0 {
+		setup.DeveloperSpaces = nil
+	}
+	return nil
 }

@@ -24,9 +24,11 @@ import (
 // AT inside the space (container exec or the computer's agent) and spoken to
 // over that command's stdin/stdout; "http" servers already listen on the
 // space's own 127.0.0.1 and are reached by an HTTP relay that runs inside the
-// space (devfs "http"). Either way the network path is the space's own exec
-// channel: no port is published, nothing outside the space is reachable, and
-// it works the same for Docker, Kubernetes and connected computers.
+// space (devfs "http"); "remote" servers are any http(s) URL, requested from
+// inside the space (devfs "http-url"), so they use the space's network — a
+// computer's LAN, VPN or proxy — never the AT server's. Either way the
+// network path is the space's own exec channel: no port is published, and it
+// works the same for Docker, Kubernetes and connected computers.
 //
 // Chats offers their tools as dev_mcp_<server>_<tool> when the Developer
 // Space source is on. Clients are pooled per space and server, so a stdio
@@ -299,6 +301,21 @@ func (s *Server) startDeveloperMCP(h *developerRuntimeHandle, m service.Develope
 			// The URL only names the path: the relay always targets the
 			// space's own loopback port.
 			return service.NewHTTPMCPClient(ctx, "http://space"+path, service.WithHeaders(m.Headers), service.WithMCPHTTPClient(client))
+		case "remote":
+			// The request leaves from inside the space, so the server is
+			// reached over the space's network (a computer's LAN or VPN).
+			relay := &developerHTTPRelay{server: s, handle: h, remote: true}
+			client := &http.Client{Transport: relay}
+			opts := []service.HTTPMCPClientOption{service.WithHeaders(m.Headers), service.WithMCPHTTPClient(client)}
+			if m.Auth != nil {
+				source, err := s.developerMCPTokenSource(ctx, h, m)
+				if err != nil {
+					return nil, err
+				}
+				// After WithMCPHTTPClient, so the token wraps the relay.
+				opts = append(opts, service.WithMCPAccessToken(source))
+			}
+			return service.NewHTTPMCPClient(ctx, m.URL, opts...)
 		}
 		return nil, fmt.Errorf("unknown transport %q", m.Transport)
 	}
@@ -353,11 +370,13 @@ func (t *developerTail) String() string {
 }
 
 // developerHTTPRelay is an http.RoundTripper that performs each request
-// inside the space with the devfs "http" operation.
+// inside the space with the devfs "http" operation (the space's loopback
+// port) or, for remote servers, "http-url" (the request's own URL).
 type developerHTTPRelay struct {
 	server *Server
 	handle *developerRuntimeHandle
 	port   int
+	remote bool
 }
 
 func (r *developerHTTPRelay) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -375,12 +394,17 @@ func (r *developerHTTPRelay) RoundTrip(req *http.Request) (*http.Response, error
 		headers[k] = strings.Join(v, ", ")
 	}
 	payload, _ := json.Marshal(map[string]any{"headers": headers, "body": string(body)})
-	path := req.URL.RequestURI()
-	raw, err := r.server.runDeveloperFS(req.Context(), r.handle, bytes.NewReader(payload), "http", "", strconv.Itoa(r.port), req.Method, path)
+	var raw json.RawMessage
+	var err error
+	if r.remote {
+		raw, err = r.server.runDeveloperFS(req.Context(), r.handle, bytes.NewReader(payload), "http-url", "", req.Method, req.URL.String())
+	} else {
+		raw, err = r.server.runDeveloperFS(req.Context(), r.handle, bytes.NewReader(payload), "http", "", strconv.Itoa(r.port), req.Method, req.URL.RequestURI())
+	}
 	if err != nil {
 		var refusal *developerFSError
 		if errors.As(err, &refusal) && strings.Contains(refusal.message, "unknown operation") {
-			return nil, errors.New("this space's file helper is too old for HTTP MCP servers; restart the space (or update `at` on the computer)")
+			return nil, errors.New("this space's file helper is too old for this MCP server; restart the space (or update `at` on the computer)")
 		}
 		return nil, err
 	}
@@ -559,6 +583,8 @@ type developerMCPServerInfo struct {
 	// Space and SpaceName are set for a server of an attached space.
 	Space     string `json:"space,omitempty"`
 	SpaceName string `json:"space_name,omitempty"`
+	// Auth reports the caller's sign-in to an OAuth server (never tokens).
+	Auth *developerMCPAuthStatus `json:"auth_status,omitempty"`
 }
 
 func developerMCPInfo(servers []developerMCPServerTools) []developerMCPServerInfo {
@@ -589,7 +615,7 @@ func (s *Server) DeveloperMCPServersAPI(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if r.URL.Query().Get("check") != "true" {
-		httpResponseJSON(w, map[string]any{"servers": developerMCPInfo(developerMCPPlain(h.space.Config.MCPServers))}, http.StatusOK)
+		httpResponseJSON(w, map[string]any{"servers": s.developerMCPInfoFor(r.Context(), h.space, developerMCPPlain(h.space.Config.MCPServers))}, http.StatusOK)
 		return
 	}
 	if err := s.developerMCPUsable(h); err != nil {
@@ -598,7 +624,7 @@ func (s *Server) DeveloperMCPServersAPI(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), developerMCPInitTime+5*time.Second)
 	defer cancel()
-	httpResponseJSON(w, map[string]any{"servers": developerMCPInfo(s.developerMCPTools(ctx, h))}, http.StatusOK)
+	httpResponseJSON(w, map[string]any{"servers": s.developerMCPInfoFor(r.Context(), h.space, s.developerMCPTools(ctx, h))}, http.StatusOK)
 }
 
 func developerMCPPlain(servers []service.DeveloperMCPServer) []developerMCPServerTools {
@@ -642,6 +668,11 @@ func (s *Server) SaveDeveloperMCPServerAPI(w http.ResponseWriter, r *http.Reques
 	req.Name = strings.TrimSpace(req.Name)
 	req.Command = strings.TrimSpace(req.Command)
 	req.Project = strings.TrimSpace(req.Project)
+	req.URL = strings.TrimSpace(req.URL)
+	if err := service.NormalizeDeveloperMCPAuth(&req); err != nil {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if err := req.Validate(); err != nil {
 		httpResponse(w, err.Error(), http.StatusBadRequest)
 		return
@@ -670,11 +701,11 @@ func (s *Server) SaveDeveloperMCPServerAPI(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	h.space = updated
-	out := map[string]any{"servers": developerMCPInfo(developerMCPPlain(updated.Config.MCPServers))}
+	out := map[string]any{"servers": s.developerMCPInfoFor(r.Context(), updated, developerMCPPlain(updated.Config.MCPServers))}
 	if r.URL.Query().Get("check") == "true" && s.developerMCPUsable(h) == nil {
 		ctx, cancel := context.WithTimeout(r.Context(), developerMCPInitTime+5*time.Second)
 		defer cancel()
-		out["servers"] = developerMCPInfo(s.developerMCPTools(ctx, h))
+		out["servers"] = s.developerMCPInfoFor(r.Context(), updated, s.developerMCPTools(ctx, h))
 	}
 	httpResponseJSON(w, out, http.StatusOK)
 }
@@ -688,14 +719,23 @@ func (s *Server) DeleteDeveloperMCPServerAPI(w http.ResponseWriter, r *http.Requ
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
 	space := *h.space
 	var servers []service.DeveloperMCPServer
+	var removed *service.DeveloperMCPServer
 	for _, m := range space.Config.MCPServers {
 		if m.Name != name {
 			servers = append(servers, m)
+		} else {
+			removed = &m
 		}
 	}
-	if len(servers) == len(space.Config.MCPServers) {
+	if removed == nil {
 		httpResponse(w, "no MCP server with that name", http.StatusNotFound)
 		return
+	}
+	// The account signed in for this server goes with it.
+	if removed.Auth != nil {
+		if conn, err := s.developerMCPAccount(r.Context(), h.space, *removed); err == nil && conn != nil {
+			_ = s.connectionStore.DeleteConnection(r.Context(), conn.ID)
+		}
 	}
 	space.Config.MCPServers = servers
 	updated, err := h.store.UpdateDeveloperSpace(r.Context(), space)
@@ -704,7 +744,7 @@ func (s *Server) DeleteDeveloperMCPServerAPI(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.developerMCP.closeOne(developerMCPKey(updated, name))
-	httpResponseJSON(w, map[string]any{"servers": developerMCPInfo(developerMCPPlain(updated.Config.MCPServers))}, http.StatusOK)
+	httpResponseJSON(w, map[string]any{"servers": s.developerMCPInfoFor(r.Context(), updated, developerMCPPlain(updated.Config.MCPServers))}, http.StatusOK)
 }
 
 // closeOne ends one server's client (it was removed).
@@ -777,12 +817,12 @@ func (s *Server) developerMCPToolsOf(ctx context.Context, attached *service.Deve
 		for i := range plain {
 			plain[i].Error = err.Error()
 		}
-		return nil, label(developerMCPInfo(plain))
+		return nil, label(s.developerMCPInfoFor(ctx, h.space, plain))
 	}
 	ctx, cancel := context.WithTimeout(ctx, developerMCPInitTime+5*time.Second)
 	defer cancel()
 	servers := s.developerMCPTools(ctx, h)
-	return developerMCPToolDefsIn(attached, servers), label(developerMCPInfo(servers))
+	return developerMCPToolDefsIn(attached, servers), label(s.developerMCPInfoFor(ctx, h.space, servers))
 }
 
 // developerMCPToolList is developerMCPToolsFor without the server report.

@@ -19,13 +19,13 @@ const destroy = destroyCall.expression.arguments[0].getText(ast);
 const helpers = await moduleURL(new URL('../src/lib/helper/chat-tool-selections.ts', import.meta.url));
 const debounce = await moduleURL(new URL('../src/lib/helper/debounced-save.ts', import.meta.url));
 const harness = `
-import { initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup } from '${helpers}';
+import { initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, ownedDeveloperSpaces } from '${helpers}';
 import { createDebouncedSave } from '${debounce}';
 export function fixture() {
   const FRONTEND_TOOL_NAMES = ['question', 'todo_read'];
   let models = ['p/first', 'p/saved'];
   let selectedModel = 'p/first', systemPrompt = '', reasoningEffort = '';
-  let selectedMCPSetNames = [], selectedSkillNames = [], enabledBuiltinTools = ['whoami'], enabledFrontendTools = [...FRONTEND_TOOL_NAMES], mcpCodeMode = false, developerTools = false, maxIterations = 0, developerProject = '', developerSpace = '', developerExtraSpaces = [], developerApprovals = [], developerMode = 'ask', pendingDeveloperApproval = null, warmCache = false, warmController = null;
+  let selectedMCPSetNames = [], selectedSkillNames = [], enabledBuiltinTools = ['whoami'], enabledFrontendTools = [...FRONTEND_TOOL_NAMES], mcpCodeMode = false, developerTools = false, maxIterations = 0, developerProject = '', developerSpace = '', developerExtraSpaces = [], developerSpaces = [], developerApprovals = [], developerMode = 'ask', pendingDeveloperApproval = null, warmCache = false, warmController = null;
   const cacheWarmer = { activity() {}, reset() {}, destroy() {} };
   let showTodoPanel = false, legacyMcpUrls = [], legacyMcpHeaders = {};
   let accountDefaults = initialWorkbenchSetup(FRONTEND_TOOL_NAMES), setupRevision = 0, defaultsLoaded = false, disposed = false;

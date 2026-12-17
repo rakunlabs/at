@@ -71,6 +71,37 @@ func TestHTTPRelay(t *testing.T) {
 	}
 }
 
+// TestHTTPURLRelay: http-url reaches the given URL (not only loopback),
+// passes headers and body and refuses bad arguments.
+func TestHTTPURLRelay(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := new(bytes.Buffer)
+		_, _ = body.ReadFrom(r.Body)
+		w.Header().Set("X-Seen", r.Header.Get("Authorization")+"|"+r.URL.Path)
+		fmt.Fprintf(w, "%s %s", r.Method, body)
+	}))
+	defer srv.Close()
+
+	var out bytes.Buffer
+	code := Run(t.TempDir(), []string{"http-url", "", "POST", srv.URL + "/mcp"}, strings.NewReader(`{"headers":{"Authorization":"Bearer r"},"body":"hi"}`), &out, &bytes.Buffer{})
+	var doc map[string]any
+	_ = json.Unmarshal(out.Bytes(), &doc)
+	headers, _ := doc["headers"].(map[string]any)
+	if code != 0 || doc["body"] != "POST hi" || headers["X-Seen"] != "Bearer r|/mcp" {
+		t.Fatalf("relay: %d %s", code, out.String())
+	}
+	for _, bad := range [][]string{{"PUT", srv.URL}, {"GET", "ftp://x/"}, {"GET", "http://u:p@x/"}, {"GET"}} {
+		var out bytes.Buffer
+		if c := Run(t.TempDir(), append([]string{"http-url", ""}, bad...), nil, &out, &bytes.Buffer{}); c != 3 {
+			t.Fatalf("%v accepted: %d %s", bad, c, out.String())
+		}
+	}
+	out.Reset()
+	if c := Run(t.TempDir(), []string{"http-url", "", "GET", "http://127.0.0.1:1/"}, nil, &out, &bytes.Buffer{}); c != 3 || !strings.Contains(out.String(), "could not reach") {
+		t.Fatalf("unreachable: %d %s", c, out.String())
+	}
+}
+
 // TestHTTPStreamRelay: http-stream writes a JSON head line, then the body
 // as it arrives (each chunk before the server writes the next), and refuses
 // bad arguments with a single error line.

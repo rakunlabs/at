@@ -72,9 +72,12 @@ type DeveloperMCPServer struct {
 	// Name prefixes its tools (dev_mcp_<name>_<tool>) and identifies it.
 	Name string `json:"name"`
 	// Transport is "stdio" (AT starts Command in the space and talks over
-	// its stdin/stdout) or "http" (a Streamable HTTP server already
-	// listening on 127.0.0.1:Port inside the space).
+	// its stdin/stdout), "http" (a Streamable HTTP server already
+	// listening on 127.0.0.1:Port inside the space) or "remote" (any
+	// Streamable HTTP server at URL, reached from inside the space, so it
+	// uses the space's network: a computer's LAN or VPN, for example).
 	Transport string   `json:"transport"`
+	URL       string   `json:"url,omitempty"`
 	Command   string   `json:"command,omitempty"`
 	Args      []string `json:"args,omitempty"`
 	// Project is the folder the command starts in ("" = /workspace).
@@ -83,6 +86,37 @@ type DeveloperMCPServer struct {
 	Port    int               `json:"port,omitempty"`
 	Path    string            `json:"path,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+	// Auth signs a remote server in with OAuth 2.1 (the MCP authorization
+	// spec). Discovery, registration, the code exchange and every refresh
+	// travel through the space, like the MCP requests themselves; the
+	// tokens are stored as the owner's personal connection, never in the
+	// space configuration.
+	Auth *DeveloperMCPAuth `json:"auth,omitempty"`
+}
+
+// DeveloperMCPAuth has the same shape as a local MCP server's OAuth block:
+// optional scopes, a pre-registered public client and an issuer override.
+type DeveloperMCPAuth = LocalMCPAuth
+
+// DeveloperMCPProviderPrefix starts the connection provider key of a
+// Developer Space MCP server's account. Those accounts are used and renewed
+// only through their space, so MCP set upstreams may not claim the prefix.
+const DeveloperMCPProviderPrefix = "devmcp-"
+
+// NormalizeDeveloperMCPAuth canonicalizes a server's auth block in place.
+func NormalizeDeveloperMCPAuth(m *DeveloperMCPServer) error {
+	if m.Auth == nil {
+		return nil
+	}
+	if m.Transport != "remote" {
+		return errors.New("OAuth sign-in applies to remote (URL) MCP servers")
+	}
+	auth, err := normalizeLocalMCPAuth(m.Name, m.Auth, m.Headers)
+	if err != nil {
+		return err
+	}
+	m.Auth = auth
+	return nil
 }
 
 var developerMCPNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,23}$`)
@@ -90,6 +124,27 @@ var developerMCPNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,23}$`)
 // DeveloperMCPMaxServers bounds a space's list; each one is a process or a
 // connection per conversation.
 const DeveloperMCPMaxServers = 16
+
+// ValidateDeveloperMCPURL accepts the address of a remote MCP server: http
+// or https, a host, no credentials (they belong in headers) and no fragment.
+// Any host is allowed — the request is made from inside the space, so it
+// reaches what the space's own network reaches.
+func ValidateDeveloperMCPURL(raw string) error {
+	if raw == "" || len(raw) > 2048 || strings.ContainsAny(raw, " \r\n\t\x00") {
+		return errors.New("a remote MCP server needs its URL, e.g. https://mcp.example.com/mcp")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Hostname() == "" {
+		return errors.New("url must be an http:// or https:// address, e.g. https://mcp.example.com/mcp")
+	}
+	if u.User != nil {
+		return errors.New("url must not carry credentials; put a token in the headers")
+	}
+	if u.Fragment != "" || u.Opaque != "" {
+		return errors.New("url must not have a fragment")
+	}
+	return nil
+}
 
 func (m DeveloperMCPServer) Validate() error {
 	if !developerMCPNamePattern.MatchString(m.Name) || strings.Contains(m.Name, "__") {
@@ -103,10 +158,20 @@ func (m DeveloperMCPServer) Validate() error {
 		if len(m.Args) > 64 {
 			return errors.New("too many arguments")
 		}
-		if m.Port != 0 || m.Path != "" || len(m.Headers) > 0 {
-			return errors.New("port, path and headers belong to http MCP servers")
+		if m.Port != 0 || m.Path != "" || m.URL != "" || len(m.Headers) > 0 {
+			return errors.New("port, path, url and headers belong to http and remote MCP servers")
+		}
+	case "remote":
+		if err := ValidateDeveloperMCPURL(m.URL); err != nil {
+			return err
+		}
+		if m.Port != 0 || m.Path != "" || m.Command != "" || len(m.Args) > 0 || m.Project != "" || len(m.Env) > 0 {
+			return errors.New("a remote MCP server takes only a url and headers")
 		}
 	case "http":
+		if m.URL != "" {
+			return errors.New("url belongs to remote MCP servers")
+		}
 		if m.Port < 1 || m.Port > 65535 {
 			return errors.New("an http MCP server needs its port inside the space (1-65535)")
 		}
@@ -117,13 +182,23 @@ func (m DeveloperMCPServer) Validate() error {
 			return errors.New("command and args belong to stdio MCP servers")
 		}
 	default:
-		return errors.New(`transport must be "stdio" or "http"`)
+		return errors.New(`transport must be "stdio", "http" or "remote"`)
 	}
 	if _, err := CleanDeveloperPath(m.Project); err != nil || strings.Contains(m.Project, "/") {
 		return errors.New("project must be a top-level folder of the space")
 	}
 	if len(m.Env) > 64 || len(m.Headers) > 32 {
 		return errors.New("too many environment variables or headers")
+	}
+	if m.Auth != nil {
+		if m.Transport != "remote" {
+			return errors.New("OAuth sign-in applies to remote (URL) MCP servers")
+		}
+		for k := range m.Headers {
+			if strings.EqualFold(strings.TrimSpace(k), "Authorization") {
+				return errors.New("remove the Authorization header to sign in with OAuth")
+			}
+		}
 	}
 	for k := range m.Env {
 		if k == "" || strings.ContainsAny(k, "=\x00") || strings.HasPrefix(k, "AT_") {

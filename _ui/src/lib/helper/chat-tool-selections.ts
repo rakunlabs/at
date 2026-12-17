@@ -69,12 +69,14 @@ function developerMode(value: unknown): 'ask' | 'auto' | 'all' {
 
 /**
  * Saved empty selections stay empty; only absent browser tools use defaults.
- * The shell approval mode only means something with the Developer Space tools
- * on, so without them it is always 'ask' and never makes two setups differ.
+ * The shell approval mode and the space choice only mean something with the
+ * Developer Space tools on, so without them they are 'ask' / the default
+ * space and never make two setups differ.
  */
 export function normalizeWorkbenchSetup(input: PlaygroundDefaults | Record<string, unknown>, frontendDefaults: string[] = []): WorkbenchSetup {
   const tools = normalizeChatToolSelections(names(input.builtin_tools), names(input.frontend_tools ?? frontendDefaults));
   const developerTools = input.developer_tools === true;
+  const developerSpace = developerTools && typeof input.developer_space === 'string' ? input.developer_space.trim() : '';
   return {
     model: typeof input.model === 'string' ? input.model : '',
     reasoning_effort: typeof input.reasoning_effort === 'string' ? input.reasoning_effort : '',
@@ -86,6 +88,8 @@ export function normalizeWorkbenchSetup(input: PlaygroundDefaults | Record<strin
     mcp_code_mode: input.mcp_code_mode !== false,
     developer_tools: developerTools,
     developer_mode: developerTools ? developerMode(input.developer_mode) : 'ask',
+    developer_space: developerSpace,
+    developer_spaces: developerTools ? names(input.developer_spaces).map(id => id.trim()).filter(id => id && id !== developerSpace) : [],
     background: input.background === true,
     max_iterations: normalizeMaxIterations(input.max_iterations),
   };
@@ -93,6 +97,21 @@ export function normalizeWorkbenchSetup(input: PlaygroundDefaults | Record<strin
 
 export function initialWorkbenchSetup(frontendDefaults: string[]): WorkbenchSetup {
   return normalizeWorkbenchSetup({ builtin_tools: ['whoami'] }, frontendDefaults);
+}
+
+/**
+ * Picks the spaces a setup names that the reader actually has: a workspace
+ * preset names its creator's spaces, and a deleted space must not linger. An
+ * unknown main space falls back to the default one ('').
+ */
+export function ownedDeveloperSpaces(setup: Pick<WorkbenchSetup, 'developer_space' | 'developer_spaces'>, spaces: readonly { id: string; is_default: boolean }[]): { space: string; extra: string[] } {
+  if (!spaces.length) return { space: setup.developer_space, extra: [...setup.developer_spaces] };
+  const known = new Set(spaces.map(s => s.id));
+  const defaultId = spaces.find(s => s.is_default)?.id ?? '';
+  const space = known.has(setup.developer_space) && setup.developer_space !== defaultId ? setup.developer_space : '';
+  const primary = space || defaultId;
+  const extra = setup.developer_spaces.filter((id, i, all) => known.has(id) && id !== primary && all.indexOf(id) === i);
+  return { space, extra };
 }
 
 /**
@@ -123,6 +142,8 @@ export function workbenchSetupsEqual(left: WorkbenchSetup, right: WorkbenchSetup
     && left.mcp_code_mode === right.mcp_code_mode
     && left.developer_tools === right.developer_tools
     && left.developer_mode === right.developer_mode
+    && left.developer_space === right.developer_space
+    && sameSelection(left.developer_spaces, right.developer_spaces)
     && left.background === right.background
     && left.max_iterations === right.max_iterations;
 }

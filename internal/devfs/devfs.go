@@ -58,6 +58,27 @@ func Run(workspace string, argv []string, stdin io.Reader, stdout, stderr io.Wri
 	if len(argv) >= 2 && argv[0] == "http-stream" {
 		return relayHTTPStream(argv[2:], stdin, stdout)
 	}
+	// An OAuth sign-in received on the computer's own loopback.
+	if len(argv) >= 1 && argv[0] == "oauth-loopback" {
+		return runOAuthLoopback(stdin, stdout)
+	}
+	// The remote relay reaches any URL from inside the space.
+	if len(argv) >= 2 && argv[0] == "http-url" {
+		result, err := relayHTTPURL(argv[2:], stdin)
+		if err != nil {
+			var r *refusal
+			if errors.As(err, &r) {
+				_ = writeJSON(stdout, map[string]any{"error": r.message})
+				return 3
+			}
+			_, _ = fmt.Fprintln(stderr, err.Error())
+			return 1
+		}
+		if err := writeJSON(stdout, result); err != nil {
+			return 1
+		}
+		return 0
+	}
 	// Raw file bytes and folder archives stream too: one JSON head line,
 	// then the payload, so large media and folders never sit in memory.
 	if len(argv) >= 2 && (argv[0] == "cat" || argv[0] == "zip") {

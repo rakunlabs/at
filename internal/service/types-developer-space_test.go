@@ -25,3 +25,24 @@ func TestValidDeveloperBranch(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateDeveloperMCPURL(t *testing.T) {
+	for _, ok := range []string{"https://mcp.example.com/mcp", "http://10.0.0.5:8080/mcp?x=1", "http://localhost:3000"} {
+		if err := ValidateDeveloperMCPURL(ok); err != nil {
+			t.Fatalf("%s refused: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "mcp.example.com", "ftp://x/", "https://u:p@x/mcp", "https://x/mcp#a", "https://x/ mcp"} {
+		if err := ValidateDeveloperMCPURL(bad); err == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+	remote := DeveloperMCPServer{Name: "far", Transport: "remote", URL: "https://mcp.example.com/mcp"}
+	if err := remote.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	remote.Port = 3
+	if remote.Validate() == nil {
+		t.Fatal("port accepted on a remote server")
+	}
+}

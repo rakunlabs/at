@@ -65,6 +65,10 @@ type mcpOAuthPending struct {
 	TokenEndpoint      string   `json:"token_endpoint"`
 	Resource           string   `json:"resource,omitempty"`
 	Scopes             []string `json:"scopes,omitempty"`
+	// DeveloperSpace and DeveloperServer are set for a Developer Space
+	// server: the code is then exchanged through that space.
+	DeveloperSpace  string `json:"developer_space,omitempty"`
+	DeveloperServer string `json:"developer_server,omitempty"`
 }
 
 func (s *Server) mcpOAuthRedirectURI(r *http.Request) string {
@@ -302,6 +306,10 @@ func (s *Server) mcpOAuthReconnectTarget(ctx context.Context, req mcpOAuthStartR
 		// credentials.manage, which also cannot change a shared connection.
 		return nil, service.MCPUpstreamAuth{}, http.StatusBadRequest, errors.New("this connection holds no MCP authorization you can renew")
 	}
+	if isDeveloperMCPProvider(conn.Provider) {
+		// Its server is reached through a Developer Space, never from here.
+		return nil, service.MCPUpstreamAuth{}, http.StatusBadRequest, errors.New("this account belongs to an MCP server of a Developer Space; sign in again from that space's MCP servers")
+	}
 	pending := &mcpOAuthPending{
 		Provider: conn.Provider, MCPURL: m.MCPURL, Proxy: m.Proxy, InsecureSkipVerify: m.InsecureSkipVerify, Name: conn.Name, ConnectionID: conn.ID,
 		ClientID: m.ClientID, ClientSecret: m.ClientSecret, Issuer: m.Issuer,
@@ -341,13 +349,18 @@ func (s *Server) MCPOAuthCallbackAPI(w http.ResponseWriter, r *http.Request) {
 		render(false, "The authorization returned to a different address than it started from.", "")
 		return
 	}
-	client, err := mcpauth.ClientWithTransport(mcpauth.AllowsPrivate(pending.MCPURL), pending.Proxy, pending.InsecureSkipVerify)
-	if err != nil {
-		render(false, "The saved proxy configuration is invalid. Start again.", "")
-		return
+	var tok *mcpauth.Token
+	if pending.DeveloperSpace != "" {
+		tok, err = s.developerMCPExchange(r, pending, code)
+	} else {
+		client, clientErr := mcpauth.ClientWithTransport(mcpauth.AllowsPrivate(pending.MCPURL), pending.Proxy, pending.InsecureSkipVerify)
+		if clientErr != nil {
+			render(false, "The saved proxy configuration is invalid. Start again.", "")
+			return
+		}
+		defer client.CloseIdleConnections()
+		tok, err = mcpauth.Exchange(r.Context(), client, pending.TokenEndpoint, pending.ClientID, pending.ClientSecret, code, pending.RedirectURI, pending.Verifier, pending.Resource)
 	}
-	defer client.CloseIdleConnections()
-	tok, err := mcpauth.Exchange(r.Context(), client, pending.TokenEndpoint, pending.ClientID, pending.ClientSecret, code, pending.RedirectURI, pending.Verifier, pending.Resource)
 	if err != nil {
 		slog.Warn("MCP OAuth code exchange failed", "provider", pending.Provider, "error", err)
 		render(false, "The authorization server did not accept the code. Start again.", "")
@@ -373,6 +386,10 @@ func (s *Server) MCPOAuthCallbackAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("MCP OAuth account connected", "provider", pending.Provider, "connection_id", conn.ID, "scope", conn.Scope)
+	if pending.DeveloperSpace != "" {
+		// The pooled client was started without (or with an old) account.
+		s.developerMCP.closeOne(pending.DeveloperSpace + "\x00" + pending.DeveloperServer)
+	}
 	render(true, "Account connected. You can close this window.", conn.ID)
 }
 

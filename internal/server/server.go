@@ -422,6 +422,8 @@ type Server struct {
 	developerMachines *devmachine.Hub
 	// developerMCP pools the clients of MCP servers inside spaces.
 	developerMCP *developerMCPPool
+	// developerSignIns tracks MCP sign-ins waiting on a connected computer.
+	developerSignIns *developerSignIns
 
 	// loopGov enforces context-window, iteration, and tool-result limits
 	// on the three agentic loops (org delegation, chat sessions, the
@@ -677,6 +679,7 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 
 		developerMachines: devmachine.NewHub(),
 		developerMCP:      newDeveloperMCPPool(),
+		developerSignIns:  newDeveloperSignIns(),
 	}
 	if native != nil {
 		native.OnUserDeleted = func(ctx context.Context, userID string) {
@@ -1292,6 +1295,10 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	apiGroup.GET("/v1/developer-space/mcp-servers", s.DeveloperMCPServersAPI)
 	apiGroup.PUT("/v1/developer-space/mcp-servers", s.SaveDeveloperMCPServerAPI)
 	apiGroup.DELETE("/v1/developer-space/mcp-servers", s.DeleteDeveloperMCPServerAPI)
+	apiGroup.POST("/v1/developer-space/mcp-servers/oauth/start", s.DeveloperMCPOAuthStartAPI)
+	apiGroup.DELETE("/v1/developer-space/mcp-servers/oauth", s.DeveloperMCPOAuthSignOutAPI)
+	apiGroup.GET("/v1/developer-space/mcp-servers/oauth/sign-ins/{id}", s.DeveloperMCPSignInAPI)
+	apiGroup.DELETE("/v1/developer-space/mcp-servers/oauth/sign-ins/{id}", s.DeveloperMCPSignInAPI)
 	apiGroup.GET("/v1/developer-space/tools", s.DeveloperToolListAPI)
 	apiGroup.GET("/v1/memory/vaults", s.ListMemoryVaultsAPI)
 	apiGroup.GET("/v1/memory/notes", s.ListMemoryNotesAPI)

@@ -26,13 +26,22 @@ export interface DeveloperSpaceConfig { disable_formatter?: boolean; isolation?:
 /**
  * An MCP server inside a Developer Space. "stdio": AT starts `command` in
  * the space. "http": a server already listening on the space's 127.0.0.1.
- * AT reaches both through the space itself, so no port is opened.
+ * "remote": any http(s) URL, requested from inside the space, so it uses the
+ * space's network (a computer's LAN or VPN). AT reaches all of them through
+ * the space itself, so no port is opened.
  */
 export interface DeveloperMCPServer {
   name: string;
-  transport: 'stdio' | 'http';
+  transport: 'stdio' | 'http' | 'remote';
   command?: string; args?: string[]; project?: string; env?: Record<string, string>;
   port?: number; path?: string;
+  url?: string;
+  /**
+   * OAuth sign-in for a remote server. Every request (discovery,
+   * registration, exchange, refresh) goes through the space; the tokens are
+   * your personal connection, never part of the space settings.
+   */
+  auth?: { type: 'oauth2'; scopes?: string[]; client_id?: string; authorization_server?: string };
   /** Values are never sent back; an empty value keeps the stored one. */
   headers?: Record<string, string>;
 }
@@ -43,6 +52,8 @@ export interface DeveloperMCPServerStatus extends DeveloperMCPServer {
   /** Set for a server of another space attached to the chat. */
   space?: string;
   space_name?: string;
+  /** Your sign-in to an OAuth server. */
+  auth_status?: { state: 'signed_in' | 'sign_in_required' | 'reauth_required'; account?: string; connection_id?: string; expires_at?: string };
 }
 
 export const DEFAULT_DEVELOPER_IMAGE = 'debian:13.8-slim';
@@ -214,6 +225,24 @@ export async function saveDeveloperMCPServer(server: DeveloperMCPServer, space =
 }
 export async function deleteDeveloperMCPServer(name: string, space = '') {
   return (await api.delete<{ servers: DeveloperMCPServerStatus[] }>('/developer-space/mcp-servers', { params: { name }, headers: { 'X-AT-Developer-Space': space } })).data.servers;
+}
+/** Starts the OAuth sign-in of a remote server; open the URL in a popup. */
+export async function startDeveloperMCPOAuth(name: string, space = '') {
+  return (await api.post<{ authorize_url: string }>('/developer-space/mcp-servers/oauth/start', { name, mode: 'browser' }, { headers: { 'X-AT-Developer-Space': space } })).data;
+}
+export interface DeveloperComputerSignIn { sign_in_id: string; authorize_url: string; opened: boolean; open_error?: string }
+/** Opens the sign-in in the space's computer's own browser (RFC 8252 loopback). */
+export async function startDeveloperMCPOAuthOnComputer(name: string, space = '') {
+  return (await api.post<DeveloperComputerSignIn>('/developer-space/mcp-servers/oauth/start', { name, mode: 'computer' }, { headers: { 'X-AT-Developer-Space': space } })).data;
+}
+export async function developerMCPSignInStatus(id: string, signal?: AbortSignal) {
+  return (await api.get<{ status: 'waiting' | 'signed_in' | 'failed' | 'cancelled'; message: string }>(`/developer-space/mcp-servers/oauth/sign-ins/${encodeURIComponent(id)}`, { signal })).data;
+}
+export async function cancelDeveloperMCPSignIn(id: string) {
+  await api.delete(`/developer-space/mcp-servers/oauth/sign-ins/${encodeURIComponent(id)}`);
+}
+export async function signOutDeveloperMCP(name: string, space = '') {
+  return (await api.delete<{ servers: DeveloperMCPServerStatus[] }>('/developer-space/mcp-servers/oauth', { params: { name }, headers: { 'X-AT-Developer-Space': space } })).data.servers;
 }
 
 // ─── Tools for Chats ───

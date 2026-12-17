@@ -29,7 +29,7 @@
   import { listBuiltinTools, callBuiltinTool, listClientToolCalls, answerClientToolCall, runSkill, waitSkillRun, type BuiltinToolDef, type CodeModeSelection, type SkillRunStatus, type SkillRunArtifact } from '@/lib/api/mcp';
   import BuiltinToolPicker from '@/lib/components/BuiltinToolPicker.svelte';
   import { builtinDisabledBy } from '@/lib/helper/builtin-tools';
-  import { CHAT_DEFAULT_MAX_ITERATIONS, CHAT_MAX_ITERATIONS_CEILING, effectiveMaxIterations, maxIterationsFromInput, maxIterationsInput, isChatTodoTool, initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, workbenchSetupsEqual, type WorkbenchSetup } from '@/lib/helper/chat-tool-selections';
+  import { CHAT_DEFAULT_MAX_ITERATIONS, CHAT_MAX_ITERATIONS_CEILING, effectiveMaxIterations, maxIterationsFromInput, maxIterationsInput, isChatTodoTool, initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, ownedDeveloperSpaces, workbenchSetupsEqual, type WorkbenchSetup } from '@/lib/helper/chat-tool-selections';
   import { createDebouncedSave } from '@/lib/helper/debounced-save';
   import { createChatTurnLifecycle, runChatIterations, type ChatTurn } from '@/lib/helper/chat-turn';
   import { ESC_CONFIRM_MS, INTERRUPTED_TOOL_RESULT, escapeConfirms, isEmptyAssistant, queuedMessage, queuedPreview, takeQueued, unansweredToolCalls, userMessageContent, type QueuedChatMessage } from '@/lib/helper/chat-queue';
@@ -1761,7 +1761,7 @@
   // ─── Workbench config round-trip ───
 
   function currentConfig(): Record<string, unknown> {
-    const { model, system_prompt, reasoning_effort, mcp_code_mode, developer_tools, developer_mode, background, max_iterations, ...setup } = currentSetup();
+    const { model, system_prompt, reasoning_effort, mcp_code_mode, developer_tools, developer_mode, developer_space, developer_spaces, background, max_iterations, ...setup } = currentSetup();
     return {
       // Preserved, not offered: a conversation saved before direct MCP URLs
       // were removed keeps its record instead of having it rewritten away.
@@ -1776,6 +1776,7 @@
       ...(background ? { background } : {}),
       // Per conversation: presets and account defaults never carry these.
       ...(developerProject ? { developer_project: developerProject } : {}),
+      // The space choice is also part of a setup; the conversation keeps its own copy.
       ...(developerSpace ? { developer_space: developerSpace } : {}),
       ...(developerExtraSpaces.length ? { developer_spaces: [...developerExtraSpaces] } : {}),
       ...(developerApprovals.length ? { developer_approvals: [...developerApprovals] } : {}),
@@ -1792,14 +1793,15 @@
     backgroundMode = isBackgroundConfig(c);
     warmCache = c.warm_cache === true;
     developerProject = typeof c.developer_project === 'string' ? c.developer_project : '';
-    developerSpace = typeof c.developer_space === 'string' ? c.developer_space : '';
-    developerExtraSpaces = names(c.developer_spaces);
     developerApprovals = names(c.developer_approvals);
     appliedPresetId = typeof c.preset_id === 'string' ? c.preset_id : '';
     cacheWarmer.reset();
     applySetup(normalizeWorkbenchSetup({ ...c, model: selectedModel, system_prompt: systemPrompt }));
-    // The conversation's own mode, even while its Developer Space tools are off.
+    // The conversation's own mode and spaces, even while its Developer Space tools are off.
     developerMode = parseDeveloperMode(c.developer_mode);
+    developerProject = typeof c.developer_project === 'string' ? c.developer_project : '';
+    developerSpace = typeof c.developer_space === 'string' ? c.developer_space : '';
+    developerExtraSpaces = names(c.developer_spaces);
     const headers = c.mcp_headers;
     legacyMcpHeaders = headers && typeof headers === 'object' && !Array.isArray(headers)
       ? Object.fromEntries(Object.entries(headers as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string'))
@@ -1814,6 +1816,14 @@
     mcpCodeMode = setup.mcp_code_mode;
     developerTools = setup.developer_tools;
     developerMode = setup.developer_mode;
+    if (setup.developer_tools) {
+      // A setup names spaces; keep only the reader's own (a workspace preset
+      // names its creator's). Another space has other projects.
+      const owned = ownedDeveloperSpaces(setup, developerSpaces);
+      if (owned.space !== developerSpace) developerProject = '';
+      developerSpace = owned.space;
+      developerExtraSpaces = owned.extra;
+    }
     // A setup saved with a server model may meet a local one here; such a
     // turn cannot leave the browser, so background stays off.
     backgroundMode = setup.background && !backgroundBlockedBy;
@@ -2531,13 +2541,22 @@
       mcp_code_mode: mcpCodeMode,
       developer_tools: developerTools,
       developer_mode: developerMode,
+      developer_space: developerSpace,
+      developer_spaces: [...developerExtraSpaces],
       background: backgroundMode,
       max_iterations: maxIterations,
     });
   }
 
   function presetMatchesCurrent(preset: ChatPreset): boolean {
-    return workbenchSetupsEqual(normalizeWorkbenchSetup(preset, FRONTEND_TOOL_NAMES), currentSetup());
+    const setup = normalizeWorkbenchSetup(preset, FRONTEND_TOOL_NAMES);
+    // Compared as applied: spaces the reader does not have fall back.
+    if (setup.developer_tools) {
+      const owned = ownedDeveloperSpaces(setup, developerSpaces);
+      setup.developer_space = owned.space;
+      setup.developer_spaces = owned.extra;
+    }
+    return workbenchSetupsEqual(setup, currentSetup());
   }
 
   /**
@@ -3551,7 +3570,8 @@
     developerExtraSpaces = attachedDeveloperSpaces(developerExtraSpaces, value, developerSpaces);
     // Projects are folders of a space; another space has its own.
     developerProject = '';
-    scheduleSettingsSave();
+    // The space is part of the setup, so presets and the account default follow it.
+    workbenchChanged();
     void discoverTools();
   }
 
@@ -3564,13 +3584,46 @@
   function toggleDeveloperExtraSpace(id: string, on: boolean) {
     const next = on ? [...developerExtraSpaces, id] : developerExtraSpaces.filter(s => s !== id);
     developerExtraSpaces = attachedDeveloperSpaces(next, developerSpace, developerSpaces);
-    scheduleSettingsSave();
+    workbenchChanged();
     void discoverTools();
   }
 
   async function loadDeveloperSpaces() {
-    try { developerSpaces = await listDeveloperSpaces(); } catch { /* the picker stays hidden */ }
+    try { developerSpaces = await listDeveloperSpaces(); } catch { return; /* the picker stays hidden */ }
+    if (disposed || !developerTools) return;
+    // A preset or an old conversation may name a space that is gone (or,
+    // for a workspace preset, someone else's): fall back to the default one.
+    const owned = ownedDeveloperSpaces({ developer_space: developerSpace, developer_spaces: developerExtraSpaces }, developerSpaces);
+    if (owned.space !== developerSpace || owned.extra.join() !== developerExtraSpaces.join()) {
+      if (owned.space !== developerSpace) developerProject = '';
+      developerSpace = owned.space;
+      developerExtraSpaces = owned.extra;
+      scheduleSettingsSave();
+      void discoverTools();
+    }
   }
+
+  /** The space this chat works in. */
+  const activeDeveloperSpace = $derived(
+    developerSpaces.find(s => (developerSpace ? s.id === developerSpace : s.is_default)) ?? null,
+  );
+  const attachedDeveloperSpaceList = $derived(developerExtraSpaces.map(id => developerSpaces.find(s => s.id === id)).filter((s): s is DeveloperSpace => !!s));
+
+  /** "Laptop · my computer" for pickers and headings. */
+  function developerSpaceTitle(s: DeveloperSpace | null): string {
+    if (!s) return developerSpaceStatus?.name || 'default space';
+    return `${s.name}${s.kind === 'machine' ? ' · my computer' : ' · server'}`;
+  }
+
+  /** Where the active space stands, from the last tool discovery. */
+  const developerSpaceState = $derived.by((): { label: string; tone: 'ok' | 'warn' | 'bad' } => {
+    if (developerToolsError) return { label: 'unavailable', tone: 'bad' };
+    const st = developerSpaceStatus;
+    if (!st) return { label: 'checking', tone: 'warn' };
+    if (st.kind === 'machine') return st.online ? { label: 'online', tone: 'ok' } : { label: 'offline', tone: 'bad' };
+    if (st.execution_suspended) return { label: 'suspended', tone: 'bad' };
+    return st.status === 'ready' ? { label: 'running', tone: 'ok' } : { label: st.status, tone: 'warn' };
+  });
 
   function setDeveloperProject(value: string) {
     developerProject = value.trim();
@@ -6785,49 +6838,57 @@
               <span>Work in my Developer Space <span class="text-dark-text-muted">— the model gets dev_* tools that clone, read, search, edit and commit files in your own persistent container. File edits run directly and show a diff; shell commands follow the approval mode below. Pushing has no tool of its own.</span></span>
             </label>
             {#if developerTools}
-              {#if developerSpaces.length > 1}
-                <label class="block text-xs text-dark-text-muted">Space for this chat
-                  <select
-                    value={developerSpace}
-                    onchange={e => setDeveloperSpace(e.currentTarget.value)}
-                    class="mt-1 block w-full border border-dark-border-subtle bg-dark-elevated px-3 py-1.5 text-sm text-dark-text"
-                  >
-                    {#each developerSpaces as s (s.id)}
-                      <option value={s.is_default ? '' : s.id}>{s.name}{s.kind === 'machine' ? ' (my computer)' : ''}{s.is_default ? ' — default' : ''}</option>
-                    {/each}
-                  </select>
-                  <span class="mt-1 block">A space is a container on the server or a folder on one of your computers. <a href="#/developer-spaces" class="underline underline-offset-2">Manage spaces</a></span>
-                </label>
-                <fieldset class="text-xs">
-                  <legend class="text-dark-text-muted">Also let the model work in</legend>
-                  <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1">
-                    {#each developerSpaces.filter(s => s.id !== (developerSpace || developerSpaces.find(d => d.is_default)?.id)) as s (s.id)}
-                      <label class="inline-flex items-center gap-1.5 text-dark-text-secondary">
-                        <input type="checkbox" checked={developerExtraSpaces.includes(s.id)} onchange={e => toggleDeveloperExtraSpace(s.id, e.currentTarget.checked)} />
-                        {s.name}{s.kind === 'machine' ? ' (my computer)' : ''}
-                      </label>
-                    {/each}
-                  </div>
-                  {#if developerMCPServers.some(s => s.space)}
-                    <ul class="mt-2 space-y-0.5 text-dark-text-muted" aria-label="MCP servers of attached spaces">
-                      {#each developerMCPServers.filter(s => s.space) as srv (srv.space + srv.name)}
-                        <li>MCP <span class="font-mono text-dark-text-secondary">{srv.name}</span> in {srv.space_name}: {#if srv.error}<span class="text-[var(--oc-peach)]">{srv.error}</span>{:else}{srv.tools.length} tool{srv.tools.length === 1 ? '' : 's'}{/if}</li>
-                      {/each}
-                    </ul>
+              <section aria-label="Space for this chat" class="border border-dark-border">
+                <div class="flex flex-wrap items-center gap-2 border-b border-dark-border px-3 py-2 text-xs">
+                  <span class="text-dark-text-muted">Works in</span>
+                  <span class="font-medium text-dark-text">{developerSpaceTitle(activeDeveloperSpace)}</span>
+                  <span class={['inline-flex items-center gap-1', developerSpaceState.tone === 'ok' ? 'text-[var(--oc-green)]' : developerSpaceState.tone === 'bad' ? 'text-[var(--oc-red)]' : 'text-[var(--oc-peach)]']}>
+                    <span class="size-1.5 bg-current"></span>{developerSpaceState.label}
+                  </span>
+                  <span class="flex-1"></span>
+                  <a href={developerSpace ? `#/developer-spaces?space=${encodeURIComponent(developerSpace)}` : '#/developer-spaces'} class="text-dark-text-muted underline-offset-2 hover:text-dark-text hover:underline">open</a>
+                </div>
+                <div class="space-y-3 p-3">
+                  {#if developerSpaces.length > 1}
+                    <label class="block text-xs text-dark-text-muted">Space
+                      <select
+                        value={developerSpace}
+                        onchange={e => setDeveloperSpace(e.currentTarget.value)}
+                        class="mt-1 block w-full border border-dark-border-subtle bg-dark-elevated px-3 py-1.5 text-sm text-dark-text"
+                      >
+                        {#each developerSpaces as s (s.id)}
+                          <option value={s.is_default ? '' : s.id}>{developerSpaceTitle(s)}{s.is_default ? ' — default' : ''}</option>
+                        {/each}
+                      </select>
+                    </label>
+                    <fieldset class="text-xs">
+                      <legend class="text-dark-text-muted">Also let the model work in</legend>
+                      <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                        {#each developerSpaces.filter(s => s.id !== activeDeveloperSpace?.id) as s (s.id)}
+                          <label class="inline-flex items-center gap-1.5 text-dark-text-secondary">
+                            <input type="checkbox" checked={developerExtraSpaces.includes(s.id)} onchange={e => toggleDeveloperExtraSpace(s.id, e.currentTarget.checked)} />
+                            {developerSpaceTitle(s)}
+                          </label>
+                        {/each}
+                      </div>
+                      <span class="mt-1 block text-dark-text-muted">The model lists them with dev_spaces and passes <code class="font-mono">space</code> to any dev_* tool, so one chat can build on the server and test on your computer.</span>
+                    </fieldset>
+                  {:else}
+                    <p class="text-xs text-dark-text-muted">A space is a container on the server or a folder on one of your computers. <a href="#/developer-spaces" class="underline underline-offset-2 hover:text-dark-text">Add another</a> to choose here.</p>
                   {/if}
-                  <span class="mt-1 block text-dark-text-muted">The space above stays the chat's own. The model lists attached spaces with dev_spaces and runs any dev_* tool in one of them with the space argument, so one chat can build on the server and test on your computer. Each space keeps its own projects and terminals, and the MCP servers running in attached spaces are offered too; the approval mode below applies to all of them.</span>
-                </fieldset>
-              {/if}
-              <label class="block text-xs text-dark-text-muted">Project for this chat
-                <input
-                  value={developerProject}
-                  onchange={e => setDeveloperProject(e.currentTarget.value)}
-                  placeholder="folder in /workspace, e.g. notes"
-                  spellcheck="false"
-                  class="mt-1 block w-full border border-dark-border-subtle bg-dark-elevated px-3 py-1.5 font-mono text-sm text-dark-text"
-                />
-                <span class="mt-1 block">Empty means the whole space. The model can address another project, and a clone switches to the new one.</span>
-              </label>
+                  <p class="text-xs text-dark-text-faint">Spaces belong to your account and are the same from every workspace. Presets remember the space choice; a space that no longer exists falls back to your default one.</p>
+                  <label class="block text-xs text-dark-text-muted">Project for this chat
+                    <input
+                      value={developerProject}
+                      onchange={e => setDeveloperProject(e.currentTarget.value)}
+                      placeholder="folder in /workspace, e.g. notes"
+                      spellcheck="false"
+                      class="mt-1 block w-full border border-dark-border-subtle bg-dark-elevated px-3 py-1.5 font-mono text-sm text-dark-text"
+                    />
+                    <span class="mt-1 block">Empty means the whole space. The model can address another project, and a clone switches to the new one.</span>
+                  </label>
+                </div>
+              </section>
               {#if developerToolsError}
                 <p role="alert" class="text-xs text-red-400">{developerToolsError}</p>
               {:else if developerSpaceStatus?.kind === 'machine' && !developerSpaceStatus.online}
@@ -6875,8 +6936,23 @@
               {/if}
               <p class="text-xs text-dark-text-muted">Background runs offer every Developer Space tool. A command that needs your approval pauses the run; it continues when you answer, from this or any other device. <a href="#/developer-spaces" class="underline underline-offset-2 hover:text-dark-text">Open Developer Spaces</a> to browse files, run a terminal or push.</p>
               {#key developerSpace}
-                <MCPServersPanel space={developerSpace} reported={developerMCPServers.filter(s => !s.space)} onchange={() => void discoverTools()} />
+                <MCPServersPanel space={developerSpace} spaceLabel={developerSpaceTitle(activeDeveloperSpace)} machine={(activeDeveloperSpace?.kind ?? developerSpaceStatus?.kind) === 'machine'} reported={developerMCPServers.filter(s => !s.space)} onchange={() => void discoverTools()} />
               {/key}
+              {#if developerMCPServers.some(s => s.space)}
+                <div class="border-t border-dark-border pt-3 text-xs">
+                  <p class="font-medium text-dark-text">MCP servers in attached spaces</p>
+                  <ul class="mt-1 space-y-0.5 text-dark-text-muted" aria-label="MCP servers of attached spaces">
+                    {#each developerMCPServers.filter(s => s.space) as srv (srv.space + srv.name)}
+                      <li class="flex min-w-0 gap-[1ch]">
+                        <span class={srv.error ? 'text-[var(--oc-red)]' : 'text-[var(--oc-green)]'}>■</span>
+                        <span class="min-w-0 truncate"><span class="font-mono text-dark-text-secondary">{srv.name}</span> in {srv.space_name}: {#if srv.error}<span class="text-[var(--oc-peach)]">{srv.error}</span>{:else}{srv.tools.length} tool{srv.tools.length === 1 ? '' : 's'}{/if}</span>
+                        {#if srv.space}<a href={`#/developer-spaces?space=${encodeURIComponent(srv.space)}`} class="ml-auto shrink-0 underline-offset-2 hover:text-dark-text hover:underline">edit</a>{/if}
+                      </li>
+                    {/each}
+                  </ul>
+                  <p class="mt-1 text-dark-text-faint">Edit them by picking that space above, or from Developer Spaces.</p>
+                </div>
+              {/if}
             {/if}
           </div>
           {/if}
@@ -8032,6 +8108,43 @@
           <li class="flex gap-[1ch]"><span class={toolCount > 0 ? 'text-[var(--oc-green)]' : 'text-dark-text-faint'}>{toolCount > 0 ? '■' : '□'}</span><span><span class="tabular-nums">{toolCount}</span> tool{toolCount === 1 ? '' : 's'} available</span></li>
         </ul>
       </section>
+
+      {#if developerTools && developerAvailable}
+        <section class="mb-6" aria-label="Developer Space">
+          <div class="mb-1.5 flex items-baseline justify-between">
+            <h2 class="font-bold text-dark-text">Developer Space</h2>
+            <button onclick={() => openWorkbench('developer')} class="oc-link focus-visible:outline-1 focus-visible:outline-accent">edit</button>
+          </div>
+          <ul class="space-y-0.5 text-dark-text-muted">
+            <li class="flex min-w-0 gap-[1ch]">
+              <span class={developerSpaceState.tone === 'ok' ? 'text-[var(--oc-green)]' : developerSpaceState.tone === 'bad' ? 'text-[var(--oc-red)]' : 'text-[var(--oc-peach)]'}>■</span>
+              <a href={developerSpace ? `#/developer-spaces?space=${encodeURIComponent(developerSpace)}` : '#/developer-spaces'} class="min-w-0 flex-1 truncate hover:text-dark-text" title="Open this space">
+                <span class="text-dark-text-secondary">{activeDeveloperSpace?.name || developerSpaceStatus?.name || 'default space'}</span>
+                <span class="text-dark-text-faint">{(activeDeveloperSpace?.kind ?? developerSpaceStatus?.kind) === 'machine' ? 'computer' : 'server'}</span>
+              </a>
+              <span class={['shrink-0', developerSpaceState.tone === 'ok' ? 'text-dark-text-faint' : developerSpaceState.tone === 'bad' ? 'text-[var(--oc-red)]' : 'text-[var(--oc-peach)]']}>{developerSpaceState.label}</span>
+            </li>
+            <li class="flex min-w-0 gap-[1ch] pl-[2ch]"><span class="text-dark-text-faint">project</span><span class="truncate font-mono text-dark-text-secondary">{developerProject || '/workspace'}</span></li>
+            {#each attachedDeveloperSpaceList as s (s.id)}
+              <li class="flex min-w-0 gap-[1ch]">
+                <span class="text-dark-text-faint">+</span>
+                <a href={`#/developer-spaces?space=${encodeURIComponent(s.id)}`} class="min-w-0 flex-1 truncate hover:text-dark-text">{s.name} <span class="text-dark-text-faint">{s.kind === 'machine' ? 'computer' : 'server'}</span></a>
+              </li>
+            {/each}
+            {#each developerMCPServers as srv (srv.space + '/' + srv.name)}
+              <li class="flex min-w-0 gap-[1ch] pl-[2ch]" title={srv.error || srv.tools.join(', ')}>
+                <span class={srv.error ? 'text-[var(--oc-red)]' : srv.tools.length ? 'text-[var(--oc-green)]' : 'text-dark-text-faint'}>{srv.error ? '!' : '·'}</span>
+                <span class="min-w-0 flex-1 truncate">{srv.name} <span class="text-dark-text-faint">mcp{srv.space_name ? ` · ${srv.space_name}` : ''}</span></span>
+                <span class={['shrink-0 tabular-nums', srv.auth_status && srv.auth_status.state !== 'signed_in' ? 'text-[var(--oc-peach)]' : 'text-dark-text-faint']}>{srv.auth_status && srv.auth_status.state !== 'signed_in' ? 'sign in' : srv.error ? 'error' : srv.tools.length}</span>
+              </li>
+            {/each}
+            <li class="flex gap-[1ch]">
+              <span class="text-dark-text-faint">$</span>
+              <span>commands: <span class={developerMode === 'all' ? 'text-[var(--oc-red)]' : 'text-dark-text-secondary'}>{developerMode === 'all' ? 'allow all' : developerMode}</span></span>
+            </li>
+          </ul>
+        </section>
+      {/if}
 
       {#if todos.length > 0}
         <section class="mb-6">

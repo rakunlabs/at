@@ -7,14 +7,17 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/rakunlabs/at/internal/devfs"
 	"github.com/rakunlabs/at/internal/devmachine"
 	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/at/internal/service/container"
@@ -44,16 +47,12 @@ func mcpFreePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-// TestDeveloperSpaceMCPServers adds a stdio and an http MCP server to a
-// space on a connected computer and uses both from Chats: AT starts the
-// stdio one inside the space, reaches the http one on the space's own
-// loopback through the space, and pools the clients between calls.
-func TestDeveloperSpaceMCPServers(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("sh not available")
-	}
-	echo := buildMCPEcho(t)
-	s, _, tokens := playgroundFixture(t)
+// developerMachineSpaceFixture pairs and connects a computer (a real agent
+// against a live listener) and creates a space on it. It returns the server,
+// the caller's token, the space and the computer's shared folder.
+func developerMachineSpaceFixture(t *testing.T) (*Server, string, service.DeveloperSpace, string) {
+	t.Helper()
+	s, _, tokens := playgroundFixtureKey(t, []byte("0123456789abcdef0123456789abcdef"))
 	if _, ok := s.store.(service.DeveloperMachineStorer); !ok {
 		t.Skip("needs the postgres store")
 	}
@@ -61,7 +60,6 @@ func TestDeveloperSpaceMCPServers(t *testing.T) {
 	t.Cleanup(srv.Close)
 	token := tokens[0]
 
-	// Pair and connect a computer.
 	w := developerAPIRequest(s, token, "POST", "/api/v1/developer-machines", `{"name":"Box"}`, nil)
 	var pairing struct {
 		Token   string                   `json:"token"`
@@ -89,6 +87,22 @@ func TestDeveloperSpaceMCPServers(t *testing.T) {
 	w = developerAPIRequest(s, token, "POST", "/api/v1/developer-spaces", `{"name":"Home","kind":"machine","machine_id":"`+pairing.Machine.ID+`"}`, nil)
 	var space service.DeveloperSpace
 	_ = json.Unmarshal(w.Body.Bytes(), &space)
+	if space.ID == "" {
+		t.Fatalf("space: %d %s", w.Code, w.Body)
+	}
+	return s, token, space, shared
+}
+
+// TestDeveloperSpaceMCPServers adds a stdio and an http MCP server to a
+// space on a connected computer and uses both from Chats: AT starts the
+// stdio one inside the space, reaches the http one on the space's own
+// loopback through the space, and pools the clients between calls.
+func TestDeveloperSpaceMCPServers(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	echo := buildMCPEcho(t)
+	s, token, space, shared := developerMachineSpaceFixture(t)
 	header := map[string]string{"X-AT-Developer-Space": space.ID}
 
 	// An http MCP server already listening on the space's loopback.
@@ -113,19 +127,23 @@ func TestDeveloperSpaceMCPServers(t *testing.T) {
 		return out.Servers
 	}
 	add(`{"name":"echo","transport":"stdio","command":"` + echo + `","env":{"MCPECHO_TAG":"from-env"}}`)
+	add(`{"name":"far","transport":"remote","url":"http://localhost:` + fmt.Sprint(port) + `/mcp","headers":{"Authorization":"Bearer remote"}}`)
 	servers := add(`{"name":"web","transport":"http","port":` + fmt.Sprint(port) + `,"path":"/mcp","headers":{"Authorization":"Bearer secret"}}`)
-	if len(servers) != 2 {
+	if len(servers) != 3 {
 		t.Fatalf("servers: %+v", servers)
 	}
 	for _, srv := range servers {
 		if srv.Error != "" || len(srv.Tools) != 1 || srv.Tools[0] != "echo" {
 			t.Fatalf("server %s: %+v", srv.Name, srv)
 		}
-		if srv.Name == "web" && srv.Headers["Authorization"] != "" {
+		if srv.Name != "echo" && srv.Headers["Authorization"] != "" {
 			t.Fatal("header value leaked to the page")
 		}
 	}
 	// Bad definitions are refused.
+	if w := developerAPIRequest(s, token, "PUT", "/api/v1/developer-space/mcp-servers", `{"name":"r","transport":"remote","url":"https://u:p@x/mcp"}`, header); w.Code != http.StatusBadRequest {
+		t.Fatalf("credentials in url accepted: %d", w.Code)
+	}
 	if w := developerAPIRequest(s, token, "PUT", "/api/v1/developer-space/mcp-servers", `{"name":"Bad Name","transport":"stdio","command":"x"}`, header); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad name accepted: %d", w.Code)
 	}
@@ -134,7 +152,7 @@ func TestDeveloperSpaceMCPServers(t *testing.T) {
 	}
 
 	// Chats sees the tools next to the dev_* ones.
-	w = developerAPIRequest(s, token, "GET", "/api/v1/developer-space/tools", "", header)
+	w := developerAPIRequest(s, token, "GET", "/api/v1/developer-space/tools", "", header)
 	stdioTool, httpTool := developerMCPToolName("echo", "echo"), developerMCPToolName("web", "echo")
 	if !strings.Contains(w.Body.String(), `"`+stdioTool+`"`) || !strings.Contains(w.Body.String(), `"`+httpTool+`"`) {
 		t.Fatalf("tool list: %s", w.Body)
@@ -157,6 +175,10 @@ func TestDeveloperSpaceMCPServers(t *testing.T) {
 	r = call(httpTool, `{"text":"over http"}`)
 	if r.Error != "" || !strings.Contains(r.Output, "echo:over http") {
 		t.Fatalf("http call: %+v", r)
+	}
+	r = call(developerMCPToolName("far", "echo"), `{"text":"by url"}`)
+	if r.Error != "" || !strings.Contains(r.Output, "echo:by url") {
+		t.Fatalf("remote call: %+v", r)
 	}
 	// The stdio server is pooled: one process across calls.
 	key := developerMCPKey(&space, "echo")
@@ -278,4 +300,176 @@ func TestDeveloperSpaceMCPInDocker(t *testing.T) {
 		t.Log("note: something on the host listens on 7777; the relay still went through the container")
 	}
 	s.developerMCP.dropSpace(space.ID)
+}
+
+// TestDeveloperSpaceMCPOAuth signs a space's remote MCP server in with
+// OAuth: discovery, registration, the code exchange and the refresh all go
+// through the space (the computer's agent), the tokens become the owner's
+// personal connection, and tool calls carry them.
+func TestDeveloperSpaceMCPOAuth(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	fake := newFakeMCPOAuth(t)
+	s, token, space, _ := developerMachineSpaceFixture(t)
+	header := map[string]string{"X-AT-Developer-Space": space.ID}
+	list := func(path string) []developerMCPServerInfo {
+		t.Helper()
+		w := developerAPIRequest(s, token, "GET", path, "", header)
+		var out struct {
+			Servers []developerMCPServerInfo `json:"servers"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out.Servers
+	}
+
+	// OAuth with a static Authorization header, or on a non-URL server, is refused.
+	if w := developerAPIRequest(s, token, "PUT", "/api/v1/developer-space/mcp-servers", `{"name":"gh","transport":"remote","url":"`+fake.mcpURL()+`","headers":{"Authorization":"Bearer x"},"auth":{"type":"oauth2"}}`, header); w.Code != http.StatusBadRequest {
+		t.Fatalf("oauth with a static Authorization header: %d %s", w.Code, w.Body)
+	}
+	if w := developerAPIRequest(s, token, "PUT", "/api/v1/developer-space/mcp-servers", `{"name":"gh","transport":"http","port":1,"auth":{"type":"oauth2"}}`, header); w.Code != http.StatusBadRequest {
+		t.Fatalf("oauth on a local port server: %d %s", w.Code, w.Body)
+	}
+	if w := developerAPIRequest(s, token, "PUT", "/api/v1/developer-space/mcp-servers", `{"name":"gh","transport":"remote","url":"`+fake.mcpURL()+`","auth":{"type":"oauth2"}}`, header); w.Code != http.StatusOK {
+		t.Fatalf("add: %d %s", w.Code, w.Body)
+	}
+	servers := list("/api/v1/developer-space/mcp-servers?check=true")
+	if len(servers) != 1 || servers[0].Auth == nil || servers[0].Auth.State != "sign_in_required" || !strings.Contains(servers[0].Error, "sign in") {
+		t.Fatalf("before signing in: %+v", servers)
+	}
+
+	start := func() string {
+		t.Helper()
+		w := developerAPIRequest(s, token, "POST", "/api/v1/developer-space/mcp-servers/oauth/start", `{"name":"gh"}`, header)
+		if w.Code != http.StatusOK {
+			t.Fatalf("start: %d %s", w.Code, w.Body)
+		}
+		var started struct {
+			AuthorizeURL string `json:"authorize_url"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &started)
+		u, _ := url.Parse(started.AuthorizeURL)
+		if u.Query().Get("client_id") != "dyn-client" || u.Query().Get("resource") != fake.mcpURL() {
+			t.Fatalf("authorize URL: %s", started.AuthorizeURL)
+		}
+		return u.Query().Get("state")
+	}
+	callback := func(state string) *httptest.ResponseRecorder {
+		return developerAPIRequest(s, token, "GET", "/api/v1/mcp/oauth/callback?code=the-code&state="+url.QueryEscape(state), "", nil)
+	}
+	if w := callback(start()); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok":true`) {
+		t.Fatalf("callback: %d %s", w.Code, w.Body)
+	}
+	servers = list("/api/v1/developer-space/mcp-servers?check=true")
+	if len(servers) != 1 || servers[0].Error != "" || servers[0].Auth.State != "signed_in" || len(servers[0].Tools) != 1 {
+		t.Fatalf("after signing in: %+v", servers)
+	}
+
+	call := func() developerToolResult {
+		t.Helper()
+		w := developerAPIRequest(s, token, "POST", "/api/v1/developer-space/tools/call",
+			`{"name":"`+developerMCPToolName("gh", "whoami_remote")+`","arguments":{},"project":"","space":"`+space.ID+`"}`, header)
+		var r developerToolResult
+		_ = json.Unmarshal(w.Body.Bytes(), &r)
+		return r
+	}
+	if r := call(); r.Error != "" || !strings.Contains(r.Output, "hello access-1") {
+		t.Fatalf("call: %+v", r)
+	}
+	// A revoked token is refreshed once, through the space.
+	fake.set(func(f *fakeMCPOAuth) { f.valid = "access-1-revoked" })
+	if r := call(); r.Error != "" || !strings.Contains(r.Output, "hello access-2") || fake.refreshes != 1 {
+		t.Fatalf("refresh: %+v (%d refreshes)", r, fake.refreshes)
+	}
+
+	// Its account is a reserved provider: an MCP set upstream may not claim it.
+	if err := service.NormalizeMCPUpstreamAuth([]service.MCPUpstream{{URL: "https://x/mcp", Auth: &service.MCPUpstreamAuth{Provider: developerMCPProvider(space.ID, "gh")}}}); err == nil {
+		t.Fatal("an MCP set upstream claimed a Developer Space account")
+	}
+
+	// Signing out forgets the account.
+	if w := developerAPIRequest(s, token, "DELETE", "/api/v1/developer-space/mcp-servers/oauth?name=gh", "", header); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "sign_in_required") {
+		t.Fatalf("sign out: %d %s", w.Code, w.Body)
+	}
+	if r := call(); !strings.Contains(r.Error, "sign in") {
+		t.Fatalf("after signing out: %+v", r)
+	}
+}
+
+// TestDeveloperSpaceMCPOAuthOnComputer opens the sign-in in the computer's
+// own browser: the helper listens on the computer's loopback, the "browser"
+// (here a stand-in that follows the authorization request like a person
+// approving it) lands there, and AT exchanges the code through the space.
+// AT's own callback is never used.
+func TestDeveloperSpaceMCPOAuthOnComputer(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	fake := newFakeMCPOAuth(t)
+	var opened []string
+	var openedMu sync.Mutex
+	previous := devfs.OpenURL
+	devfs.OpenURL = func(raw string) error {
+		openedMu.Lock()
+		opened = append(opened, raw)
+		openedMu.Unlock()
+		u, _ := url.Parse(raw)
+		q := u.Query()
+		// The authorization server approves and redirects to the loopback.
+		back := q.Get("redirect_uri") + "?code=the-code&state=" + url.QueryEscape(q.Get("state"))
+		go func() {
+			if resp, err := http.Get(back); err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+		return nil
+	}
+	t.Cleanup(func() { devfs.OpenURL = previous })
+
+	s, token, space, _ := developerMachineSpaceFixture(t)
+	header := map[string]string{"X-AT-Developer-Space": space.ID}
+	if w := developerAPIRequest(s, token, "PUT", "/api/v1/developer-space/mcp-servers", `{"name":"gh","transport":"remote","url":"`+fake.mcpURL()+`","auth":{"type":"oauth2"}}`, header); w.Code != http.StatusOK {
+		t.Fatalf("add: %d %s", w.Code, w.Body)
+	}
+	// Computer mode refuses a container space; this one is a computer.
+	w := developerAPIRequest(s, token, "POST", "/api/v1/developer-space/mcp-servers/oauth/start", `{"name":"gh","mode":"computer"}`, header)
+	if w.Code != http.StatusOK {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	var started struct {
+		SignInID    string `json:"sign_in_id"`
+		Opened      bool   `json:"opened"`
+		RedirectURI string `json:"redirect_uri"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &started)
+	if started.SignInID == "" || !started.Opened || !strings.HasPrefix(started.RedirectURI, "http://127.0.0.1:") {
+		t.Fatalf("started: %s", w.Body)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		w := developerAPIRequest(s, token, "GET", "/api/v1/developer-space/mcp-servers/oauth/sign-ins/"+started.SignInID, "", nil)
+		var st struct {
+			Status, Message string
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &st)
+		if st.Status == "signed_in" {
+			break
+		}
+		if st.Status == "failed" || time.Now().After(deadline) {
+			t.Fatalf("sign-in: %d %s", w.Code, w.Body)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(opened) != 1 {
+		t.Fatalf("browser opened %d times", len(opened))
+	}
+	w = developerAPIRequest(s, token, "POST", "/api/v1/developer-space/tools/call",
+		`{"name":"`+developerMCPToolName("gh", "whoami_remote")+`","arguments":{},"project":"","space":"`+space.ID+`"}`, header)
+	if !strings.Contains(w.Body.String(), "hello access-1") {
+		t.Fatalf("call after signing in on the computer: %s", w.Body)
+	}
+	// Another account cannot read the sign-in.
+	if w := developerAPIRequest(s, "", "GET", "/api/v1/developer-space/mcp-servers/oauth/sign-ins/"+started.SignInID, "", nil); w.Code == http.StatusOK {
+		t.Fatal("sign-in readable without the owner's session")
+	}
 }

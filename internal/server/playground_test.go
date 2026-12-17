@@ -20,7 +20,14 @@ import (
 // "admin-a", "admin-b" and a nonadministrator "reader".
 func playgroundFixture(t *testing.T) (*Server, []string, []string) {
 	t.Helper()
-	p := postgrestest.New(t, nil)
+	return playgroundFixtureKey(t, nil)
+}
+
+// playgroundFixtureKey is playgroundFixture with an installation encryption
+// key, for flows that keep secrets (MCP OAuth ceremonies).
+func playgroundFixtureKey(t *testing.T, encKey []byte) (*Server, []string, []string) {
+	t.Helper()
+	p := postgrestest.New(t, encKey)
 	cfg := nativeauthtest.Config()
 	cfg.Workspace = &config.Workspace{Root: t.TempDir(), TTLHours: -1}
 	ctx, cancel := context.WithCancel(t.Context())
