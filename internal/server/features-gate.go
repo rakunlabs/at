@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rakunlabs/ada"
 	"github.com/rakunlabs/at/internal/service"
 )
 
@@ -136,7 +137,7 @@ func (s *Server) isFeatureEnabled(ctx context.Context, key string) (bool, error)
 func (s *Server) featureGateMiddleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			featureKeys := featureKeysForAPIRequest(r.URL.Path, r.Method, s.config.BasePath)
+			featureKeys := featureKeysForAPIRequest(ada.RoutingPath(r), r.Method, s.config.BasePath)
 			if len(featureKeys) == 0 {
 				next.ServeHTTP(w, r)
 				return

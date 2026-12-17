@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/rakunlabs/ada"
 	"github.com/rakunlabs/at/internal/nativeauth"
 	"github.com/rakunlabs/at/internal/service"
 )
@@ -624,7 +625,9 @@ func (s *Server) workspaceBusinessAuthentication() func(http.Handler) http.Handl
 				next.ServeHTTP(w, r)
 				return
 			}
-			path := strings.TrimPrefix(r.URL.Path, strings.TrimSuffix(s.config.BasePath, "/")+"/api/v1")
+			// The path as the router matched it: r.URL.Path turns %2F into a
+			// separator, which would select another route's policy.
+			path := strings.TrimPrefix(ada.RoutingPath(r), strings.TrimSuffix(s.config.BasePath, "/")+"/api/v1")
 			var policy *BusinessRoutePolicy
 			for _, candidate := range workspaceBusinessPolicies() {
 				if candidate.Method == r.Method && matchesBusinessPattern(candidate.Pattern, path) {

@@ -14,15 +14,15 @@ require (
 	github.com/hashicorp/yamux v0.1.2
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/oklog/ulid/v2 v2.1.1
-	github.com/rakunlabs/ada v0.5.4
-	github.com/rakunlabs/ada/handler/folder v0.5.4
-	github.com/rakunlabs/ada/middleware/auth v0.5.4
-	github.com/rakunlabs/ada/middleware/cors v0.5.4
-	github.com/rakunlabs/ada/middleware/log v0.5.4
-	github.com/rakunlabs/ada/middleware/recover v0.5.4
-	github.com/rakunlabs/ada/middleware/requestid v0.5.4
-	github.com/rakunlabs/ada/middleware/server v0.5.4
-	github.com/rakunlabs/ada/middleware/telemetry v0.5.4
+	github.com/rakunlabs/ada v0.6.0
+	github.com/rakunlabs/ada/handler/folder v0.6.0
+	github.com/rakunlabs/ada/middleware/auth v0.6.0
+	github.com/rakunlabs/ada/middleware/cors v0.6.0
+	github.com/rakunlabs/ada/middleware/log v0.6.0
+	github.com/rakunlabs/ada/middleware/recover v0.6.0
+	github.com/rakunlabs/ada/middleware/requestid v0.6.0
+	github.com/rakunlabs/ada/middleware/server v0.6.0
+	github.com/rakunlabs/ada/middleware/telemetry v0.6.0
 	github.com/rakunlabs/alan v0.5.0
 	github.com/rakunlabs/chu v0.5.0
 	github.com/rakunlabs/chu/loader/external/loaderconsul v0.0.0-20260831101252-0c6a77e06f7f

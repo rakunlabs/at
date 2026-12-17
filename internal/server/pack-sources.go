@@ -91,13 +91,26 @@ func (s *Server) DeletePackSourceAPI(w http.ResponseWriter, r *http.Request) {
 
 	id := r.PathValue("id")
 
+	// Resolve the source before touching the filesystem: the clone directory
+	// is derived from a stored ID, never from the raw path value, which may
+	// hold ".." or an encoded "/".
+	ps, err := s.packSourceStore.GetPackSource(r.Context(), id)
+	if err != nil {
+		slog.Error("get pack source failed", "id", id, "error", err)
+		httpResponse(w, fmt.Sprintf("failed to get pack source: %v", err), http.StatusInternalServerError)
+		return
+	}
+	if ps == nil {
+		httpResponse(w, fmt.Sprintf("pack source %q not found", id), http.StatusNotFound)
+		return
+	}
+
 	// Remove cloned directory.
-	repoDir := s.repoDir(id)
-	if repoDir != "" {
+	if repoDir := s.repoDir(ps.ID); repoDir != "" {
 		_ = os.RemoveAll(repoDir)
 	}
 
-	if err := s.packSourceStore.DeletePackSource(r.Context(), id); err != nil {
+	if err := s.packSourceStore.DeletePackSource(r.Context(), ps.ID); err != nil {
 		slog.Error("delete pack source failed", "id", id, "error", err)
 		httpResponse(w, fmt.Sprintf("failed to delete pack source: %v", err), http.StatusInternalServerError)
 		return
@@ -221,13 +234,20 @@ func gitPull(branch, repoDir string) error {
 
 // ─── Helpers ───
 
-// repoDir returns the local directory for a pack source clone.
+// repoDir returns the local directory for a pack source clone, or "" when
+// sourceID is not a single plain path element.
 func (s *Server) repoDir(sourceID string) string {
 	packsDir := s.getPacksDir()
-	if packsDir == "" {
+	if packsDir == "" || !isRepoDirName(sourceID) {
 		return ""
 	}
 	return filepath.Join(packsDir, "_repos", sourceID)
+}
+
+// isRepoDirName reports whether id names exactly one directory inside
+// _repos: not empty, not "." or "..", and free of separators.
+func isRepoDirName(id string) bool {
+	return id != "." && filepath.IsLocal(id) && filepath.Base(id) == id && !strings.ContainsAny(id, `/\`)
 }
 
 // repoNameFromURL extracts a human-readable name from a Git URL.

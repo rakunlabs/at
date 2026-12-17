@@ -283,14 +283,15 @@ func (a *Auth) SameOrigin(w http.ResponseWriter, r *http.Request) bool {
 	// must consume session-bound state before displaying a code or exchanging
 	// credentials.
 	oauthPath := a.session.Cookie.Path + "api/v1/oauth/"
+	routePath := ada.RoutingPath(r)
 	callbackNavigation := r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" && r.Header.Get("Sec-Fetch-Dest") == "document" &&
-		(r.URL.Path == oauthPath+"callback" || r.URL.Path == oauthPath+"code-display" || r.URL.Path == a.session.Cookie.Path+"api/v1/mcp/oauth/callback")
+		(routePath == oauthPath+"callback" || routePath == oauthPath+"code-display" || routePath == a.session.Cookie.Path+"api/v1/mcp/oauth/callback")
 	allowed := origin == a.cfg.Origin || slices.Contains(a.allowedOrigins, origin)
 	if len(r.Header.Values("Origin")) > 1 || (unsafe && !allowed) || (origin != "" && !allowed) || (r.Header.Get("Sec-Fetch-Site") == "cross-site" && !callbackNavigation) {
 		WriteError(w, http.StatusForbidden, "same-origin request required")
 		return false
 	}
-	if unsafe && strings.HasPrefix(r.URL.Path, a.session.Cookie.Path+"auth/") {
+	if unsafe && strings.HasPrefix(routePath, a.session.Cookie.Path+"auth/") {
 		if limiter, ok := a.security.(service.AuthSecurityAdmissionStorer); ok {
 			allowed, err := limiter.AdmitAuthSecuritySource(r.Context(), SessionHash(a.clientIP.LimitKey(r)))
 			if err != nil {
@@ -311,7 +312,7 @@ func (a *Auth) Require(admin bool) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			if len(r.Header.Values("Authorization")) != 0 {
-				if !admin && r.URL.Path != a.session.Cookie.Path+"auth/me" {
+				if !admin && ada.RoutingPath(r) != a.session.Cookie.Path+"auth/me" {
 					WriteError(w, 401, "browser authentication required")
 					return
 				}
