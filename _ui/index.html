@@ -6,7 +6,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#0f0d0d" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="AT" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" sizes="192x192" href="./brand/favicon-192x192.png" />
@@ -20,9 +19,9 @@
 </head>
 
 <body>
-  <!-- iOS 27 blurs the top of Home Screen web apps; an opaque full-width fixed
-       bar at the top edge is the only thing that turns it off (global.css). -->
-  <div class="status-bar-shield" aria-hidden="true"></div>
+  <!-- iOS 27 blurs the top of Home Screen web apps unless the page lends the
+       status bar a colour from a fixed element at the top edge (global.css). -->
+  <div class="status-bar-strip" aria-hidden="true"></div>
 </body>
 
 </html>
