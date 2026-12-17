@@ -200,6 +200,27 @@ body {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
+/* iOS 27 draws a blur over the top ~110px of an installed web app, covering
+   the status bar and the first rows of the page. No meta tag, manifest key or
+   CSS property turns it off; an opaque fixed element at the top edge (at least
+   6px tall and 80% wide) does, and gives the status bar its solid colour. It
+   covers only the status bar inset, which body already pads, so no content
+   hides under it. Installed apps only: a browser tab keeps its own chrome. */
+.status-bar-shield { display: none; }
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  .status-bar-shield {
+    display: block;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: env(safe-area-inset-top);
+    z-index: 2147483647;
+    pointer-events: none;
+    background-color: var(--color-dark-base);
+  }
+}
+
 .mobile-navigation {
   position: fixed;
   inset: 0 auto 0 0;
