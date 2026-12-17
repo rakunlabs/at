@@ -47,29 +47,14 @@ var mcpResourceToolDefs = []service.Tool{
 	},
 }
 
-// isMCPFeatureTool reports whether name is a resource or skill tool. These
-// read instructions and data rather than act, there are at most four of
-// them, and the system prompt tells the model to call them directly, so MCP
-// code mode keeps them in the tool list instead of behind code_execute.
-func isMCPFeatureTool(name string) bool {
-	switch name {
-	case mcpListResourcesTool, mcpReadResourceTool, mcpListSkillsTool, mcpReadSkillTool:
-		return true
-	}
-	return false
-}
+// isMCPFeatureTool reports whether name is a resource or skill tool, which
+// MCP code mode keeps in the tool list instead of behind code_execute.
+func isMCPFeatureTool(name string) bool { return service.IsMCPFeatureTool(name) }
 
 // splitMCPCodeModeTools separates the tools MCP code mode keeps in the tool
 // list (resource and skill tools) from those it hides behind code_execute.
 func splitMCPCodeModeTools(tools []service.Tool) (direct, hidden []service.Tool) {
-	for _, tool := range tools {
-		if isMCPFeatureTool(tool.Name) {
-			direct = append(direct, tool)
-		} else {
-			hidden = append(hidden, tool)
-		}
-	}
-	return direct, hidden
+	return service.SplitMCPCodeModeTools(tools)
 }
 
 // mcpFeatureServer is one connected MCP server that may expose resources.

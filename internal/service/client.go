@@ -74,9 +74,12 @@ type Tool struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
-	Strict      *bool          `json:"strict,omitempty"`
-	Handler     string         `json:"handler,omitempty"`      // function body for legacy imports or inline tools
-	HandlerType string         `json:"handler_type,omitempty"` // "js" (default) or "bash"
+	// OutputSchema describes the tool's structuredContent (MCP 2025-06-18).
+	// It is not sent to model providers; code_execute's searchTools shows it.
+	OutputSchema map[string]any `json:"outputSchema,omitempty"`
+	Strict       *bool          `json:"strict,omitempty"`
+	Handler      string         `json:"handler,omitempty"`      // function body for legacy imports or inline tools
+	HandlerType  string         `json:"handler_type,omitempty"` // "js" (default) or "bash"
 }
 
 type CallToolParams struct {
@@ -86,6 +89,10 @@ type CallToolParams struct {
 
 type CallToolResult struct {
 	Content []ToolContent `json:"content"`
+	// StructuredContent is the tool's JSON result (MCP 2025-06-18), matching
+	// its outputSchema when it declares one.
+	StructuredContent any  `json:"structuredContent,omitempty"`
+	IsError           bool `json:"isError,omitempty"`
 }
 
 type ToolContent struct {

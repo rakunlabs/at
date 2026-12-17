@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
+	"github.com/oklog/ulid/v2"
 
 	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/at/internal/service/workflow"
@@ -23,41 +24,31 @@ import (
 // and `searchTools`. Every nested call goes through the same admission as a
 // direct call on the surface the script runs on.
 const (
-	codeModeToolName       = "code_execute"
+	codeModeToolName       = service.CodeModeToolName
 	codeModeMaxCalls       = 256
 	codeModeMaxConcurrency = 16
 	codeModeMaxCodeBytes   = 256 << 10
 	codeModeMaxLogBytes    = 256 << 10
-	// codeModeMinTimeout is the least a script gets: it runs many tool calls,
-	// so the per-tool deadline (60s by default) would cut it short. Each
-	// nested call still has the per-tool deadline.
-	codeModeMinTimeout = 15 * time.Minute
+	codeModeMinTimeout     = service.CodeModeMinTimeout
 )
 
 // codeModeTimeout is the deadline for one code_execute call on a surface whose
 // per-tool deadline is toolTimeout.
 func codeModeTimeout(toolTimeout time.Duration) time.Duration {
-	return max(toolTimeout, codeModeMinTimeout)
+	return service.CodeModeTimeout(toolTimeout)
 }
 
 // Tools that orchestrate other tools, need a person, or end the run are not
 // reachable from a script.
-var codeModeExcludedTools = map[string]bool{
-	codeModeToolName: true,
-	"batch_execute":  true,
-	"question":       true,
-	"ask_user":       true,
-	"task_complete":  true,
-	"task_block":     true,
-}
+var codeModeExcludedTools = service.CodeModeExcludedTools
 
 var codeModeToolDef = builtinToolDef{
 	Name: codeModeToolName,
 	Description: "Run JavaScript that calls your other tools and returns one combined result. Use it to chain or fan out several tool calls (including MCP tools) " +
 		"and return only what matters, instead of making the calls one by one. Inside the script: `await tools[\"tool_name\"]({...args})` calls a tool " +
-		"you already have (same names and arguments); it resolves to the parsed JSON result, or the text when the result is not JSON, and rejects with an Error " +
-		"when the tool fails. Run independent calls concurrently with `Promise.all` / `Promise.allSettled`. `searchTools(\"query\")` lists matching tools with their " +
-		"input schemas; `console.log` output is returned too. End with an explicit `return` of the value to report. The script has no network, file or " +
+		"you already have (same names and arguments); it resolves to the parsed JSON result (an MCP tool's structured result when it has one), or the text when the result is not JSON, and rejects with an Error " +
+		"when the tool fails. Run independent calls concurrently with `Promise.all` / `Promise.allSettled`. `searchTools(\"words\", {limit})` returns the best-matching tools (20 by default) with their " +
+		"input schemas and, when declared, output schemas; `console.log` output is returned too. End with an explicit `return` of the value to report. The script has no network, file or " +
 		"variable access of its own. Limits: 256 tool calls per script, 16 at a time; each call keeps its normal timeout.",
 	InputSchema: map[string]any{
 		"type": "object",
@@ -87,6 +78,17 @@ func (s *Server) execCodeExecute(ctx context.Context, args map[string]any) (stri
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, codeModeMinTimeout)
 		defer cancel()
+	}
+	if gatewayTokenFromContext(ctx) != nil {
+		// Over the gateway MCP endpoint each nested call re-checks the API
+		// token's budget, so one script cannot spend past it.
+		call := toolset.Call
+		toolset = &service.CodeModeToolset{Tools: toolset.Tools, Call: func(ctx context.Context, name string, args map[string]any) (string, error) {
+			if err := s.gatewayMCPTokenLimit(ctx); err != nil {
+				return "", err
+			}
+			return call(ctx, name, args)
+		}}
 	}
 	return runCodeMode(ctx, code, toolset, s.codeModeObserver(ctx))
 }
@@ -201,6 +203,12 @@ func (s *Server) codeModeObserver(ctx context.Context) func(name string, args ma
 			startedAt: started,
 			metadata:  map[string]any{"origin": codeModeToolName},
 		}
+		// Over the gateway MCP endpoint the calls belong to the API token
+		// that ran the script, like the gateway's own observations.
+		if token := gatewayTokenFromContext(ctx); token != nil {
+			params.source = "gateway_mcp"
+			params.auth = &authResult{token: token}
+		}
 		if callErr != nil {
 			params.status = "error"
 			params.level = service.ObservationLevelError
@@ -276,7 +284,7 @@ func runCodeMode(ctx context.Context, code string, toolset *service.CodeModeTool
 				return
 			}
 			started := time.Now()
-			result, err := toolset.Call(callCtx, name, args)
+			result, err := toolset.Call(service.ContextPreferStructuredResults(callCtx), name, args)
 			<-slots
 			if observe != nil {
 				observe(name, args, result, err, started)
@@ -317,17 +325,25 @@ func runCodeMode(ctx context.Context, code string, toolset *service.CodeModeTool
 		})
 	}
 	searchTools := func(call goja.FunctionCall) goja.Value {
-		query := strings.ToLower(strings.TrimSpace(call.Argument(0).String()))
-		if goja.IsUndefined(call.Argument(0)) {
-			query = ""
+		query := ""
+		if arg := call.Argument(0); !goja.IsUndefined(arg) && !goja.IsNull(arg) {
+			query = arg.String()
+		}
+		limit := codeModeSearchLimit
+		if opts, ok := call.Argument(1).Export().(map[string]any); ok {
+			if n, ok := opts["limit"].(int64); ok && n > 0 {
+				limit = int(n)
+			} else if f, ok := opts["limit"].(float64); ok && f > 0 {
+				limit = int(f)
+			}
 		}
 		matches := []map[string]any{}
-		for _, name := range names {
-			tool := known[name]
-			if query != "" && !strings.Contains(strings.ToLower(tool.Name+" "+tool.Description), query) {
-				continue
+		for _, tool := range searchCodeModeTools(toolset.Tools, query, limit) {
+			match := map[string]any{"name": tool.Name, "description": tool.Description, "input_schema": tool.InputSchema}
+			if tool.OutputSchema != nil {
+				match["output_schema"] = tool.OutputSchema
 			}
-			matches = append(matches, map[string]any{"name": tool.Name, "description": tool.Description, "input_schema": tool.InputSchema})
+			matches = append(matches, match)
 		}
 		return vm.ToValue(matches)
 	}
@@ -398,6 +414,58 @@ func runCodeMode(ctx context.Context, code string, toolset *service.CodeModeTool
 
 // codeModeResultValue hands a tool's JSON result to the script as data, and
 // any other text as a string.
+// codeModeSearchLimit is how many tools searchTools returns by default; a
+// second argument {limit: n} changes it.
+const codeModeSearchLimit = 20
+
+// searchCodeModeTools ranks tools by how many query words they match: words
+// in the name count more than words in the description. An empty query lists
+// every tool (up to limit) by name. Tools matching no word are left out.
+func searchCodeModeTools(tools []service.Tool, query string, limit int) []service.Tool {
+	words := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
+		return r == ' ' || r == ',' || r == '_' || r == '-' || r == '.' || r == '/' || r == '\t' || r == '\n'
+	})
+	type scored struct {
+		tool  service.Tool
+		score int
+	}
+	var ranked []scored
+	for _, tool := range tools {
+		name := strings.ToLower(tool.Name)
+		desc := strings.ToLower(tool.Description)
+		score := 0
+		if q := strings.ToLower(strings.TrimSpace(query)); q != "" && strings.Contains(name, q) {
+			score += 10
+		}
+		for _, w := range words {
+			switch {
+			case strings.Contains(name, w):
+				score += 3
+			case strings.Contains(desc, w):
+				score++
+			}
+		}
+		if len(words) > 0 && score == 0 {
+			continue
+		}
+		ranked = append(ranked, scored{tool, score})
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].score != ranked[j].score {
+			return ranked[i].score > ranked[j].score
+		}
+		return ranked[i].tool.Name < ranked[j].tool.Name
+	})
+	if limit > 0 && len(ranked) > limit {
+		ranked = ranked[:limit]
+	}
+	out := make([]service.Tool, len(ranked))
+	for i, r := range ranked {
+		out[i] = r.tool
+	}
+	return out
+}
+
 func codeModeResultValue(result string) any {
 	trimmed := strings.TrimSpace(result)
 	if trimmed != "" && (trimmed[0] == '{' || trimmed[0] == '[') {
@@ -526,10 +594,6 @@ func (s *Server) codeModeSelectionProvider(selection codeModeSelection) service.
 	}, selection.Developer, s.executeDeveloperTool, s.developerMCPToolList)
 }
 
-// mcpCodeModeCatalogLimit bounds the tool list written into the system prompt;
-// searchTools still finds every tool.
-const mcpCodeModeCatalogLimit = 200
-
 // mcpCodeModeTool returns the code_execute definition when an MCP code-mode
 // surface may use it: the tool must pass execution and feature admission.
 func (s *Server) mcpCodeModeTool(ctx context.Context) (service.Tool, bool) {
@@ -540,41 +604,44 @@ func (s *Server) mcpCodeModeTool(ctx context.Context) (service.Tool, bool) {
 }
 
 // mcpCodeModePrompt tells the model which MCP tools sit behind code_execute.
-// Only names and the first sentence of each description are listed, which is
-// what keeps a large catalog cheap; schemas come from searchTools.
-func mcpCodeModePrompt(tools []service.Tool) string {
-	if len(tools) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("## MCP tools (through code_execute)\n")
-	b.WriteString("These tools are not in your tool list. Call them from `code_execute`: `await tools[\"name\"]({...})`. ")
-	b.WriteString("Use `searchTools(\"query\")` inside the script to get a tool's input schema before calling it, and return only what you need.\n")
-	for i, tool := range tools {
-		if i == mcpCodeModeCatalogLimit {
-			fmt.Fprintf(&b, "- … %d more; find them with searchTools\n", len(tools)-i)
-			break
-		}
-		fmt.Fprintf(&b, "- %s", tool.Name)
-		if summary := firstSentence(tool.Description, 120); summary != "" {
-			b.WriteString(": " + summary)
-		}
-		b.WriteString("\n")
-	}
-	return b.String()
-}
+func mcpCodeModePrompt(tools []service.Tool) string { return service.MCPCodeModePrompt(tools) }
 
-func firstSentence(text string, limit int) string {
-	text = strings.Join(strings.Fields(text), " ")
-	if i := strings.Index(text, ". "); i >= 0 {
-		text = text[:i+1]
+// gatewayCodeModeSpan records a code_execute call made over the gateway MCP
+// endpoint as one tool observation of its own trace, so the script's nested
+// calls (recorded by codeModeObserver beneath it) appear in Traces with the
+// API token that ran them. The returned func records the span when the
+// script ends.
+func (s *Server) gatewayCodeModeSpan(ctx context.Context, args map[string]any) (context.Context, func(string, error)) {
+	if s.llmCallStore == nil {
+		return ctx, func(string, error) {}
 	}
-	if len(text) > limit {
-		cut := limit
-		for cut > 0 && (text[cut]&0xC0) == 0x80 {
-			cut--
+	traceID, spanID := ulid.Make().String(), ulid.Make().String()
+	ctx, _ = service.WithTraceParent(ctx, traceID, spanID, "")
+	started := time.Now()
+	var auth *authResult
+	if token := gatewayTokenFromContext(ctx); token != nil {
+		auth = &authResult{token: token}
+	}
+	return ctx, func(result string, err error) {
+		input, _ := json.Marshal(args)
+		params := llmAuditParams{
+			auth:      auth,
+			source:    "gateway_mcp",
+			obsType:   service.ObservationTool,
+			id:        spanID,
+			traceID:   traceID,
+			name:      codeModeToolName,
+			input:     string(input),
+			output:    result,
+			startedAt: started,
+			latencyMs: time.Since(started).Milliseconds(),
+			trace:     &service.TraceUpdate{Name: codeModeToolName},
 		}
-		text = strings.TrimSpace(text[:cut]) + "…"
+		if err != nil {
+			params.status = "error"
+			params.level = service.ObservationLevelError
+			params.errMsg = err.Error()
+		}
+		s.recordLLMCallAsync(context.WithoutCancel(ctx), params)
 	}
-	return text
 }

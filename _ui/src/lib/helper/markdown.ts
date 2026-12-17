@@ -335,6 +335,78 @@ export function renderMarkdown(node: HTMLElement) {
   };
 }
 
+// ─── Code block copy buttons ───
+
+/** Copies text, falling back to execCommand where the Clipboard API is
+ * missing (AT reached over plain HTTP on a LAN is not a secure context). */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* fall through to the legacy path */ }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  try { return document.execCommand('copy'); } catch { return false; } finally { area.remove(); }
+}
+
+function codeCopyButton(code: HTMLElement): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'md-pre-copy';
+  btn.textContent = 'Copy';
+  btn.setAttribute('aria-label', 'Copy code');
+  btn.addEventListener('click', async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const ok = await copyText(code.textContent ?? '');
+    btn.textContent = ok ? 'Copied' : 'Failed';
+    btn.classList.toggle('copied', ok);
+    setTimeout(() => {
+      btn.textContent = 'Copy';
+      btn.classList.remove('copied');
+    }, 1500);
+  });
+  return btn;
+}
+
+/**
+ * Adds a Copy button to every code block (<pre><code>) under node, for
+ * surfaces that render Markdown without the full enhanceMarkdown treatment
+ * (chat transcripts). Idempotent; follows streamed content.
+ */
+export function codeCopyButtons(node: HTMLElement) {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  function run() {
+    for (const pre of node.querySelectorAll<HTMLPreElement>('pre')) {
+      if (pre.dataset.enhanced === 'true' || pre.querySelector(':scope > .md-pre-copy')) continue;
+      if (pre.classList.contains('mermaid-pending')) continue;
+      const code = pre.querySelector('code');
+      if (!code) continue;
+      pre.classList.add('md-pre-copyable');
+      pre.appendChild(codeCopyButton(code));
+    }
+  }
+  run();
+  const observer = new MutationObserver(() => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { timer = null; run(); }, 50);
+  });
+  observer.observe(node, { childList: true, subtree: true });
+  return {
+    destroy() {
+      observer.disconnect();
+      if (timer) clearTimeout(timer);
+    },
+  };
+}
+
 // ─── Enhance Action: copy buttons + table wrappers ───
 
 /**
@@ -375,31 +447,7 @@ export function enhanceMarkdown(node: HTMLElement) {
       }
 
       // Copy button (top-right)
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'md-pre-copy';
-      btn.textContent = 'Copy';
-      btn.setAttribute('aria-label', 'Copy code');
-      btn.addEventListener('click', async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const text = code.textContent ?? '';
-        try {
-          await navigator.clipboard.writeText(text);
-          btn.textContent = 'Copied';
-          btn.classList.add('copied');
-          setTimeout(() => {
-            btn.textContent = 'Copy';
-            btn.classList.remove('copied');
-          }, 1500);
-        } catch {
-          btn.textContent = 'Failed';
-          setTimeout(() => {
-            btn.textContent = 'Copy';
-          }, 1500);
-        }
-      });
-      pre.appendChild(btn);
+      pre.appendChild(codeCopyButton(code));
     }
   }
 

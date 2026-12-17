@@ -673,6 +673,14 @@ export function playgroundErrorStatus(error: unknown): number {
 
 export const playgroundRoute = (id: string) => `/chats/${encodeURIComponent(id)}`;
 
+/** Link target for a conversation ('' = a new chat) that also works when
+ * opened in a new tab: it names the workspace, which a new tab does not
+ * inherit (see takeNotificationWorkspace). */
+export function playgroundHref(id: string, workspaceID: string): string {
+  const route = id ? playgroundRoute(id) : '/chats';
+  return `#${route}${workspaceID ? `?ws=${encodeURIComponent(workspaceID)}` : ''}`;
+}
+
 /** Derive a conversation title from the first user message. */
 export function playgroundTitleFrom(text: string, max = 60): string {
   const flat = (text || '').replace(/\s+/g, ' ').trim();

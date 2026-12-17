@@ -122,6 +122,7 @@
     persistPlaygroundImages,
     playgroundErrorMessage,
     playgroundRoute,
+    playgroundHref,
     playgroundTitleFrom,
     truncatePlaygroundMessages,
     listPlaygroundBranches,
@@ -1926,6 +1927,14 @@
     } finally {
       conversationsLoading = false;
     }
+  }
+
+  /** Rereads the list (or the search), e.g. to pick up chats another tab
+   * created. Older pages loaded before are dropped; scrolling loads them again. */
+  function refreshConversations() {
+    if (searchQuery) { searchConversations(searchQuery); return; }
+    void loadConversations();
+    void pollActivity();
   }
 
   function selectConversation(id: string) {
@@ -6192,9 +6201,11 @@
         scratchDirty={!conversationId && messages.length > 0}
         onSelect={id => { selectConversation(id); if (!conversationsDocked) showConversations = false; }}
         onNew={() => { newConversation(); if (!conversationsDocked) showConversations = false; }}
+        href={id => playgroundHref(id, workspaceTransport.selected)}
         onRename={renameConversation}
         onDelete={removeConversation}
         onLoadMore={() => (searchQuery ? fetchSearchPage(searchGeneration, true) : loadConversations(true))}
+        onRefresh={refreshConversations}
       />
   {/snippet}
   {#if showConversations}

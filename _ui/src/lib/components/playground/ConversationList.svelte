@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Check, GitBranch, Pencil, Trash2, X } from 'lucide-svelte';
+  import { Check, GitBranch, Pencil, RefreshCw, Trash2, X } from 'lucide-svelte';
   import type { PlaygroundConversation } from '@/lib/api/playground';
   import type { ChatActivity } from '@/lib/api/chat-agents';
 
@@ -19,9 +19,14 @@
     activity?: ChatActivity;
     onSelect: (id: string) => void;
     onNew: () => void;
+    /** Link target of a conversation ('' = new chat), so Ctrl/⌘/middle
+     * click opens it in a new tab. */
+    href: (id: string) => string;
     onRename: (id: string, title: string) => void;
     onDelete: (id: string) => void;
     onLoadMore: () => void;
+    /** Rereads the list, e.g. for chats another tab created. */
+    onRefresh: () => void;
     /** Called on every edit of the search box; the parent searches the server. */
     onSearch: (query: string) => void;
   }
@@ -37,9 +42,11 @@
     activity = { running: [], unread: [], inbox: {} },
     onSelect,
     onNew,
+    href,
     onRename,
     onDelete,
     onLoadMore,
+    onRefresh,
     onSearch,
   }: Props = $props();
 
@@ -58,6 +65,14 @@
     const title = editingTitle.trim();
     editingId = '';
     if (id && title) onRename(id, title);
+  }
+
+  /** Plain clicks navigate in place; modified clicks (new tab/window) are
+   * left to the browser. Middle click raises auxclick and never gets here. */
+  function inPlace(e: MouseEvent, run: () => void) {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    run();
   }
 
   function handleRenameKeydown(e: KeyboardEvent) {
@@ -202,12 +217,13 @@
 
 <aside class="w-64 shrink-0 border-r border-dark-border bg-dark-base flex flex-col h-full">
   <div class="px-3 pt-3 pb-2 shrink-0 space-y-2">
-    <button
-      onclick={onNew}
-      class="flex h-9 w-full items-center justify-between bg-dark-surface px-3 text-dark-text hover:bg-dark-elevated focus-visible:outline-1 focus-visible:outline-accent"
+    <a
+      href={href('')}
+      onclick={e => inPlace(e, onNew)}
+      class="flex h-9 w-full items-center justify-between bg-dark-surface px-3 text-dark-text no-underline hover:bg-dark-elevated focus-visible:outline-1 focus-visible:outline-accent"
     >
       <span>+ new chat</span>
-    </button>
+    </a>
     <label class="flex items-center gap-[1ch] border-b border-dark-border px-1 py-1.5 text-dark-text-muted">
       <span aria-hidden="true">/</span>
       <input
@@ -239,8 +255,23 @@
       </p>
     {/if}
 
-    {#each groups as group (group.label)}
-      <div class="px-4 pt-3 pb-1 text-dark-text-faint">{group.label}</div>
+    {#snippet refreshButton()}
+      <button
+        onclick={onRefresh}
+        disabled={loading}
+        aria-label="Refresh chats"
+        title="Refresh chats (shows chats created in other tabs)"
+        class="p-1 text-dark-text-faint hover:text-dark-text disabled:opacity-50 focus-visible:outline-1 focus-visible:outline-accent"
+      >
+        <RefreshCw size={11} class={loading ? 'animate-spin' : ''} />
+      </button>
+    {/snippet}
+
+    {#each groups as group, i (group.label)}
+      <div class="flex items-center justify-between pt-3 pb-1 pl-4 pr-2 text-dark-text-faint">
+        <span>{group.label}</span>
+        {#if i === 0}{@render refreshButton()}{/if}
+      </div>
       {#each group.items as c (c.id)}
         <div class="group relative">
           {#if editingId === c.id}
@@ -269,11 +300,12 @@
               </div>
             </div>
           {:else}
-            <button
-              onclick={() => onSelect(c.id)}
+            <a
+              href={href(c.id)}
+              onclick={e => inPlace(e, () => onSelect(c.id))}
               aria-current={activeId === c.id ? 'page' : undefined}
               title={rowTitle(c)}
-              class={['flex w-full items-center gap-[1ch] border-l-2 py-1 pl-3.5 pr-12 text-left focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-accent', rowClass(c)]}
+              class={['flex w-full items-center gap-[1ch] border-l-2 py-1 pl-3.5 pr-12 text-left no-underline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-accent', rowClass(c)]}
             >
               {#if rowState(c) === 'running'}
                 <span class="chat-running shrink-0 text-[var(--oc-peach)]" role="img" aria-label="running"></span>
@@ -288,7 +320,7 @@
               {#if activity.inbox[c.id]}
                 <span class="ml-auto shrink-0 rounded-sm bg-[var(--oc-violet)] px-1 text-[10px] leading-4 text-dark-base" aria-label={`${activity.inbox[c.id]} agent messages waiting`}>✉ {activity.inbox[c.id]}</span>
               {/if}
-            </button>
+            </a>
             <div class="absolute right-2 top-1/2 flex -translate-y-1/2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
               <button onclick={() => startRename(c)} aria-label={`Rename ${titleOf(c)}`} class="p-1 text-dark-text-muted hover:text-dark-text focus-visible:opacity-100 focus-visible:outline-1 focus-visible:outline-accent">
                 <Pencil size={11} />
@@ -303,6 +335,9 @@
     {/each}
 
     {#if conversations.length === 0}
+      {#if !loading}
+        <div class="flex justify-end pt-2 pr-2">{@render refreshButton()}</div>
+      {/if}
       {#if loading}
         <p class="px-4 py-3 text-dark-text-muted">{searching ? 'searching…' : 'loading…'}</p>
       {:else if searching}

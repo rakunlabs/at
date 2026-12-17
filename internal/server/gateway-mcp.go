@@ -385,7 +385,17 @@ func (s *Server) gatewayToolCall(r *http.Request, srv *service.MCPServer, params
 		ctx, collector := service.ContextWithToolContentCollector(ctx)
 		ctx = contextWithGatewayBaseURL(ctx, baseURL)
 		ctx = contextWithMCPProtocolVersion(ctx, protocolVersion)
+		if err := s.gatewayMCPTokenLimit(ctx); err != nil {
+			return nil, &service.MCPError{Code: -32000, Message: err.Error()}
+		}
+		var finishScript func(string, error)
+		if params.Name == codeModeToolName {
+			ctx, finishScript = s.gatewayCodeModeSpan(ctx, params.Arguments)
+		}
 		result, err := runtime.CallTool(ctx, params.Name, params.Arguments)
+		if finishScript != nil {
+			finishScript(result, err)
+		}
 		if err != nil {
 			// The client opens the URLs and retries the call.
 			if required := service.URLElicitationRequiredError(err); required != nil && relaying {
@@ -817,4 +827,26 @@ func mcpError(w http.ResponseWriter, id any, code int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// gatewayMCPTokenLimit refuses a gateway MCP tool call (and every call a
+// code_execute script makes) once the calling API token has used up its
+// token or spend budget, like the gateway's model endpoints. Tools that call
+// models (generate_image, agent_run, decide) are charged to the token, so a
+// script could otherwise keep spending past the limit. A failed usage read
+// is logged and lets the call through, as on the other endpoints.
+func (s *Server) gatewayMCPTokenLimit(ctx context.Context) error {
+	token := gatewayTokenFromContext(ctx)
+	if token == nil {
+		return nil
+	}
+	message, err := s.checkTokenLimits(ctx, &authResult{token: token})
+	if err != nil {
+		slog.Warn("gateway MCP: token limit check failed", "token_id", token.ID, "error", err)
+		return nil
+	}
+	if message != "" {
+		return errors.New(message)
+	}
+	return nil
 }

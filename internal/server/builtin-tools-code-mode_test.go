@@ -184,7 +184,7 @@ func TestMCPCodeModePrompt(t *testing.T) {
 		t.Fatal("only the first sentence of a description is listed")
 	}
 
-	many := make([]service.Tool, mcpCodeModeCatalogLimit+5)
+	many := make([]service.Tool, service.MCPCodeModeCatalogLimit+5)
 	for i := range many {
 		many[i] = service.Tool{Name: "t" + strings.Repeat("a", i%3)}
 	}

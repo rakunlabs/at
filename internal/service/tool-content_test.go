@@ -30,3 +30,23 @@ func TestToolResultText(t *testing.T) {
 		t.Fatal("content accepted without a collector")
 	}
 }
+
+// Scripts get structuredContent as JSON; models keep the text, and errors
+// always keep the text that explains them.
+func TestToolResultTextStructured(t *testing.T) {
+	result := CallToolResult{
+		Content:           []ToolContent{{Type: "text", Text: "It is 21 degrees."}},
+		StructuredContent: map[string]any{"temp": 21},
+	}
+	if got := toolResultText(context.Background(), result); got != "It is 21 degrees." {
+		t.Fatalf("model view = %q", got)
+	}
+	ctx := ContextPreferStructuredResults(context.Background())
+	if got := toolResultText(ctx, result); got != `{"temp":21}` {
+		t.Fatalf("script view = %q", got)
+	}
+	result.IsError = true
+	if got := toolResultText(ctx, result); got != "It is 21 degrees." {
+		t.Fatalf("error result = %q", got)
+	}
+}

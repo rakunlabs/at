@@ -278,6 +278,9 @@ func stripHeaderAnnotations(tools []service.Tool) []service.Tool {
 	out := make([]service.Tool, len(tools))
 	for i, tool := range tools {
 		out[i] = tool
+		// The gateway answers tools/call with text content only, and a
+		// server that declares an outputSchema must return structuredContent.
+		out[i].OutputSchema = nil
 		if service.ContainsMCPHeaderAnnotation(tool.InputSchema) {
 			stripped, _ := stripHeaderKeys(tool.InputSchema).(map[string]any)
 			out[i].InputSchema = stripped

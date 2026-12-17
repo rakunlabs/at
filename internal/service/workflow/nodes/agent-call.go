@@ -320,6 +320,9 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 	}()
 
 	var allTools []service.Tool
+	// mcpTools are the MCP tools (URLs and sets) in the order discovered;
+	// MCP code mode moves them behind code_execute.
+	var mcpTools []service.Tool
 
 	// ─── Merge MCP URLs from static config + agent preset + edge inputs ───
 
@@ -368,6 +371,7 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 		for _, t := range tools {
 			mcpToolNames[t.Name] = true
 			allTools = append(allTools, t)
+			mcpTools = append(mcpTools, t)
 		}
 	}
 
@@ -426,6 +430,7 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 			for _, tool := range tools {
 				mcpSetToolMap[tool.Name] = setName
 				allTools = append(allTools, tool)
+				mcpTools = append(mcpTools, tool)
 			}
 		}
 	}
@@ -564,6 +569,32 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 		}
 	}
 
+	// MCP code mode: the MCP tools stay dispatchable but leave the tool list;
+	// the model reaches them through code_execute, listed in the prompt.
+	mcpCodeModeCatalog := ""
+	if preset != nil && preset.Config.MCPCodeMode && len(mcpTools) > 0 {
+		if codeDef, ok := codeModeBuiltinDef(ctx, reg); ok {
+			_, hidden := service.SplitMCPCodeModeTools(mcpTools)
+			hiddenNames := make(map[string]bool, len(hidden))
+			for _, t := range hidden {
+				hiddenNames[t.Name] = true
+			}
+			kept := allTools[:0:0]
+			for _, t := range allTools {
+				if !hiddenNames[t.Name] {
+					kept = append(kept, t)
+				}
+			}
+			allTools = kept
+			if _, exists := toolHandlers[codeDef.Name]; !exists {
+				allTools = append(allTools, service.Tool{Name: codeDef.Name, Description: codeDef.Description, InputSchema: codeDef.InputSchema})
+				toolHandlers[codeDef.Name] = toolHandlerInfo{handler: codeDef.Name, handlerType: "builtin"}
+				builtinAvailability[codeDef.Name] = codeDef.Available
+			}
+			mcpCodeModeCatalog = service.MCPCodeModePrompt(hidden)
+		}
+	}
+
 	// ─── Build System Prompt ───
 
 	systemPrompt := n.systemPrompt
@@ -585,6 +616,12 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 			systemPrompt += "\n\n"
 		}
 		systemPrompt += catalog
+	}
+	if mcpCodeModeCatalog != "" {
+		if systemPrompt != "" {
+			systemPrompt += "\n\n"
+		}
+		systemPrompt += mcpCodeModeCatalog
 	}
 
 	// ─── Build Initial Prompt ───
@@ -938,7 +975,25 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 					result, callErr = workflow.ExecuteBashHandler(ctx, hi.handler, tc.Arguments, reg.VarLister, toolTimeout)
 				case "builtin":
 					// Execute builtin tool via dispatcher.
-					toolCtx, cancel := context.WithTimeout(ctx, toolTimeout)
+					builtinTimeout := toolTimeout
+					if tc.Name == service.CodeModeToolName {
+						builtinTimeout = service.CodeModeTimeout(toolTimeout)
+					}
+					toolCtx, cancel := context.WithTimeout(ctx, builtinTimeout)
+					if tc.Name == service.CodeModeToolName {
+						toolCtx = service.ContextWithCodeModeTools(toolCtx, codeModeProvider(codeModeSources{
+							reg: reg, allTools: allTools, mcpTools: mcpTools,
+							isBuiltin: func(name string) bool { return toolHandlers[name].handlerType == "builtin" },
+							workflowID: func(name string) string {
+								if h := toolHandlers[name]; h.handlerType == "workflow" {
+									return h.handler
+								}
+								return ""
+							},
+							mcpSetToolMap: mcpSetToolMap, mcpToolNames: mcpToolNames, mcpClients: mcpClients,
+							toolTimeout: toolTimeout,
+						}))
+					}
 					if reg.AgentRunner != nil && (tc.Name == "agent_run" || tc.Name == "agent_run_status" || tc.Name == "agent_run_cancel") {
 						runnerArgs := make(map[string]any, len(tc.Arguments)+1)
 						for key, value := range tc.Arguments {

@@ -258,7 +258,7 @@ func ExecutionToolClass(name string) (host, known bool) {
 		return host, true
 	}
 	switch name {
-	case "file_read", "file_write", "file_list", "batch_execute":
+	case "file_read", "file_write", "file_list", "batch_execute", CodeModeToolName:
 		return false, true
 	case "bash_execute", "js_execute", "http_request", "url_fetch", "file_edit", "file_multiedit", "file_patch", "file_glob", "file_grep", "lsp_query", "transcribe_local":
 		return true, true

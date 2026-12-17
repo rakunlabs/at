@@ -205,6 +205,14 @@ func (r *mcpRuntime) Diagnostics() []string {
 }
 
 func (r *mcpRuntime) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
+	if name == codeModeToolName {
+		// A script started through this runtime (a gateway MCP server, an
+		// MCP set) reaches every tool the runtime serves. A surface that
+		// already recorded its own toolset (an agent loop) keeps it.
+		if _, ok := service.CodeModeToolsFromContext(ctx); !ok {
+			ctx = service.ContextWithCodeModeTools(ctx, r.codeModeProvider())
+		}
+	}
 	attempted := make(map[int]bool)
 	var callErrs []error
 	if result, ok := r.callKnownRoutes(ctx, name, args, attempted, &callErrs); ok {
@@ -231,6 +239,17 @@ func (r *mcpRuntime) CallTool(ctx context.Context, name string, args map[string]
 		return "", fmt.Errorf("all MCP routes for tool %q failed: %w", name, errors.Join(callErrs...))
 	}
 	return "", &mcpToolNotFoundError{name: name, diagnostics: append([]error(nil), r.diagnostics...)}
+}
+
+// codeModeProvider serves code_execute with the runtime's own tools. Every
+// lazy source is discovered before the script starts, so the concurrent
+// nested calls only read the route table. Each nested call goes through the
+// same route (and so the same admission) as a direct tools/call.
+func (r *mcpRuntime) codeModeProvider() service.CodeModeProvider {
+	return func(ctx context.Context) (*service.CodeModeToolset, func(), error) {
+		tools := r.ListTools(ctx)
+		return &service.CodeModeToolset{Tools: tools, Call: r.CallTool}, nil, nil
+	}
 }
 
 func (r *mcpRuntime) callKnownRoutes(ctx context.Context, name string, args map[string]any, attempted map[int]bool, callErrs *[]error) (string, bool) {

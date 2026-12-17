@@ -18,12 +18,14 @@ export function listenForNotificationClicks() {
   });
 }
 
-/** A notification opened in a new window carries `ws=` in the hash. */
+/** A notification (or a chat link opened in a new tab) carries `ws=` in the
+ * hash, because a new tab does not share the opener's workspace selection. */
 export function takeNotificationWorkspace(): string {
   const hash = window.location.hash;
   const q = hash.indexOf('?');
-  // Only a route notifications open may choose the workspace.
-  if (q < 0 || !isNotificationRoute(hash.slice(1))) return '';
+  // Only notification and chat routes may choose the workspace.
+  const route = hash.slice(1, q < 0 ? undefined : q);
+  if (q < 0 || !(isNotificationRoute(route) || route === '/chats')) return '';
   const params = new URLSearchParams(hash.slice(q + 1));
   const ws = params.get('ws') || '';
   if (!ws) return '';

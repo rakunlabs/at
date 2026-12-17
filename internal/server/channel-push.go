@@ -87,9 +87,11 @@ func newChannelPusher() *channelPusher {
 	}
 }
 
-// startChannelPush runs the delivery workers until ctx ends.
+// startChannelPush runs the delivery workers until ctx ends. The workers
+// serve the pusher present at start; it is never read from the field again.
 func (s *Server) startChannelPush(ctx context.Context) {
-	if s.channelPush == nil {
+	pusher := s.channelPush
+	if pusher == nil {
 		return
 	}
 	for range channelPushConcurrency {
@@ -98,8 +100,8 @@ func (s *Server) startChannelPush(ctx context.Context) {
 				select {
 				case <-ctx.Done():
 					return
-				case job := <-s.channelPush.jobs:
-					s.deliverChannelPush(ctx, job)
+				case job := <-pusher.jobs:
+					s.deliverChannelPushWith(ctx, pusher, job)
 				}
 			}
 		}()
@@ -142,8 +144,8 @@ func (s *Server) queueChannelPush(job channelPushJob) {
 	}
 }
 
-// deliverChannelPush sends one notice to every matching device in turn.
-func (s *Server) deliverChannelPush(ctx context.Context, job channelPushJob) {
+// deliverChannelPushWith sends one notice to every matching device in turn.
+func (s *Server) deliverChannelPushWith(ctx context.Context, pusher *channelPusher, job channelPushJob) {
 	store, ok := s.store.(service.ChannelPushStorer)
 	if !ok {
 		return
@@ -188,7 +190,7 @@ func (s *Server) deliverChannelPush(ctx context.Context, job channelPushJob) {
 			continue
 		}
 		sendCtx, done := context.WithTimeout(ctx, channelPushTimeout)
-		res, err := s.channelPush.send(sendCtx, keys, webpush.Subscription{Endpoint: target.Endpoint, P256dh: target.P256dh, Auth: target.Auth}, payload, webpush.Options{
+		res, err := pusher.send(sendCtx, keys, webpush.Subscription{Endpoint: target.Endpoint, P256dh: target.P256dh, Auth: target.Auth}, payload, webpush.Options{
 			Subject: s.pushSubject(), TTL: 24 * time.Hour, Urgency: job.urgency, Topic: pushTopic(notice.Tag),
 		})
 		done()

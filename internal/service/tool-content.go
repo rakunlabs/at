@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 )
@@ -58,6 +59,14 @@ func (c *ToolContentCollector) Content() []ToolContent {
 // split a result over several text blocks, so keeping only the first lost the
 // rest of the answer.
 func toolResultText(ctx context.Context, result CallToolResult) string {
+	// A script works with data: hand it structuredContent as JSON. Errors
+	// keep their text, which is where servers explain what went wrong.
+	if result.StructuredContent != nil && !result.IsError && PreferStructuredResults(ctx) {
+		if data, err := json.Marshal(result.StructuredContent); err == nil {
+			collectToolResultMedia(ctx, result)
+			return string(data)
+		}
+	}
 	var text []string
 	for _, block := range result.Content {
 		switch block.Type {
@@ -72,4 +81,14 @@ func toolResultText(ctx context.Context, result CallToolResult) string {
 		}
 	}
 	return strings.Join(text, "\n")
+}
+
+// collectToolResultMedia hands a result's image and audio blocks to the
+// active collector.
+func collectToolResultMedia(ctx context.Context, result CallToolResult) {
+	for _, block := range result.Content {
+		if (block.Type == "image" || block.Type == "audio") && block.Data != "" && block.MimeType != "" {
+			AddToolContent(ctx, ToolContent{Type: block.Type, Data: block.Data, MimeType: block.MimeType})
+		}
+	}
 }

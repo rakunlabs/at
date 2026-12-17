@@ -4594,6 +4594,38 @@ Spaces, Chats background runs and the Chats page. If `code_execute` itself is
 not admitted (`mcpCodeModeTool`), the tools are listed normally rather than
 hidden out of reach. Regression: `internal/server/mcp-code-mode_test.go`.
 
+**Every surface records a toolset.** Calling `code_execute` through an
+`mcpRuntime` (a gateway MCP server, an MCP set) installs the runtime itself
+as the toolset (`mcpRuntime.codeModeProvider`) unless the caller already
+recorded one: every lazy source is discovered first, and nested calls go
+through `CallTool`, i.e. the same routes and admission as a direct
+`tools/call` — set tools, upstreams, workflows, inline and HTTP tools and
+built-ins. Before this the gateway fell back to its built-ins only. The
+workflow `agent_call` node records its built-ins, attached workflows and MCP
+tools (`nodes/code-mode.go`; workflow calls re-run `AuthorizeToolHandler`,
+`agent_run*` stay out because the node runs them through `AgentRunner`), and
+honours `AgentConfig.MCPCodeMode` there too. The shared pieces
+(`CodeModeTimeout`, `CodeModeExcludedTools`, `SplitMCPCodeModeTools`,
+`MCPCodeModePrompt`) live in `service/code-mode.go`; `code_execute` is a
+non-host class in the core fallback of `ExecutionToolClass`.
+
+**Structured results.** MCP clients keep a tool's `outputSchema` and a
+result's `structuredContent`/`isError`. Nested script calls carry
+`ContextPreferStructuredResults`, so they receive `structuredContent` as JSON
+(errors keep their text); the model's own calls still get the text blocks.
+`outputSchema` never reaches model providers, and the gateway strips it from
+`tools/list` because it answers text only. `searchTools(words, {limit})`
+ranks by matched words (name over description, default 20) and returns
+`output_schema` when declared.
+
+**Gateway accounting.** Over `/gateway/v1/mcp/{name}` a `code_execute` call is
+a `tool` observation (source `gateway_mcp`, the API token attached) opening
+its own trace, and nested calls are recorded beneath it. Every gateway tool
+call, and each nested call of a script, re-checks the token's token/spend
+budget (`gatewayMCPTokenLimit`), so a script cannot spend past it. Regressions:
+`code-mode-runtime_test.go`, `nodes/agent-call-code-mode_test.go`,
+`TestToolResultTextStructured`.
+
 ## MCP server instructions, resources and prompts
 
 Both MCP clients (`HTTPMCPClient`, `StdioMCPClient`) keep the initialize

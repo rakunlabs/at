@@ -9,7 +9,8 @@
   // depending on which page you looked at. This component centralises:
   //   • parsing (`md()`)
   //   • mermaid post-processing (`renderMarkdown` action)
-  //   • optional code-block copy buttons + table wrappers (`enhanceMarkdown`)
+  //   • code-block copy buttons on every surface (`codeCopyButtons`), plus
+  //     language labels and table wrappers when enhanced (`enhanceMarkdown`)
   //   • the `.markdown-body` typography rules from global.css
   // so a single change affects every call site.
   //
@@ -18,7 +19,7 @@
   //   <Markdown source={text} class="text-[13.5px] leading-[1.7]" />
   //   <Markdown source={text} enhance inline />
   //   <Markdown source={text} as="article" class="guide-content" enhance />
-  import { md, renderMarkdown, enhanceMarkdown } from '@/lib/helper/markdown';
+  import { md, renderMarkdown, enhanceMarkdown, codeCopyButtons } from '@/lib/helper/markdown';
   import { safeMarkdown } from '@/lib/helper/safe-markdown';
 
   interface Props {
@@ -27,9 +28,8 @@
     /** Extra classes appended after the base `markdown-body` class. */
     class?: string;
     /**
-     * When true, decorates `<pre>` with copy buttons + language labels and
-     * wraps tables for horizontal scrolling. Off by default to keep chat
-     * bubbles minimal; enable on long-form surfaces like Guides / Tasks.
+     * When true, adds language labels to `<pre>` and wraps tables for
+     * horizontal scrolling. Code blocks get a copy button either way.
      */
     enhance?: boolean;
     /**
@@ -66,7 +66,7 @@
 
 {#if html}
   {#if safe}
-    <svelte:element this={tag} class={baseClass}>{@html html}</svelte:element>
+    <svelte:element this={tag} class={baseClass} use:codeCopyButtons>{@html html}</svelte:element>
   {:else if enhance}
     <svelte:element
       this={tag}
@@ -77,7 +77,7 @@
       {@html html}
     </svelte:element>
   {:else}
-    <svelte:element this={tag} class={baseClass} use:renderMarkdown>
+    <svelte:element this={tag} class={baseClass} use:renderMarkdown use:codeCopyButtons>
       {@html html}
     </svelte:element>
   {/if}
