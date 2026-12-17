@@ -310,7 +310,7 @@
               {#if rowState(c) === 'running'}
                 <span class="chat-running shrink-0 text-[var(--oc-peach)]" role="img" aria-label="running"></span>
               {:else if rowState(c) === 'done'}
-                <span class="shrink-0 text-[var(--oc-green)]" role="img" aria-label="finished, not seen yet">●</span>
+                <span class="shrink-0 text-[var(--oc-green)]" role="img" aria-label="finished, not seen yet">■</span>
               {:else if c.forked_from_sequence}
                 <GitBranch size={11} class="shrink-0 text-[var(--oc-violet)]" />
               {:else}

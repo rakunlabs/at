@@ -217,10 +217,9 @@ func (p *Postgres) CreateTrigger(ctx context.Context, t service.Trigger) (*servi
 		targetID = t.WorkflowID
 	}
 
-	var workflowID interface{}
-	if t.WorkflowID != "" {
-		workflowID = t.WorkflowID
-	}
+	// Organization targets have no workflow: store '' rather than NULL so the
+	// read scope (workflow_id = '' OR visible workflow) admits the row.
+	workflowID := t.WorkflowID
 
 	routes, err := service.NormalizeWebhookRoutes(t.WebhookRoutes)
 	if err != nil {

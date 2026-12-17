@@ -21,6 +21,23 @@ func TestOrganizationScheduleTriggers(t *testing.T) {
 	if tr.TargetType != service.TriggerTargetOrganization || tr.TargetID != org.ID || tr.WorkflowID != "" {
 		t.Fatalf("stored target: %+v", tr)
 	}
+	// A new organization schedule is visible right away: it was once stored
+	// with workflow_id NULL, which the read scope never matched.
+	if got, err := p.GetTrigger(ctx, tr.ID); err != nil || got == nil {
+		t.Fatalf("get new organization schedule: %v %v", got, err)
+	}
+	enabledTr, err := p.CreateTrigger(ctx, service.Trigger{TargetType: service.TriggerTargetOrganization, TargetID: org.ID, Type: "cron", Config: cfg, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := p.ListAllTriggers(ctx)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("list organization schedules: %d %v", len(all), err)
+	}
+	crons, err := p.ListEnabledCronTriggers(ctx)
+	if err != nil || len(crons) != 1 || crons[0].ID != enabledTr.ID {
+		t.Fatalf("enabled organization crons: %+v %v", crons, err)
+	}
 	tr.Enabled = true
 	if _, err := p.UpdateTrigger(ctx, tr.ID, *tr); err != nil {
 		t.Fatalf("update organization schedule: %v", err)

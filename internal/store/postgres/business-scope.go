@@ -170,7 +170,10 @@ func (p *Postgres) businessReadScope(ctx context.Context, table interface{}) (ex
 		visible := goqu.C("workflow_id").In(p.goqu.From(p.tableWorkflows).Select("id").Where(
 			goqu.C("workspace_id").Eq(a.WorkspaceID), workflowOwnerVisible(ctx, a)))
 		if table == p.tableTriggers {
-			predicate = goqu.And(predicate, goqu.Or(goqu.C("workflow_id").Eq(""), visible))
+			// Organization-targeted triggers carry no workflow. Rows written
+			// before migration 139 may hold NULL instead of '', so both count
+			// as "no workflow" (NULL would fail '=' and IN alike).
+			predicate = goqu.And(predicate, goqu.Or(goqu.COALESCE(goqu.C("workflow_id"), "").Eq(""), visible))
 		} else {
 			predicate = goqu.And(predicate, visible)
 		}
