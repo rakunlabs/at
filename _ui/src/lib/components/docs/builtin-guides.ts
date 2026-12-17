@@ -114,6 +114,22 @@ at machine connect --root ~/code
 
 Keep the command running; **Ctrl+C** disconnects. Later runs need only \`at machine connect\`; the server, credential and folder are remembered.
 
+#### Self-signed certificates
+
+If the server uses a certificate your computer does not trust (a self-signed or internal CA certificate on a test installation), pairing fails with an error such as \`x509: certificate signed by unknown authority\`. To skip certificate verification, add \`--insecure-skip-verify\`:
+
+\`\`\`bash
+at machine connect --server https://at.example.com --token atpair_… --insecure-skip-verify
+\`\`\`
+
+The setting is saved with the credential, so later runs keep it. Every start prints a warning while it is on. To turn it off again:
+
+\`\`\`bash
+at machine connect --insecure-skip-verify=false
+\`\`\`
+
+Use this only for testing. Without verification, anyone who can intercept the connection can take the computer's credential and run commands in the shared folder. The better fix is to trust the server's CA on this computer: add it to the system certificate store, or on Linux point \`SSL_CERT_FILE\` at the CA file.
+
 ### 3. Create a space on it
 
 1. In the space menu choose **New space**.
@@ -148,6 +164,7 @@ To keep it connected after logout or reboot, run \`at machine connect\` from you
 
 - **"pairing failed: 401 Unauthorized"** — the token was already used or older than 15 minutes. Choose **Pair again** and use the new command. A 404 means Developer Spaces are turned off on the server.
 - **"this computer is not paired yet"** — run once with \`--server\` and \`--token\`.
+- **\`x509: certificate signed by unknown authority\`** — the server's certificate is not trusted on this computer. Trust its CA, or for testing use \`--insecure-skip-verify\` (see *Self-signed certificates* above).
 - **Offline in AT** — the command is not running, or the computer cannot reach the server. Tools then fail immediately with a message the model reads; start \`at machine connect\` again and press **Open**.
 - **\`sh\` not found on Windows** — install Git for Windows and reopen the terminal.
 - **"Docker is not available on this server"** on a container space — the AT server has no Docker. Use a space on your computer as described here, or ask an administrator to configure a sandbox backend under **Settings → System**.

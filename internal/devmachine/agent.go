@@ -3,6 +3,7 @@ package devmachine
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +39,10 @@ type Agent struct {
 	// tools, and commands start inside it.
 	Root    string
 	Version string
+	// InsecureSkipVerify accepts any TLS certificate from the server. Only
+	// for self-signed test installations: the credential is then exposed to
+	// anyone who can intercept the connection.
+	InsecureSkipVerify bool
 	// Logf reports connection state to the person running the agent.
 	Logf func(format string, args ...any)
 }
@@ -112,6 +117,9 @@ func (a *Agent) connectOnce(ctx context.Context) error {
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+a.Credential)
 	dialer := websocket.Dialer{HandshakeTimeout: 20 * time.Second, Proxy: http.ProxyFromEnvironment}
+	if a.InsecureSkipVerify {
+		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // explicit opt-in
+	}
 	ws, resp, err := dialer.DialContext(ctx, endpoint, header)
 	if err != nil {
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {

@@ -4952,7 +4952,10 @@ yamux client, so only AT opens streams), so no port is opened. Pairing: the
 page creates a computer with a one-time token (15 min, `POST
 /api/v1/developer-machines`), the agent trades it at `POST
 /gateway/v1/developer-machines/pair` for a credential (only its SHA-256 is
-stored, saved owner-only in `~/.config/at/machine.json`). Deleting the
+stored, saved owner-only in `~/.config/at/machine.json`). `--insecure-skip-verify`
+(opt-in, saved in that file, `=false` clears it) skips TLS verification for
+both pairing and the WebSocket, for self-signed test servers; each start
+warns while it is on. Deleting the
 computer closes its session at once. Computers belong to the account, not a
 workspace (`developer_machines`). A machine space is `machine_id` + `root_path`
 (a folder inside the shared one); `devmachine.Driver` implements

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -30,6 +31,7 @@ const machineUsage = `usage:
   at machine connect --server https://at.example.com --token atpair_…   pair once and connect
   at machine connect                                                     connect again (saved credential)
   at machine connect --root ~/code                                       share another folder
+  at machine connect --insecure-skip-verify …                            accept a self-signed certificate (saved)
   at machine status                                                      show the saved pairing
   at machine forget                                                      delete the saved credential
 
@@ -49,6 +51,8 @@ type machineConfig struct {
 	Name       string `json:"name"`
 	Credential string `json:"credential"`
 	Root       string `json:"root"`
+	// InsecureSkipVerify skips TLS certificate verification for this server.
+	InsecureSkipVerify bool `json:"insecure_skip_verify,omitempty"`
 }
 
 func machineConfigPath() (string, error) {
@@ -147,9 +151,16 @@ func runMachineConnect(args []string, stdout, stderr io.Writer) int {
 	server := fs.String("server", "", "AT address, e.g. https://at.example.com")
 	token := fs.String("token", "", "one-time pairing token from Developer Spaces → Computers")
 	root := fs.String("root", "", "folder to share (default: the saved one, or ~/at-workspace)")
+	insecure := fs.Bool("insecure-skip-verify", false, "do not verify the server's TLS certificate (self-signed test servers only; saved, pass =false to turn off)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	insecureSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "insecure-skip-verify" {
+			insecureSet = true
+		}
+	})
 	cfg, path, err := loadMachineConfig()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -160,6 +171,12 @@ func runMachineConnect(args []string, stdout, stderr io.Writer) int {
 	}
 	if *root != "" {
 		cfg.Root = expandHome(*root)
+	}
+	if insecureSet {
+		cfg.InsecureSkipVerify = *insecure
+	}
+	if cfg.InsecureSkipVerify {
+		fmt.Fprintln(stderr, "warning: TLS certificate verification is off; the connection can be intercepted")
 	}
 	if cfg.Root == "" {
 		cfg.Root = defaultMachineRoot()
@@ -175,9 +192,9 @@ func runMachineConnect(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--server is required the first time\n\n"+machineUsage)
 		return 2
 	}
-	agent := &devmachine.Agent{Server: cfg.Server, Root: cfg.Root, Version: version + " " + commit}
+	agent := &devmachine.Agent{Server: cfg.Server, Root: cfg.Root, Version: version + " " + commit, InsecureSkipVerify: cfg.InsecureSkipVerify}
 	if *token != "" {
-		paired, err := pairMachine(cfg.Server, *token, agent.Hello())
+		paired, err := pairMachine(cfg.Server, *token, agent.Hello(), cfg.InsecureSkipVerify)
 		if err != nil {
 			fmt.Fprintln(stderr, "pairing failed:", err)
 			return 1
@@ -191,7 +208,7 @@ func runMachineConnect(args []string, stdout, stderr io.Writer) int {
 	} else if cfg.Credential == "" {
 		fmt.Fprintln(stderr, "this computer is not paired yet: pass --token from Developer Spaces → Computers → Add computer")
 		return 2
-	} else if *root != "" || *server != "" {
+	} else if *root != "" || *server != "" || insecureSet {
 		_ = saveMachineConfig(path, cfg)
 	}
 	agent.Credential = cfg.Credential
@@ -214,11 +231,16 @@ type machinePairing struct {
 	Credential string `json:"credential"`
 }
 
-func pairMachine(server, token string, hello devmachine.Hello) (machinePairing, error) {
+func pairMachine(server, token string, hello devmachine.Hello, insecureSkipVerify bool) (machinePairing, error) {
 	body, _ := json.Marshal(map[string]any{"token": strings.TrimSpace(token), "info": map[string]string{
 		"os": hello.OS, "arch": hello.Arch, "hostname": hello.Hostname, "agent_version": hello.AgentVersion, "default_root": hello.DefaultRoot,
 	}})
 	client := &http.Client{Timeout: 30 * time.Second}
+	if insecureSkipVerify {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // explicit opt-in
+		client.Transport = transport
+	}
 	resp, err := client.Post(strings.TrimSuffix(server, "/")+"/gateway/v1/developer-machines/pair", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return machinePairing{}, err
