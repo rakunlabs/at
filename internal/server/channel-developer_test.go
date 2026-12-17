@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -213,5 +214,98 @@ func TestChannelDeveloperTools(t *testing.T) {
 	waitChannelMessage(t, sc.f.store, sc.browser, sc.ch.ID, runs[0].ID)
 	if sc.llm.offered("ROLE=plain", "dev_bash") {
 		t.Fatal("developer tools offered without the agent switch")
+	}
+}
+
+// TestChannelDeveloperSpaces: a person picks their own Developer Spaces for
+// a channel; agent runs answering them use those spaces (main space and the
+// attached set ride the context), the prompt mentions the attached spaces,
+// and nobody can choose a space that is not theirs.
+func TestChannelDeveloperSpaces(t *testing.T) {
+	sc := newChannelScenario(t, service.ChannelPublic, "plain")
+	agent, err := sc.f.store.CreateAgent(sc.f.ctx, service.Agent{Name: "coder", Config: service.AgentConfig{
+		Provider: "test", Model: "test", SystemPrompt: "ROLE=coder", DeveloperTools: true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.agents["coder"] = agent
+	if err := sc.f.store.AddChannelMembers(sc.browser, sc.ch.ID, []service.ChannelRef{{Kind: service.ChannelMemberAgent, ID: agent.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	build, err := sc.f.store.CreateDeveloperSpace(sc.browser, service.DeveloperSpace{Name: "Build"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	laptop, err := sc.f.store.CreateDeveloperSpace(sc.browser, service.DeveloperSpace{Name: "Laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var seen []string
+	sc.f.s.channelDeveloperExec = func(ctx context.Context, name string, args map[string]any, project string) (developerToolResult, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, name+"@"+developerSpaceFromContext(ctx)+"+"+strings.Join(developerSpaceSetFromContext(ctx), ","))
+		return developerToolResult{Output: "ok"}, nil
+	}
+
+	put := func(body map[string]any) *httptest.ResponseRecorder {
+		return channelRequest(t, sc.browser, sc.f.s.ChannelDeveloperSpacesAPI, http.MethodPut, "/", body, map[string]string{"id": sc.ch.ID})
+	}
+	if w := put(map[string]any{"space": "nope", "spaces": []string{}}); w.Code != http.StatusBadRequest {
+		t.Fatalf("foreign main space accepted: %d %s", w.Code, w.Body)
+	}
+	if w := put(map[string]any{"space": build.ID, "spaces": []string{"nope"}}); w.Code != http.StatusBadRequest {
+		t.Fatalf("foreign attached space accepted: %d %s", w.Code, w.Body)
+	}
+	if w := put(map[string]any{"space": build.ID, "spaces": []string{laptop.ID, build.ID, laptop.ID}}); w.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	w := channelRequest(t, sc.browser, sc.f.s.ChannelDeveloperSpacesAPI, http.MethodGet, "/", nil, map[string]string{"id": sc.ch.ID})
+	if !strings.Contains(w.Body.String(), `"space":"`+build.ID+`"`) || !strings.Contains(w.Body.String(), `"spaces":["`+laptop.ID+`"]`) {
+		t.Fatalf("stored spaces: %s", w.Body)
+	}
+
+	sc.llm.scripts["ROLE=coder"] = []*service.LLMResponse{
+		{ToolCalls: []service.ToolCall{{ID: "c1", Name: "dev_git_status", Arguments: map[string]any{"space": "Laptop"}}}},
+		{Content: "Clean.", Finished: true},
+	}
+	_, runs := sc.post(t, "@coder status on my laptop", "", "coder")
+	if len(runs) != 1 {
+		t.Fatalf("runs: %+v", runs)
+	}
+	waitChannelMessage(t, sc.f.store, sc.browser, sc.ch.ID, runs[0].ID)
+	mu.Lock()
+	got := strings.Join(seen, "|")
+	mu.Unlock()
+	if got != "dev_git_status@"+build.ID+"+"+laptop.ID {
+		t.Fatalf("calls = %q", got)
+	}
+	// A space deleted since it was chosen is dropped; a deleted main space
+	// falls back to the default one.
+	if err := sc.f.store.DeleteDeveloperSpace(sc.browser, laptop.ID); err != nil {
+		t.Fatal(err)
+	}
+	if space, spaces := sc.f.s.liveDeveloperSpaces(sc.browser, build.ID, []string{laptop.ID}); space != build.ID || len(spaces) != 0 {
+		t.Fatalf("live spaces = %q %v", space, spaces)
+	}
+	if space, _ := sc.f.s.liveDeveloperSpaces(sc.browser, laptop.ID, nil); space != "" {
+		t.Fatalf("deleted main space kept: %q", space)
+	}
+	if !sc.llm.offered("ROLE=coder", "dev_spaces") {
+		t.Fatal("dev_spaces not offered")
+	}
+	sc.llm.mu.Lock()
+	var system string
+	for _, m := range sc.llm.last["ROLE=coder"] {
+		if m.Role == "system" {
+			system, _ = m.Content.(string)
+		}
+	}
+	sc.llm.mu.Unlock()
+	if !strings.Contains(system, "dev_spaces lists them") {
+		t.Fatalf("prompt does not mention the attached spaces: %s", system)
 	}
 }

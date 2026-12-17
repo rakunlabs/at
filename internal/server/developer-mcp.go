@@ -34,9 +34,12 @@ import (
 
 const (
 	developerMCPToolPrefix = "dev_mcp_"
-	developerMCPInitTime   = 60 * time.Second
-	developerMCPIdle       = 15 * time.Minute
-	developerMCPCallTime   = 5 * time.Minute
+	// developerMCPAttachedPrefix starts the tools of a server in another
+	// space attached to the conversation: dev_mcpx_<space tag>_<server>__<tool>.
+	developerMCPAttachedPrefix = "dev_mcpx_"
+	developerMCPInitTime       = 60 * time.Second
+	developerMCPIdle           = 15 * time.Minute
+	developerMCPCallTime       = 5 * time.Minute
 )
 
 // developerMCPToolName is the Chats name of a server's tool:
@@ -45,6 +48,20 @@ const (
 // providers reject (over 64 characters, odd characters) are shortened with a
 // hash so two tools never share a name.
 func developerMCPToolName(server, tool string) string {
+	return developerMCPToolNameIn("", server, tool)
+}
+
+// developerSpaceTag is a short, stable tag of a space ID used in the tool
+// names of its MCP servers when the space is attached rather than the
+// conversation's own.
+func developerSpaceTag(spaceID string) string {
+	sum := sha256.Sum256([]byte(spaceID))
+	return hex.EncodeToString(sum[:3])
+}
+
+// developerMCPToolNameIn names a server's tool; tag is "" for the
+// conversation's own space and developerSpaceTag for an attached one.
+func developerMCPToolNameIn(tag, server, tool string) string {
 	clean := func(v string) string {
 		var b strings.Builder
 		for _, r := range v {
@@ -56,11 +73,15 @@ func developerMCPToolName(server, tool string) string {
 		}
 		return b.String()
 	}
-	name := developerMCPToolPrefix + server + "__" + clean(tool)
+	prefix := developerMCPToolPrefix
+	if tag != "" {
+		prefix = developerMCPAttachedPrefix + tag + "_"
+	}
+	name := prefix + server + "__" + clean(tool)
 	if len(name) <= 64 && clean(tool) == tool {
 		return name
 	}
-	sum := sha256.Sum256([]byte(server + "\x00" + tool))
+	sum := sha256.Sum256([]byte(tag + "\x00" + server + "\x00" + tool))
 	suffix := "_" + hex.EncodeToString(sum[:4])
 	if len(name)+len(suffix) > 64 {
 		name = name[:64-len(suffix)]
@@ -70,18 +91,32 @@ func developerMCPToolName(server, tool string) string {
 
 // developerMCPServerOf names the server a tool name belongs to.
 func developerMCPServerOf(name string) string {
-	rest, ok := strings.CutPrefix(name, developerMCPToolPrefix)
-	if !ok {
-		return ""
-	}
-	server, _, found := strings.Cut(rest, "__")
-	if !found {
-		return ""
-	}
+	_, server := developerMCPRoute(name)
 	return server
 }
 
-func isDeveloperMCPTool(name string) bool { return strings.HasPrefix(name, developerMCPToolPrefix) }
+// developerMCPRoute splits a tool name into the space tag ("" for the
+// conversation's own space) and the server name.
+func developerMCPRoute(name string) (string, string) {
+	tag := ""
+	rest, ok := strings.CutPrefix(name, developerMCPToolPrefix)
+	if !ok {
+		rest, ok = strings.CutPrefix(name, developerMCPAttachedPrefix)
+		if !ok || len(rest) < 8 || rest[6] != '_' {
+			return "", ""
+		}
+		tag, rest = rest[:6], rest[7:]
+	}
+	server, _, found := strings.Cut(rest, "__")
+	if !found {
+		return "", ""
+	}
+	return tag, server
+}
+
+func isDeveloperMCPTool(name string) bool {
+	return strings.HasPrefix(name, developerMCPToolPrefix) || strings.HasPrefix(name, developerMCPAttachedPrefix)
+}
 
 // developerMCPPool keeps one live client per space and server.
 type developerMCPPool struct {
@@ -398,18 +433,23 @@ func (s *Server) developerMCPTools(ctx context.Context, h *developerRuntimeHandl
 	return out
 }
 
-// developerMCPToolDefs turns the servers' tools into Chats tool definitions.
-func developerMCPToolDefs(servers []developerMCPServerTools) []service.Tool {
+// developerMCPToolDefsIn turns the servers' tools into Chats tool
+// definitions; space is nil for the conversation's own space.
+func developerMCPToolDefsIn(space *service.DeveloperSpace, servers []developerMCPServerTools) []service.Tool {
+	tag, where := "", "the Developer Space"
+	if space != nil {
+		tag, where = developerSpaceTag(space.ID), fmt.Sprintf("the attached Developer Space %q", space.Name)
+	}
 	var defs []service.Tool
 	seen := map[string]bool{}
 	for _, srv := range servers {
 		for _, tool := range srv.Tools {
-			name := developerMCPToolName(srv.Server.Name, tool.Name)
+			name := developerMCPToolNameIn(tag, srv.Server.Name, tool.Name)
 			if seen[name] {
 				continue
 			}
 			seen[name] = true
-			description := fmt.Sprintf("[MCP server %q in the Developer Space] %s", srv.Server.Name, tool.Description)
+			description := fmt.Sprintf("[MCP server %q in %s] %s", srv.Server.Name, where, tool.Description)
 			schema := tool.InputSchema
 			if schema == nil {
 				schema = map[string]any{"type": "object", "properties": map[string]any{}}
@@ -427,6 +467,24 @@ func (s *Server) callDeveloperMCPTool(ctx context.Context, name string, args map
 	} else if !enabled {
 		return "", errors.New("the Developer Spaces feature is disabled in this installation")
 	}
+	tag, serverName := developerMCPRoute(name)
+	if tag != "" {
+		// A server of an attached space: find which one carries the tag.
+		attached, _, err := s.developerAttachedSpaces(ctx)
+		if err != nil {
+			return "", err
+		}
+		found := false
+		for _, space := range attached[1:] {
+			if developerSpaceTag(space.ID) == tag {
+				ctx, found = contextWithDeveloperSpace(ctx, space.ID), true
+				break
+			}
+		}
+		if !found {
+			return "", fmt.Errorf("the Developer Space behind %q is no longer attached to this conversation", name)
+		}
+	}
 	h, ctx, err := s.openDeveloperRuntime(ctx, false)
 	if err != nil {
 		return "", err
@@ -437,7 +495,6 @@ func (s *Server) callDeveloperMCPTool(ctx context.Context, name string, args map
 	if !h.space.IsMachine() && h.space.Status != service.DeveloperSpaceReady {
 		return "", errors.New("the Developer Space is not running; ask the user to start it")
 	}
-	serverName := developerMCPServerOf(name)
 	for _, m := range h.space.Config.MCPServers {
 		if m.Name != serverName {
 			continue
@@ -448,7 +505,7 @@ func (s *Server) callDeveloperMCPTool(ctx context.Context, name string, args map
 			return "", fmt.Errorf("MCP server %q: %w", m.Name, err)
 		}
 		for _, tool := range entry.tools {
-			if developerMCPToolName(m.Name, tool.Name) != name {
+			if developerMCPToolNameIn(tag, m.Name, tool.Name) != name {
 				continue
 			}
 			s.developerMCP.mark(entry, 1)
@@ -499,6 +556,9 @@ type developerMCPServerInfo struct {
 	service.DeveloperMCPServer
 	Tools []string `json:"tools"`
 	Error string   `json:"error,omitempty"`
+	// Space and SpaceName are set for a server of an attached space.
+	Space     string `json:"space,omitempty"`
+	SpaceName string `json:"space_name,omitempty"`
 }
 
 func developerMCPInfo(servers []developerMCPServerTools) []developerMCPServerInfo {
@@ -663,6 +723,51 @@ func (p *developerMCPPool) closeOne(key string) {
 // yields no tools and a reason rather than an error: the other dev_* tools
 // still work.
 func (s *Server) developerMCPToolsFor(ctx context.Context) ([]service.Tool, []developerMCPServerInfo) {
+	tools, info := s.developerMCPToolsOf(ctx, nil)
+	if len(developerSpaceSetFromContext(ctx)) == 0 {
+		return tools, info
+	}
+	// The servers of the other attached spaces, each under its own names.
+	attached, _, err := s.developerAttachedSpaces(ctx)
+	if err != nil || len(attached) < 2 {
+		return tools, info
+	}
+	others := attached[1:]
+	results := make([]struct {
+		tools []service.Tool
+		info  []developerMCPServerInfo
+	}, len(others))
+	var wg sync.WaitGroup
+	for i := range others {
+		if len(others[i].Config.MCPServers) == 0 {
+			continue
+		}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			space := others[i]
+			results[i].tools, results[i].info = s.developerMCPToolsOf(contextWithDeveloperSpace(ctx, space.ID), &space)
+		}(i)
+	}
+	wg.Wait()
+	for _, r := range results {
+		tools = append(tools, r.tools...)
+		info = append(info, r.info...)
+	}
+	return tools, info
+}
+
+// developerMCPToolsOf lists one space's server tools: the context's space,
+// named as an attached space when attached is set.
+func (s *Server) developerMCPToolsOf(ctx context.Context, attached *service.DeveloperSpace) ([]service.Tool, []developerMCPServerInfo) {
+	label := func(info []developerMCPServerInfo) []developerMCPServerInfo {
+		if attached != nil {
+			for i := range info {
+				info[i].Space, info[i].SpaceName = attached.ID, attached.Name
+			}
+		}
+		return info
+	}
 	h, ctx, err := s.openDeveloperRuntime(ctx, false)
 	if err != nil || len(h.space.Config.MCPServers) == 0 {
 		return nil, nil
@@ -672,12 +777,12 @@ func (s *Server) developerMCPToolsFor(ctx context.Context) ([]service.Tool, []de
 		for i := range plain {
 			plain[i].Error = err.Error()
 		}
-		return nil, developerMCPInfo(plain)
+		return nil, label(developerMCPInfo(plain))
 	}
 	ctx, cancel := context.WithTimeout(ctx, developerMCPInitTime+5*time.Second)
 	defer cancel()
 	servers := s.developerMCPTools(ctx, h)
-	return developerMCPToolDefs(servers), developerMCPInfo(servers)
+	return developerMCPToolDefsIn(attached, servers), label(developerMCPInfo(servers))
 }
 
 // developerMCPToolList is developerMCPToolsFor without the server report.

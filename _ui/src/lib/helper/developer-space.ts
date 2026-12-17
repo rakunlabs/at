@@ -281,8 +281,9 @@ export function chatProjectLink(project: string): string {
 }
 
 /** The Developer Spaces editor opened at a project file, from Chats. */
-export function developerFileLink(project: string, file: string): string {
+export function developerFileLink(project: string, file: string, space = ''): string {
   const query = new URLSearchParams();
+  if (space) query.set('space', space);
   query.set('project', project);
   query.set('file', joinPath(project, file));
   return `#/developer-spaces?${query}`;

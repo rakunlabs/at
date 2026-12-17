@@ -100,3 +100,18 @@ test('Chats wires the Developer Space source, approval card and diff view', () =
   assert.match(chatSource, /if \(palette === 'shell'\)[\s\S]*?DEVELOPER_MODES\.map[\s\S]*?run: \(\) => setDeveloperMode\(mode\.id\)/);
   assert.doesNotMatch(chatSource, /cycleDeveloperMode/);
 });
+
+test('attached spaces exclude the primary space and unknown ones', () => {
+  const spaces = [{ id: 'd', is_default: true }, { id: 'srv', is_default: false }, { id: 'pc', is_default: false }];
+  assert.deepEqual(developer.attachedDeveloperSpaces(['pc', 'd', 'pc', 'gone', ' '], '', spaces), ['pc'], 'the default is the primary when none is named');
+  assert.deepEqual(developer.attachedDeveloperSpaces(['d', 'srv', 'pc'], 'srv', spaces), ['d', 'pc']);
+  assert.deepEqual(developer.attachedDeveloperSpaces(['x'], '', []), ['x'], 'kept until the list is known');
+});
+
+test('a diff from another space keeps the space for its file links', () => {
+  const stored = developer.developerResultText({ output: 'edited a', project: 'app', space: 'pc', changed: ['a'], diff: '+x' });
+  const view = developer.parseDeveloperResult(stored);
+  assert.equal(view.space, 'pc');
+  assert.equal(developer.parseDeveloperResult(developer.developerResultText({ output: 'ok', project: 'app', changed: ['a'], diff: '' })).space, '');
+  assert.match(developer.developerSystemPrompt('x'), /dev_spaces/);
+});

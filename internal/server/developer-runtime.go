@@ -151,6 +151,98 @@ func developerSpaceFromContext(ctx context.Context) string {
 	return id
 }
 
+// developerSpaceSetKey carries the other spaces a conversation attached next
+// to its primary one. The model reaches them with the dev_* tools' space
+// argument; the primary space stays in developerSpaceKey.
+type developerSpaceSetKey struct{}
+
+func contextWithDeveloperSpaceSet(ctx context.Context, ids []string) context.Context {
+	var clean []string
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			clean = append(clean, id)
+		}
+	}
+	if len(clean) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, developerSpaceSetKey{}, clean)
+}
+
+func developerSpaceSetFromContext(ctx context.Context) []string {
+	ids, _ := ctx.Value(developerSpaceSetKey{}).([]string)
+	return ids
+}
+
+// developerAttachedSpaces returns the caller's spaces the conversation may
+// use, the primary one first, plus that primary space.
+func (s *Server) developerAttachedSpaces(ctx context.Context) ([]service.DeveloperSpace, *service.DeveloperSpace, error) {
+	store, ok := s.store.(service.DeveloperSpaceStorer)
+	if !ok || s.store == nil {
+		return nil, nil, &developerRuntimeError{status: http.StatusServiceUnavailable, message: "developer spaces unavailable"}
+	}
+	spaces, err := store.ListDeveloperSpaces(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	primaryID := developerSpaceFromContext(ctx)
+	allowed := map[string]bool{}
+	for _, id := range developerSpaceSetFromContext(ctx) {
+		allowed[id] = true
+	}
+	var primary *service.DeveloperSpace
+	var others []service.DeveloperSpace
+	for i := range spaces {
+		space := spaces[i]
+		switch {
+		case primary == nil && (space.ID == primaryID || (primaryID == "" && space.IsDefault)):
+			primary = &space
+		case allowed[space.ID]:
+			others = append(others, space)
+		}
+	}
+	if primary == nil {
+		return nil, nil, service.ErrDeveloperSpaceNotFound
+	}
+	return append([]service.DeveloperSpace{*primary}, others...), primary, nil
+}
+
+// developerCallSpace applies a dev_* call's space argument: the context then
+// names that space, and primary reports whether it is the conversation's own
+// (whose selected project is the default). Only spaces attached to the
+// conversation are accepted; ownership is enforced again when the space is
+// opened.
+func (s *Server) developerCallSpace(ctx context.Context, args map[string]any) (context.Context, bool, error) {
+	raw, _ := args["space"].(string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ctx, true, nil
+	}
+	attached, primary, err := s.developerAttachedSpaces(ctx)
+	if err != nil {
+		return ctx, false, err
+	}
+	var target *service.DeveloperSpace
+	for i := range attached {
+		if attached[i].ID == raw {
+			target = &attached[i]
+			break
+		}
+	}
+	if target == nil {
+		for i := range attached {
+			if strings.EqualFold(attached[i].Name, raw) {
+				target = &attached[i]
+				break
+			}
+		}
+	}
+	if target == nil {
+		return ctx, false, fmt.Errorf("no Developer Space %q is attached to this conversation; call dev_spaces to list the ones you can use (the user attaches more in the chat's Developer Space tab, or Spaces in a channel)", raw)
+	}
+	return contextWithDeveloperSpace(ctx, target.ID), target.ID == primary.ID, nil
+}
+
 // developerSpaceFromRequest reads the space a page request names: the
 // X-AT-Developer-Space header, or ?space= (WebSockets and downloads cannot
 // set headers).

@@ -40,6 +40,9 @@ export interface DeveloperMCPServer {
 export interface DeveloperMCPServerStatus extends DeveloperMCPServer {
   tools: string[];
   error?: string;
+  /** Set for a server of another space attached to the chat. */
+  space?: string;
+  space_name?: string;
 }
 
 export const DEFAULT_DEVELOPER_IMAGE = 'debian:13.8-slim';
@@ -246,15 +249,21 @@ export interface DeveloperInstructions {
 
 export interface DeveloperToolResult {
   output: string; error?: string; project?: string;
+  /** Set when the call ran in another attached space than the chat's own. */
+  space?: string;
   changed?: string[]; diff?: string; diff_truncated?: boolean;
 }
 
 /** Chats passes its conversation's space; empty is the default space. */
-export async function listDeveloperTools(project = '', signal?: AbortSignal, space = '') {
-  return (await api.get<DeveloperToolsInfo>('/developer-space/tools', { params: project ? { project } : undefined, signal, headers: { 'X-AT-Developer-Space': space } })).data;
+export async function listDeveloperTools(project = '', signal?: AbortSignal, space = '', spaces: string[] = []) {
+  const params: Record<string, string> = {};
+  if (project) params.project = project;
+  // The chat's attached spaces: their MCP servers' tools are listed too.
+  if (spaces.length) params.spaces = spaces.join(',');
+  return (await api.get<DeveloperToolsInfo>('/developer-space/tools', { params, signal, headers: { 'X-AT-Developer-Space': space } })).data;
 }
 
-export async function callDeveloperTool(body: { name: string; arguments: Record<string, unknown>; project: string; space?: string; trace_id?: string; session_id?: string }, signal?: AbortSignal) {
+export async function callDeveloperTool(body: { name: string; arguments: Record<string, unknown>; project: string; space?: string; spaces?: string[]; trace_id?: string; session_id?: string }, signal?: AbortSignal) {
   return (await api.post<DeveloperToolResult>('/developer-space/tools/call', body, { signal, headers: { 'X-AT-Developer-Space': body.space ?? '' } })).data;
 }
 

@@ -2,7 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/rakunlabs/at/internal/service"
@@ -31,6 +34,15 @@ type channelDeveloper struct {
 	store    service.ChannelDeveloperStorer
 	project  string
 	grants   []string
+	// space and spaces are the person's Developer Spaces for this channel
+	// (space '' is their default one).
+	space  string
+	spaces []string
+}
+
+// withSpaces puts the person's spaces for this channel on ctx.
+func (d *channelDeveloper) withSpaces(ctx context.Context) context.Context {
+	return contextWithDeveloperSpaceSet(contextWithDeveloperSpace(ctx, d.space), d.spaces)
 }
 
 func contextWithChannelDeveloper(ctx context.Context, d *channelDeveloper) context.Context {
@@ -58,6 +70,7 @@ func (s *Server) newChannelDeveloper(ctx context.Context, agent *service.Agent, 
 	d := &channelDeveloper{channelID: channelID, threadID: threadID, store: store}
 	if state, err := store.GetChannelDeveloperState(ctx, channelID, threadID); err == nil {
 		d.project, d.grants = state.Project, state.Approvals
+		d.space, d.spaces = s.liveDeveloperSpaces(ctx, state.Space, state.Spaces)
 	} else {
 		slog.Warn("channel developer: load state", "channel_id", channelID, "error", err)
 	}
@@ -90,6 +103,9 @@ func channelDeveloperPrompt(d *channelDeveloper) string {
 	b.WriteString("Commits are made as that person. Every dev_bash command shows them an approval card in the channel and waits, so keep commands few and purposeful. ")
 	b.WriteString("Pushing is not a tool: when the work is committed, say which project and branch it is on and ask the person to push it from the Developer Spaces page. ")
 	b.WriteString("If a tool reports that the Developer Space is stopped or not running, ask the person to start it on the Developer Spaces page; do not try to work around it.")
+	if len(d.spaces) > 0 {
+		b.WriteString(" The person also attached other Developer Spaces (other containers or their computers) to this channel: dev_spaces lists them, and the space argument runs any dev_* tool there; each space has its own projects, and the project above belongs to the first space.")
+	}
 	if len(d.grants) > 0 {
 		b.WriteString(" Commands already allowed in this thread without asking: " + strings.Join(d.grants, ", ") + ".")
 	}
@@ -166,7 +182,7 @@ func (s *Server) channelDeveloperCall(ctx context.Context, d *channelDeveloper, 
 	}
 	if result.Error == "" && name != "dev_projects" {
 		_, explicit := args["project"].(string)
-		if (explicit || name == "dev_clone") && result.Project != d.project {
+		if (explicit || name == "dev_clone") && result.Space == "" && result.Project != d.project {
 			d.project = result.Project
 			if err := d.store.SetChannelDeveloperProject(context.WithoutCancel(ctx), d.channelID, d.threadID, d.project); err != nil {
 				slog.Warn("channel developer: save project", "channel_id", d.channelID, "error", err)
@@ -215,4 +231,91 @@ func developerCommandApproved(grants []string, command string) bool {
 		}
 	}
 	return false
+}
+
+// ChannelDeveloperSpacesAPI handles GET and PUT
+// /api/v1/channels/{id}/developer-spaces: the caller's own Developer Spaces
+// for agent runs in this channel. Only the caller's spaces are accepted; the
+// runs act as the caller, so these are never anyone else's.
+func (s *Server) ChannelDeveloperSpacesAPI(w http.ResponseWriter, r *http.Request) {
+	store, ok := s.store.(service.ChannelDeveloperStorer)
+	spaceStore, ok2 := s.store.(service.DeveloperSpaceStorer)
+	if !ok || !ok2 {
+		nativeError(w, http.StatusServiceUnavailable, "developer spaces unavailable")
+		return
+	}
+	if enabled, err := s.isFeatureEnabled(r.Context(), service.FeatureDeveloperSpaces); err != nil || !enabled {
+		nativeError(w, http.StatusNotFound, "Developer Spaces are disabled")
+		return
+	}
+	channelID := r.PathValue("id")
+	if r.Method == http.MethodPut {
+		var req struct {
+			Space  string   `json:"space"`
+			Spaces []string `json:"spaces"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+			nativeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		own, err := spaceStore.ListDeveloperSpaces(r.Context())
+		if err != nil {
+			developerSpaceError(w, err)
+			return
+		}
+		mine := func(id string) bool {
+			return slices.ContainsFunc(own, func(sp service.DeveloperSpace) bool { return sp.ID == id })
+		}
+		req.Space = strings.TrimSpace(req.Space)
+		if req.Space != "" && !mine(req.Space) {
+			nativeError(w, http.StatusBadRequest, "unknown Developer Space")
+			return
+		}
+		for _, id := range req.Spaces {
+			if !mine(strings.TrimSpace(id)) {
+				nativeError(w, http.StatusBadRequest, "unknown Developer Space")
+				return
+			}
+		}
+		if err := store.SetChannelDeveloperSpaces(r.Context(), channelID, req.Space, req.Spaces); err != nil {
+			channelError(w, r, err)
+			return
+		}
+	}
+	state, err := store.GetChannelDeveloperState(r.Context(), channelID, "")
+	if err != nil {
+		channelError(w, r, err)
+		return
+	}
+	httpResponseJSON(w, map[string]any{"space": state.Space, "spaces": state.Spaces}, http.StatusOK)
+}
+
+// liveDeveloperSpaces drops spaces the person has deleted since choosing
+// them: a deleted main space falls back to their default one instead of
+// failing every dev_* call in the channel.
+func (s *Server) liveDeveloperSpaces(ctx context.Context, space string, spaces []string) (string, []string) {
+	if space == "" && len(spaces) == 0 {
+		return "", nil
+	}
+	store, ok := s.store.(service.DeveloperSpaceStorer)
+	if !ok {
+		return space, spaces
+	}
+	own, err := store.ListDeveloperSpaces(ctx)
+	if err != nil {
+		return space, spaces
+	}
+	exists := func(id string) bool {
+		return slices.ContainsFunc(own, func(sp service.DeveloperSpace) bool { return sp.ID == id })
+	}
+	if space != "" && !exists(space) {
+		space = ""
+	}
+	var live []string
+	for _, id := range spaces {
+		if exists(id) {
+			live = append(live, id)
+		}
+	}
+	return space, live
 }

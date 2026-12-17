@@ -424,9 +424,9 @@ func (s *Server) runChannelAgent(parent context.Context, runs service.ChannelRun
 	runCtx = contextWithChannelRun(runCtx, channelRunInfo{channelID: channel.ID, prompt: prompt, mayPass: mayPass})
 	runCtx = contextWithChannelApprover(runCtx, s.newChannelApprover(runs, placeholder.ID))
 	if dev := s.newChannelDeveloper(ctx, agent, channel.ID, threadID); dev != nil {
-		runCtx = contextWithChannelDeveloper(runCtx, dev)
+		runCtx = dev.withSpaces(contextWithChannelDeveloper(runCtx, dev))
 		prompt += "\n\n" + channelDeveloperPrompt(dev)
-		if in := s.readDeveloperInstructions(ctx, dev.project); in != nil {
+		if in := s.readDeveloperInstructions(dev.withSpaces(ctx), dev.project); in != nil {
 			prompt += "\n\n" + developerInstructionsPrompt(in)
 		}
 		runCtx = contextWithChannelRun(runCtx, channelRunInfo{channelID: channel.ID, prompt: prompt, mayPass: mayPass})

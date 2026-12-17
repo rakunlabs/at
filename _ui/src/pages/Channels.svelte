@@ -2,7 +2,7 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { push, router } from 'svelte-spa-router';
-  import { Hash, Lock, Plus, Search, X, Loader2, Users, Archive, ArchiveRestore, LogOut, Bot, UserPlus, MessageSquare, PanelLeft, ArrowLeft, ArrowDown, Pencil, Settings2, Inbox, Bell, NotebookPen, Pin } from 'lucide-svelte';
+  import { Hash, Lock, Plus, Search, X, Loader2, Users, Archive, ArchiveRestore, LogOut, Bot, UserPlus, MessageSquare, PanelLeft, ArrowLeft, ArrowDown, Pencil, Settings2, Inbox, Bell, NotebookPen, Pin, TerminalSquare } from 'lucide-svelte';
   import { storeNavbar } from '@/lib/store/store.svelte';
   import { storeAuth } from '@/lib/store/auth.svelte';
   import { addToast } from '@/lib/store/toast.svelte';
@@ -25,6 +25,9 @@
   import ChannelNotifications from '@/lib/components/channels/ChannelNotifications.svelte';
   import ChannelNotesPanel from '@/lib/components/channels/ChannelNotesPanel.svelte';
   import ChannelPinsPanel from '@/lib/components/channels/ChannelPinsPanel.svelte';
+  import ChannelDeveloperSpacesPanel from '@/lib/components/channels/ChannelDeveloperSpacesPanel.svelte';
+  import { isFeatureEnabled } from '@/lib/store/features.svelte';
+  import { FEATURE_DEVELOPER_SPACES } from '@/lib/api/features';
   import ChannelThreadPanel from '@/lib/components/channels/ChannelThreadPanel.svelte';
   import ChannelInbox from '@/lib/components/channels/ChannelInbox.svelte';
   import ChannelSearchResults from '@/lib/components/channels/ChannelSearchResults.svelte';
@@ -72,6 +75,7 @@
   let streamed = $state<Record<string, StreamedText>>({});
   let showMembers = $state(false);
   let showNotes = $state(false);
+  let showSpaces = $state(false);
   let notesRefresh = $state(0);
   let dialog = $state<'' | 'create' | 'dm' | 'browse' | 'add' | 'settings' | 'notifications'>('');
   let showInbox = $state(false);
@@ -170,6 +174,7 @@
     showMembers = false;
     showNotes = false;
     showPins = false;
+    showSpaces = false;
     pins = [];
     streamed = {};
     editingTopic = false;
@@ -259,6 +264,7 @@
     showMembers = false;
     showNotes = false;
     showPins = false;
+    showSpaces = false;
     loadingThread = true;
     try {
       const list = await listChannelMessages(root.channel_id, { thread: root.id, limit: 100 });
@@ -1091,13 +1097,18 @@
             </button>
           {/if}
         {:else}<div class="flex-1"></div>{/if}
-        <button onclick={() => { showNotes = !showNotes; showMembers = false; showPins = false; threadRoot = null; }} aria-pressed={showNotes} class={['ml-auto inline-flex h-9 items-center gap-1.5 px-2 text-xs hover:bg-dark-elevated hover:text-dark-text', showNotes ? 'text-dark-text' : 'text-dark-text-secondary']} title="Channel notes: standing context every agent here reads">
+        <button onclick={() => { showNotes = !showNotes; showMembers = false; showPins = false; showSpaces = false; threadRoot = null; }} aria-pressed={showNotes} class={['ml-auto inline-flex h-9 items-center gap-1.5 px-2 text-xs hover:bg-dark-elevated hover:text-dark-text', showNotes ? 'text-dark-text' : 'text-dark-text-secondary']} title="Channel notes: standing context every agent here reads">
           <NotebookPen size={14} /><span class="hidden lg:inline">Notes</span>
         </button>
-        <button onclick={() => { showPins = !showPins; showNotes = false; showMembers = false; threadRoot = null; if (showPins) void loadPins(); }} aria-pressed={showPins} class={['inline-flex h-9 items-center gap-1.5 px-2 text-xs hover:bg-dark-elevated hover:text-dark-text', showPins ? 'text-dark-text' : 'text-dark-text-secondary']} title="Pinned messages">
+        <button onclick={() => { showPins = !showPins; showNotes = false; showMembers = false; showSpaces = false; threadRoot = null; if (showPins) void loadPins(); }} aria-pressed={showPins} class={['inline-flex h-9 items-center gap-1.5 px-2 text-xs hover:bg-dark-elevated hover:text-dark-text', showPins ? 'text-dark-text' : 'text-dark-text-secondary']} title="Pinned messages">
           <Pin size={14} /><span class="hidden lg:inline">Pinned</span>
         </button>
-        <button onclick={() => { showMembers = !showMembers; showNotes = false; showPins = false; threadRoot = null; }} aria-pressed={showMembers} class="inline-flex h-9 items-center gap-1.5 px-2 text-xs text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text" title="Members">
+        {#if current.is_member && isFeatureEnabled(FEATURE_DEVELOPER_SPACES)}
+          <button onclick={() => { showSpaces = !showSpaces; showNotes = false; showPins = false; showMembers = false; threadRoot = null; }} aria-pressed={showSpaces} class={['inline-flex h-9 items-center gap-1.5 px-2 text-xs hover:bg-dark-elevated hover:text-dark-text', showSpaces ? 'text-dark-text' : 'text-dark-text-secondary']} title="My Developer Spaces for agents in this channel">
+            <TerminalSquare size={14} /><span class="hidden lg:inline">Spaces</span>
+          </button>
+        {/if}
+        <button onclick={() => { showMembers = !showMembers; showNotes = false; showPins = false; showSpaces = false; threadRoot = null; }} aria-pressed={showMembers} class="inline-flex h-9 items-center gap-1.5 px-2 text-xs text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text" title="Members">
           <Users size={14} /> {current.members?.length ?? current.member_count}
         </button>
       </header>
@@ -1181,6 +1192,10 @@
               onunpin={(m) => pin(m, false)}
               onclose={() => { showPins = false; }}
             />
+          </aside>
+        {:else if showSpaces}
+          <aside class="flex w-full min-w-0 flex-col border-l border-dark-border md:w-80 max-md:absolute max-md:inset-0 max-md:z-20 max-md:bg-dark-base" aria-label="My Developer Spaces">
+            {#key current.id}<ChannelDeveloperSpacesPanel channel={current} onclose={() => { showSpaces = false; }} />{/key}
           </aside>
         {:else if showNotes}
           <aside style:--thread-w={`${readThreadWidth()}px`} class="flex w-full min-w-0 shrink-0 flex-col border-l border-dark-border md:w-(--thread-w) max-md:absolute max-md:inset-0 max-md:z-20 max-md:bg-dark-base" aria-label="Channel notes">

@@ -156,7 +156,7 @@
   import { push, router } from 'svelte-spa-router';
   import { callDeveloperTool, listDeveloperSpaces, listDeveloperTools, type DeveloperInstructions, type DeveloperMCPServerStatus, type DeveloperSpace, type DeveloperToolDef, type DeveloperToolsInfo } from '@/lib/api/developer-spaces';
   import MCPServersPanel from '@/lib/components/developer/MCPServersPanel.svelte';
-  import { DEVELOPER_MODES, developerApprovalFor, developerCallNeedsApproval, developerCommandRisk, developerInstructionsPrompt, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperMode, parseDeveloperResult, type DeveloperMode } from '@/lib/helper/chat-developer';
+  import { DEVELOPER_MODES, attachedDeveloperSpaces, developerApprovalFor, developerCallNeedsApproval, developerCommandRisk, developerInstructionsPrompt, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperMode, parseDeveloperResult, type DeveloperMode } from '@/lib/helper/chat-developer';
   import { developerFileLink } from '@/lib/helper/developer-space';
   import { FEATURE_DEVELOPER_SPACES } from '@/lib/api/features';
   import VoiceInput from '@/lib/components/VoiceInput.svelte';
@@ -243,6 +243,8 @@
     args: Record<string, any>;
     /** In auto mode: why this command still asks. */
     reason: string;
+    /** The other attached space the command runs in ('' = the chat's own). */
+    space?: string;
     resolve: (answer: 'once' | 'always' | 'deny') => void;
   }
 
@@ -835,6 +837,8 @@
   let developerProject = $state('');
   /** The conversation's Developer Space; '' is the account's default space. */
   let developerSpace = $state('');
+  /** Further spaces (IDs) the model may address with the tools' space argument. */
+  let developerExtraSpaces = $state<string[]>([]);
   let developerSpaces = $state<DeveloperSpace[]>([]);
   let developerApprovals = $state<string[]>([]);
   /**
@@ -1769,6 +1773,7 @@
       // Per conversation: presets and account defaults never carry these.
       ...(developerProject ? { developer_project: developerProject } : {}),
       ...(developerSpace ? { developer_space: developerSpace } : {}),
+      ...(developerExtraSpaces.length ? { developer_spaces: [...developerExtraSpaces] } : {}),
       ...(developerApprovals.length ? { developer_approvals: [...developerApprovals] } : {}),
       ...(developerMode !== 'ask' ? { developer_mode: developerMode } : {}),
       ...(warmCache ? { warm_cache: true } : {}),
@@ -1784,6 +1789,7 @@
     warmCache = c.warm_cache === true;
     developerProject = typeof c.developer_project === 'string' ? c.developer_project : '';
     developerSpace = typeof c.developer_space === 'string' ? c.developer_space : '';
+    developerExtraSpaces = names(c.developer_spaces);
     developerApprovals = names(c.developer_approvals);
     appliedPresetId = typeof c.preset_id === 'string' ? c.preset_id : '';
     cacheWarmer.reset();
@@ -1985,6 +1991,7 @@
     pendingDeveloperApproval = null;
     developerProject = '';
     developerSpace = '';
+    developerExtraSpaces = [];
     developerApprovals = [];
     developerMode = 'ask';
     storedQuestionCallId = '';
@@ -3313,7 +3320,7 @@
       if (developerTools && developerAvailable) {
         if (!developerSpaces.length) void loadDeveloperSpaces();
         try {
-          const info = await listDeveloperTools(developerProject, undefined, developerSpace);
+          const info = await listDeveloperTools(developerProject, undefined, developerSpace, developerExtraSpaces);
           if (version !== toolDiscoveryVersion) return;
           developerToolDefs = info.tools;
           developerSpaceStatus = info.space;
@@ -3434,7 +3441,7 @@
         // dev_* tools are reachable from the script under this conversation's
         // approval mode; commands that would ask are refused there.
         if (codeMode && Object.values(turn.sources).some(s => s.type === 'developer')) {
-          codeMode = { ...codeMode, developer: { project: developerProject, ...(developerSpace ? { space: developerSpace } : {}), mode: developerMode, approvals: [...developerApprovals] } };
+          codeMode = { ...codeMode, developer: { project: developerProject, ...(developerSpace ? { space: developerSpace } : {}), ...(developerExtraSpaces.length ? { spaces: [...developerExtraSpaces] } : {}), mode: developerMode, approvals: [...developerApprovals] } };
         }
         const res = await callBuiltinTool(tc.function.name, args, '', turn.traceId, turn.sessionId, turn.controller.signal, codeMode);
         turnLifecycle.assert(turn);
@@ -3472,7 +3479,7 @@
         if (signal.aborted) { cancel(); return; }
         signal.addEventListener('abort', cancel, { once: true });
         pendingDeveloperApproval = {
-          callId: tc.id, name, command, project, args, reason,
+          callId: tc.id, name, command, project, args, reason, space: typeof args.space === 'string' ? args.space : '',
           resolve: value => { signal.removeEventListener('abort', cancel); pendingDeveloperApproval = null; resolve(value); },
         };
         scrollToBottom();
@@ -3487,10 +3494,10 @@
         scheduleSettingsSave();
       }
     }
-    const result = await callDeveloperTool({ name, arguments: args, project: developerProject, space: developerSpace, trace_id: turn.traceId, session_id: turn.sessionId }, turn.controller.signal);
+    const result = await callDeveloperTool({ name, arguments: args, project: developerProject, space: developerSpace, spaces: developerExtraSpaces, trace_id: turn.traceId, session_id: turn.sessionId }, turn.controller.signal);
     turnLifecycle.assert(turn);
     // A clone makes that project the conversation's, so later calls need no argument.
-    if (name === 'dev_clone' && !result.error && result.project && result.project !== developerProject) {
+    if (name === 'dev_clone' && !result.error && !result.space && result.project && result.project !== developerProject) {
       developerProject = result.project;
       scheduleSettingsSave();
     }
@@ -3505,8 +3512,22 @@
 
   function setDeveloperSpace(value: string) {
     developerSpace = value;
+    developerExtraSpaces = attachedDeveloperSpaces(developerExtraSpaces, value, developerSpaces);
     // Projects are folders of a space; another space has its own.
     developerProject = '';
+    scheduleSettingsSave();
+    void discoverTools();
+  }
+
+  /** A space's name for display; IDs and names both resolve. */
+  function developerSpaceName(idOrName: string): string {
+    const space = developerSpaces.find(s => s.id === idOrName || s.name.toLowerCase() === idOrName.toLowerCase());
+    return space ? space.name : idOrName;
+  }
+
+  function toggleDeveloperExtraSpace(id: string, on: boolean) {
+    const next = on ? [...developerExtraSpaces, id] : developerExtraSpaces.filter(s => s !== id);
+    developerExtraSpaces = attachedDeveloperSpaces(next, developerSpace, developerSpaces);
     scheduleSettingsSave();
     void discoverTools();
   }
@@ -5553,6 +5574,7 @@
       const config = (conversation.config ?? {}) as Record<string, unknown>;
       if (typeof config.developer_project === 'string') developerProject = config.developer_project;
       if (typeof config.developer_space === 'string') developerSpace = config.developer_space;
+      if (Array.isArray(config.developer_spaces)) developerExtraSpaces = config.developer_spaces.filter((g): g is string => typeof g === 'string');
       if (Array.isArray(config.developer_approvals)) developerApprovals = config.developer_approvals.filter((g): g is string => typeof g === 'string');
     } catch { /* The page keeps its copy. */ }
   }
@@ -5607,7 +5629,7 @@
   function storedApprovalRequest(approval: StoredApproval): PendingDeveloperApproval {
     const reason = developerMode === 'auto' && approval.name === 'dev_bash' ? developerCommandRisk(approval.command) : '';
     return {
-      callId: approval.toolCallId, name: approval.name, command: approval.command, project: approval.project || developerProject, args: { command: approval.command }, reason,
+      callId: approval.toolCallId, name: approval.name, command: approval.command, project: approval.project || (approval.space ? '' : developerProject), args: { command: approval.command }, reason, space: approval.space,
       resolve: answer => void decideStoredApproval(approval.toolCallId, answer),
     };
   }
@@ -6738,6 +6760,25 @@
                   </select>
                   <span class="mt-1 block">A space is a container on the server or a folder on one of your computers. <a href="#/developer-spaces" class="underline underline-offset-2">Manage spaces</a></span>
                 </label>
+                <fieldset class="text-xs">
+                  <legend class="text-dark-text-muted">Also let the model work in</legend>
+                  <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                    {#each developerSpaces.filter(s => s.id !== (developerSpace || developerSpaces.find(d => d.is_default)?.id)) as s (s.id)}
+                      <label class="inline-flex items-center gap-1.5 text-dark-text-secondary">
+                        <input type="checkbox" checked={developerExtraSpaces.includes(s.id)} onchange={e => toggleDeveloperExtraSpace(s.id, e.currentTarget.checked)} />
+                        {s.name}{s.kind === 'machine' ? ' (my computer)' : ''}
+                      </label>
+                    {/each}
+                  </div>
+                  {#if developerMCPServers.some(s => s.space)}
+                    <ul class="mt-2 space-y-0.5 text-dark-text-muted" aria-label="MCP servers of attached spaces">
+                      {#each developerMCPServers.filter(s => s.space) as srv (srv.space + srv.name)}
+                        <li>MCP <span class="font-mono text-dark-text-secondary">{srv.name}</span> in {srv.space_name}: {#if srv.error}<span class="text-[var(--oc-peach)]">{srv.error}</span>{:else}{srv.tools.length} tool{srv.tools.length === 1 ? '' : 's'}{/if}</li>
+                      {/each}
+                    </ul>
+                  {/if}
+                  <span class="mt-1 block text-dark-text-muted">The space above stays the chat's own. The model lists attached spaces with dev_spaces and runs any dev_* tool in one of them with the space argument, so one chat can build on the server and test on your computer. Each space keeps its own projects and terminals, and the MCP servers running in attached spaces are offered too; the approval mode below applies to all of them.</span>
+                </fieldset>
               {/if}
               <label class="block text-xs text-dark-text-muted">Project for this chat
                 <input
@@ -6796,7 +6837,7 @@
               {/if}
               <p class="text-xs text-dark-text-muted">Background runs offer every Developer Space tool. A command that needs your approval pauses the run; it continues when you answer, from this or any other device. <a href="#/developer-spaces" class="underline underline-offset-2 hover:text-dark-text">Open Developer Spaces</a> to browse files, run a terminal or push.</p>
               {#key developerSpace}
-                <MCPServersPanel space={developerSpace} reported={developerMCPServers} onchange={() => void discoverTools()} />
+                <MCPServersPanel space={developerSpace} reported={developerMCPServers.filter(s => !s.space)} onchange={() => void discoverTools()} />
               {/key}
             {/if}
           </div>
@@ -7730,7 +7771,7 @@
 
   {#snippet developerApprovalPrompt(request: PendingDeveloperApproval)}
     <div role="group" aria-label="Command approval" class="my-2 w-full border-l-2 border-[var(--oc-peach)] bg-dark-surface px-4 py-3">
-      <p class="text-sm text-dark-text">Run this command in your Developer Space{request.project ? ` (${request.project})` : ''}?</p>
+      <p class="text-sm text-dark-text">Run this command in {request.space ? `the Developer Space ${developerSpaceName(request.space)}` : 'your Developer Space'}{request.project ? ` (${request.project})` : ''}?</p>
       {#if request.reason}<p class="mt-1 text-xs text-[var(--oc-peach)]">Auto mode asks because this command {request.reason}.</p>{/if}
       <pre class="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words bg-dark-base px-3 py-2 text-xs text-dark-text">{request.command}</pre>
       <div class="mt-3 flex flex-wrap gap-2">
@@ -7747,11 +7788,11 @@
     {#if view.changed.length || view.diff}
       <details class="ml-[2ch] my-1 min-w-0 text-xs">
         <summary class="cursor-pointer text-dark-text-muted hover:text-dark-text-secondary focus-visible:outline-1 focus-visible:outline-accent">
-          {view.changed.length} file{view.changed.length === 1 ? '' : 's'} changed{view.project ? ` in ${view.project}` : ''} · diff
+          {view.changed.length} file{view.changed.length === 1 ? '' : 's'} changed{view.project ? ` in ${view.project}` : ''}{view.space ? ` on ${developerSpaceName(view.space)}` : ''} · diff
         </summary>
         <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1">
           {#each view.changed as file}
-            <a href={developerFileLink(view.project, file)} class="text-accent underline-offset-2 hover:underline" title="Open in the Developer Spaces editor">{file}</a>
+            <a href={developerFileLink(view.project, file, view.space)} class="text-accent underline-offset-2 hover:underline" title="Open in the Developer Spaces editor">{file}</a>
           {/each}
         </div>
         {#if view.diff}

@@ -4962,6 +4962,40 @@ it with every tool call (`developerToolCallRequest.Space`, code mode
 `codeModeDeveloper.Space`, background runs `chatRunSetup.DeveloperSpace` →
 `contextWithDeveloperSpace`).
 
+**One conversation, several spaces.** Besides its own space
+(`developer_space`), a Chats conversation may attach more of the caller's
+spaces (`config.developer_spaces`, workbench → Developer Space → *Also let the
+model work in*; per conversation, never in presets). Every dev_* tool takes an
+optional `space` (ID or name); `dev_spaces` lists the own space first, then the
+attached ones, with where each runs and whether it is usable.
+`developerCallSpace` accepts only attached spaces (an unattached one, even the
+caller's own, is a tool error) and ownership is checked again when the space
+opens. In another space the conversation's project is not a default, a clone
+does not switch the conversation's project, and the result carries `space`
+(stored in the `<at-developer-diff>` block so file links open that space).
+The page sends `spaces` with each call, background runs and code mode read
+`developer_spaces`; the approval mode applies to every space.
+
+MCP servers of attached spaces are offered too, as
+`dev_mcpx_<tag>_<server>__<tool>` (`developerMCPToolNameIn`, tag =
+`developerSpaceTag`, 6 hex of the space ID's SHA-256), so they never collide
+with the own space's `dev_mcp_*` tools. `developerMCPToolsFor` lists each
+attached space's servers in parallel (info carries `space`/`space_name`);
+`callDeveloperMCPTool` routes a tag back to the attached space and refuses it
+once detached. `GET /developer-space/tools?spaces=` passes the set.
+
+Channels: each person picks their own spaces per channel (migration 138:
+`channel_developer_state.space` / `spaces` on the `thread_root_id = ''`
+row; `GET|PUT /channels/{id}/developer-spaces`, `workspace.read`, only the
+caller's own spaces accepted; UI: Channels header → *Spaces*,
+`ChannelDeveloperSpacesPanel.svelte`). A channel run puts them on its
+context (`channelDeveloper.withSpaces`), so dev_* and MCP tools default to
+that main space and reach the attached ones; every shell command still asks
+with a card. Spaces deleted since they were chosen are dropped at run time
+(`liveDeveloperSpaces`; a deleted main space falls back to the default one). Regressions: `TestDeveloperToolsAcrossAttachedSpaces` (incl.
+an attached space's MCP server), `TestChannelDeveloperSpaces`, the
+attached-space cases in `_ui/tests/chat-developer.test.mjs`.
+
 **Spaces on the person's own computer** (kind `machine`). `at machine connect`
 (`cmd/at/machine.go`, `internal/devmachine`) shares one folder (default
 `~/at-workspace`) of any Linux/macOS/Windows computer. The agent dials out

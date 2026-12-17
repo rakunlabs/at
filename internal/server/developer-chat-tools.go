@@ -39,8 +39,16 @@ func developerProjectProperty() map[string]any {
 	return map[string]any{"type": "string", "description": "Project folder in /workspace (a top-level folder name). Omit to use the conversation's project; empty string addresses /workspace itself."}
 }
 
+// developerSpaceProperty addresses another space attached to the
+// conversation, so one conversation can work on several containers and
+// computers.
+func developerSpaceProperty() map[string]any {
+	return map[string]any{"type": "string", "description": "Optional Developer Space (ID or name from dev_spaces) to run in instead of the conversation's own. Only spaces attached to this conversation are accepted; omit it to use the conversation's space."}
+}
+
 func developerToolSchema(properties map[string]any, required ...string) map[string]any {
 	properties["project"] = developerProjectProperty()
+	properties["space"] = developerSpaceProperty()
 	schema := map[string]any{"type": "object", "properties": properties}
 	if len(required) > 0 {
 		schema["required"] = required
@@ -52,11 +60,13 @@ func developerToolSchema(properties map[string]any, required ...string) map[stri
 // Developer Space source. Names carry a dev_ prefix so they never collide with
 // built-ins (file_read, bash_execute) that run on the AT host.
 var developerToolDefs = []service.Tool{
-	{Name: "dev_projects", Description: "List the projects (top-level folders) in your Developer Space with their Git branch and status. Use it to find the project to work on.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}},
+	{Name: "dev_spaces", Description: "List the Developer Spaces this conversation can use: its own space first, then the other spaces (containers or the user's computers) the user attached. Pass a space's ID or name as space to any other dev_ tool to work there; each space has its own projects, terminals and background jobs.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}},
+	{Name: "dev_projects", Description: "List the projects (top-level folders) in your Developer Space with their Git branch and status. Use it to find the project to work on.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"space": developerSpaceProperty()}}},
 	{Name: "dev_clone", Description: "Clone a Git repository (https, ssh, git or git@host:path, no credentials in the URL) into a new project folder in your Developer Space. SSH keys and Git credentials come from the space's persistent home. Commits made later use your account's name and verified email unless the repository configures its own.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 		"remote": map[string]any{"type": "string"},
 		"name":   map[string]any{"type": "string", "description": "Folder name; defaults to the repository name"},
 		"branch": map[string]any{"type": "string"},
+		"space":  developerSpaceProperty(),
 	}, "required": []string{"remote"}}},
 	{Name: "dev_read_file", Description: "Read a UTF-8 file in the project. Output is numbered like `cat -n` (line number, tab, text); the numbers are not part of the file. Reads up to 2000 lines from offset. A folder path lists its entries instead.", InputSchema: developerToolSchema(map[string]any{
 		"path":   map[string]any{"type": "string", "description": "Path relative to the project"},
@@ -111,8 +121,9 @@ var developerToolDefs = []service.Tool{
 	{Name: "dev_bash_output", Description: "Read the output of a background dev_bash job and whether it is still running. Without job_id, list the jobs.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 		"job_id": map[string]any{"type": "string"},
 		"offset": map[string]any{"type": "integer"},
+		"space":  developerSpaceProperty(),
 	}}},
-	{Name: "dev_bash_kill", Description: "Stop a background dev_bash job.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"job_id": map[string]any{"type": "string"}}, "required": []string{"job_id"}}},
+	{Name: "dev_bash_kill", Description: "Stop a background dev_bash job.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"job_id": map[string]any{"type": "string"}, "space": developerSpaceProperty()}, "required": []string{"job_id"}}},
 }
 
 func isDeveloperTool(name string) bool {
@@ -128,9 +139,12 @@ func isDeveloperTool(name string) bool {
 // Changed and Diff are for the page, which shows the diff under the call and
 // links the files to the Developer Spaces editor.
 type developerToolResult struct {
-	Output  string   `json:"output"`
-	Error   string   `json:"error,omitempty"`
-	Project string   `json:"project,omitempty"`
+	Output  string `json:"output"`
+	Error   string `json:"error,omitempty"`
+	Project string `json:"project,omitempty"`
+	// Space is set when the call ran in another space than the
+	// conversation's own (the space argument).
+	Space   string   `json:"space,omitempty"`
 	Changed []string `json:"changed,omitempty"`
 	Diff    string   `json:"diff,omitempty"`
 	// DiffTruncated is set when Diff was clipped at developerDiffMaxBytes.
@@ -179,10 +193,36 @@ func (s *Server) executeDeveloperTool(ctx context.Context, name string, args map
 	} else if !enabled {
 		return developerToolResult{}, errors.New("the Developer Spaces feature is disabled in this installation")
 	}
+	if name == "dev_spaces" {
+		out, err := s.developerSpacesList(ctx)
+		if err != nil {
+			return developerToolResult{}, err
+		}
+		return developerToolResult{Output: out}, nil
+	}
+	// A space argument moves this call to another space attached to the
+	// conversation. Its projects are its own, so the conversation's project
+	// is not a default there.
+	ctx, primary, err := s.developerCallSpace(ctx, args)
+	if err != nil {
+		return developerToolResult{Error: err.Error()}, nil
+	}
+	if !primary {
+		defaultProject = ""
+	}
+	result, err := s.executeDeveloperSpaceTool(ctx, name, args, defaultProject)
+	if err == nil && !primary {
+		result.Space = developerSpaceFromContext(ctx)
+	}
+	return result, err
+}
+
+// executeDeveloperSpaceTool runs one dev_* tool in the space the context names.
+func (s *Server) executeDeveloperSpaceTool(ctx context.Context, name string, args map[string]any, defaultProject string) (developerToolResult, error) {
 	h, ctx, err := s.openDeveloperRuntime(ctx, false)
 	if err != nil {
 		if errors.Is(err, errDeveloperSpaceStopped) {
-			return developerToolResult{}, errors.New("your Developer Space is stopped; ask the user to start it on the Developer Spaces page")
+			return developerToolResult{}, errors.New("this Developer Space is stopped; ask the user to start it on the Developer Spaces page")
 		}
 		return developerToolResult{}, err
 	}
@@ -190,7 +230,7 @@ func (s *Server) executeDeveloperTool(ctx context.Context, name string, args map
 		return developerToolResult{}, fmt.Errorf("the computer behind the Developer Space %q is offline; ask the user to run `at machine connect` on it", h.space.Name)
 	}
 	if h.space.Status != service.DeveloperSpaceReady && !h.space.IsMachine() {
-		return developerToolResult{}, errors.New("your Developer Space is not running; ask the user to press Start on the Developer Spaces page")
+		return developerToolResult{}, fmt.Errorf("the Developer Space %q is not running; ask the user to press Start on the Developer Spaces page", h.space.Name)
 	}
 	project, err := developerToolProject(args, defaultProject)
 	if err != nil {
@@ -231,6 +271,50 @@ func (s *Server) executeDeveloperTool(ctx context.Context, name string, args map
 		result.Diff, result.DiffTruncated = s.developerChangedDiff(ctx, h, project, result.Changed)
 	}
 	return result, nil
+}
+
+// developerSpacesList answers dev_spaces: the conversation's own space and
+// the others attached to it, with where each runs and whether it is usable.
+func (s *Server) developerSpacesList(ctx context.Context) (string, error) {
+	spaces, _, err := s.developerAttachedSpaces(ctx)
+	if err != nil {
+		return "", err
+	}
+	machines := map[string]service.DeveloperMachine{}
+	if mstore, ok := s.store.(service.DeveloperMachineStorer); ok {
+		if list, err := mstore.ListDeveloperMachines(ctx); err == nil {
+			for _, m := range list {
+				machines[m.ID] = m
+			}
+		}
+	}
+	var b strings.Builder
+	for i, space := range spaces {
+		where := "container on the server"
+		state := space.Status
+		if space.ExecutionSuspended {
+			state = service.DeveloperSpaceStopped
+		}
+		if space.IsMachine() {
+			where = "the user's computer"
+			if m, ok := machines[space.MachineID]; ok {
+				where = fmt.Sprintf("the user's computer %q (%s/%s)", m.Name, m.OS, m.Arch)
+			}
+			state = "offline"
+			if s.developerMachines != nil && s.developerMachines.Online(space.MachineID) {
+				state = "online"
+			}
+		}
+		role := ""
+		if i == 0 {
+			role = ", this conversation's space (used when space is omitted)"
+		}
+		fmt.Fprintf(&b, "%s\tid %s, %s, %s%s\n", space.Name, space.ID, where, state, role)
+	}
+	if len(spaces) == 1 {
+		b.WriteString("No other spaces are attached; the user can attach more (the chat's Developer Space tab, or Spaces in a channel).\n")
+	}
+	return b.String(), nil
 }
 
 // runDeveloperContainerTool covers the file, search, Git read and shell tools.
@@ -772,9 +856,10 @@ func developerResultStoredText(result developerToolResult) string {
 		}
 		meta, _ := json.Marshal(struct {
 			Project   string   `json:"project"`
+			Space     string   `json:"space,omitempty"`
 			Changed   []string `json:"changed"`
 			Truncated bool     `json:"truncated"`
-		}{result.Project, changed, result.DiffTruncated})
+		}{result.Project, result.Space, changed, result.DiffTruncated})
 		text += "\n\n<at-developer-diff>\n" + string(meta) + "\n" + result.Diff + "\n</at-developer-diff>"
 	}
 	return text
@@ -803,7 +888,7 @@ func developerToolsPromptFor(project, spaceLabel string, shell bool) string {
 		environment = spaceLabel
 	}
 	return "You have Developer Space tools (dev_*). They work in " + environment + ", currently on " + where +
-		"; pass project to address another one, and use dev_projects to list them. Use dev_clone to bring a Git repository in, " +
+		"; pass project to address another one, and use dev_projects to list them. When the user attached more spaces (other containers or computers), dev_spaces lists them and the space argument runs a tool there; each space has its own projects. Use dev_clone to bring a Git repository in, " +
 		"dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, dev_lsp to check a change for errors or follow definitions and references, and dev_git_commit to commit. " +
 		"Commits are made as the user. Tools named dev_mcp_<server>__<tool> belong to MCP servers the user runs inside the space. " + commands +
 		" Pushing is not a tool: when work is ready, tell the user to push it from the Developer Spaces page."

@@ -3,7 +3,25 @@
 // test can check without a browser: which calls ask first, what a standing
 // approval covers, and how a stored result carries its diff.
 
-import type { DeveloperInstructions, DeveloperToolResult } from '../api/developer-spaces';
+import type { DeveloperInstructions, DeveloperSpace, DeveloperToolResult } from '../api/developer-spaces';
+
+/**
+ * The further spaces a conversation attaches next to its own: deduplicated,
+ * never the primary space itself (`''` means the default space), and only
+ * spaces that still exist once the list is known.
+ */
+export function attachedDeveloperSpaces(ids: readonly string[], primary: string, spaces: readonly Pick<DeveloperSpace, 'id' | 'is_default'>[]): string[] {
+  const primaryId = primary || spaces.find(s => s.is_default)?.id || '';
+  const known = new Set(spaces.map(s => s.id));
+  const out: string[] = [];
+  for (const raw of ids) {
+    const id = raw.trim();
+    if (!id || id === primaryId || out.includes(id)) continue;
+    if (spaces.length && !known.has(id)) continue;
+    out.push(id);
+  }
+  return out;
+}
 
 /**
  * A standing approval for one conversation: `<first word> *` for a command
@@ -111,6 +129,8 @@ export interface DeveloperResultView {
   /** What the model saw, without the diff block. */
   text: string;
   project: string;
+  /** Set when the call ran in another attached space than the chat's own. */
+  space: string;
   changed: string[];
   diff: string;
   truncated: boolean;
@@ -124,7 +144,7 @@ export interface DeveloperResultView {
 export function developerResultText(result: DeveloperToolResult): string {
   let text = result.error ? `Error: ${result.error}${result.output?.trim() ? `\n${result.output}` : ''}` : (result.output?.trim() ? result.output : '(no output)');
   if (result.changed?.length || result.diff) {
-    const meta = JSON.stringify({ project: result.project ?? '', changed: result.changed ?? [], truncated: !!result.diff_truncated });
+    const meta = JSON.stringify({ project: result.project ?? '', ...(result.space ? { space: result.space } : {}), changed: result.changed ?? [], truncated: !!result.diff_truncated });
     text += `${DIFF_OPEN}${meta}\n${result.diff ?? ''}${DIFF_CLOSE}`;
   }
   return text;
@@ -134,14 +154,15 @@ export function developerResultText(result: DeveloperToolResult): string {
 export function parseDeveloperResult(stored: string): DeveloperResultView {
   const open = stored.lastIndexOf(DIFF_OPEN);
   const close = stored.lastIndexOf(DIFF_CLOSE);
-  if (open < 0 || close < open) return { text: stored, project: '', changed: [], diff: '', truncated: false };
+  if (open < 0 || close < open) return { text: stored, project: '', space: '', changed: [], diff: '', truncated: false };
   const body = stored.slice(open + DIFF_OPEN.length, close);
   const newline = body.indexOf('\n');
-  let meta: { project?: unknown; changed?: unknown; truncated?: unknown } = {};
+  let meta: { project?: unknown; space?: unknown; changed?: unknown; truncated?: unknown } = {};
   try { meta = JSON.parse(newline < 0 ? body : body.slice(0, newline)); } catch { /* shown as plain text */ }
   return {
     text: stored.slice(0, open),
     project: typeof meta.project === 'string' ? meta.project : '',
+    space: typeof meta.space === 'string' ? meta.space : '',
     changed: Array.isArray(meta.changed) ? meta.changed.filter((p): p is string => typeof p === 'string') : [],
     diff: newline < 0 ? '' : body.slice(newline + 1),
     truncated: meta.truncated === true,
@@ -162,6 +183,7 @@ export function developerSystemPrompt(project: string, environment = ''): string
   const where = project ? `the project "${project}" (/workspace/${project})` : 'the whole space (/workspace)';
   return `You have Developer Space tools (dev_*). They work in ${environment || 'the user\'s own persistent Linux container'}, ` +
     `currently on ${where}; pass project to address another one, and use dev_projects to list them. ` +
+    'When the user attached more spaces (other containers or computers), dev_spaces lists them and the space argument runs a tool there; each space has its own projects. ' +
     'Use dev_clone to bring a Git repository in, dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, ' +
     'dev_lsp to check a change for errors or follow definitions and references, and dev_git_commit to commit. Commits are made as the user. Tools named dev_mcp_<server>__<tool> belong to MCP servers the user runs inside the space. The user approves each dev_bash command. ' +
     'dev_bash works like a terminal kept for this conversation: the directory and exported variables carry over between calls, so cd once and do not repeat it in every command; pass session for a separate tab. ' +

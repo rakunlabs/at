@@ -359,3 +359,14 @@ export async function getChannelDirectory(): Promise<{ self: string; entries: Ch
   const res = await api.get<{ self: string; entries: ChannelDirectoryEntry[] }>('/channels/directory');
   return { self: res.data.self, entries: res.data.entries || [] };
 }
+
+/** Your own Developer Spaces for agent runs in a channel ('' = your default space). */
+export interface ChannelDeveloperSpaces { space: string; spaces: string[] }
+
+export async function getChannelDeveloperSpaces(id: string): Promise<ChannelDeveloperSpaces> {
+  return (await api.get<ChannelDeveloperSpaces>(`/channels/${id}/developer-spaces`)).data;
+}
+
+export async function saveChannelDeveloperSpaces(id: string, value: ChannelDeveloperSpaces): Promise<ChannelDeveloperSpaces> {
+  return (await api.put<ChannelDeveloperSpaces>(`/channels/${id}/developer-spaces`, value)).data;
+}

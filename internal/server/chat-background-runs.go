@@ -60,7 +60,9 @@ type chatRunSetup struct {
 	DeveloperTools   bool   `json:"developer_tools"`
 	DeveloperProject string `json:"developer_project"`
 	// DeveloperSpace is the conversation's space; empty is the default one.
-	DeveloperSpace     string   `json:"developer_space"`
+	DeveloperSpace string `json:"developer_space"`
+	// DeveloperSpaces are further spaces the conversation attached.
+	DeveloperSpaces    []string `json:"developer_spaces"`
 	DeveloperMode      string   `json:"developer_mode"`
 	DeveloperApprovals []string `json:"developer_approvals"`
 	// MaxIterations is the conversation's step budget (same as the browser loop).
@@ -384,7 +386,7 @@ func (c *chatRun) execute(ctx context.Context) error {
 	c.subagentStore, _ = s.chatSubagentStore()
 	ctx = contextWithChatMediaRefs(contextWithChatTraceID(contextWithSessionID(ctx, c.conversationID), c.traceID))
 	// Every dev_* call of this run works in the conversation's space.
-	ctx = contextWithDeveloperSpace(ctx, setup.DeveloperSpace)
+	ctx = contextWithDeveloperSpaceSet(contextWithDeveloperSpace(ctx, setup.DeveloperSpace), setup.DeveloperSpaces)
 
 	if _, _, err := c.resolveProvider(ctx); err != nil {
 		return err
@@ -1323,7 +1325,7 @@ func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, 
 				if s.channelDeveloperExec != nil {
 					exec = s.channelDeveloperExec
 				}
-				provider = withDeveloperCodeMode(provider, &codeModeDeveloper{Project: c.developerProject, Space: c.developerSpace, Mode: c.developerMode, Approvals: c.developerApprovals}, exec, s.developerMCPToolList)
+				provider = withDeveloperCodeMode(provider, &codeModeDeveloper{Project: c.developerProject, Space: c.developerSpace, Spaces: c.setup.DeveloperSpaces, Mode: c.developerMode, Approvals: c.developerApprovals}, exec, s.developerMCPToolList)
 			}
 			toolCtx = service.ContextWithCodeModeTools(toolCtx, provider)
 		}
@@ -1363,7 +1365,7 @@ func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, 
 			return "", err
 		}
 		// A clone makes that project the conversation's, as on the page.
-		if call.Name == "dev_clone" && result.Error == "" && result.Project != "" && result.Project != c.developerProject {
+		if call.Name == "dev_clone" && result.Error == "" && result.Space == "" && result.Project != "" && result.Project != c.developerProject {
 			c.developerProject = result.Project
 			c.saveDeveloperProject(ctx)
 		}

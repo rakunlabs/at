@@ -46,8 +46,8 @@ test('commands a run left for approval are rebuilt from the transcript', () => {
     { role: 'tool', tool_call_id: 'r1', content: 'ok' },
   ];
   assert.deepEqual(background.pendingStoredApprovals(messages), [
-    { toolCallId: 'b1', name: 'dev_bash', command: 'go test ./...', project: 'app' },
-    { toolCallId: 'k1', name: 'dev_bash_kill', command: 'stop background job j1', project: '' },
+    { toolCallId: 'b1', name: 'dev_bash', command: 'go test ./...', project: 'app', space: '' },
+    { toolCallId: 'k1', name: 'dev_bash_kill', command: 'stop background job j1', project: '', space: '' },
   ]);
   assert.deepEqual(background.pendingStoredApprovals([...messages, { role: 'tool', tool_call_id: 'b1', content: 'done' }]).map(a => a.toolCallId), ['k1']);
   assert.deepEqual(background.pendingStoredApprovals([...messages, { role: 'user', content: 'skip' }]), []);

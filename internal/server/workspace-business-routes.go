@@ -316,6 +316,8 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"PUT", "/channels/settings", "workspace.read", "", ""},
 		{"GET", "/channels/{id}", "workspace.read", "", ""},
 		{"PATCH", "/channels/{id}", "workspace.read", "", ""},
+		{"GET", "/channels/{id}/developer-spaces", "workspace.read", "", ""},
+		{"PUT", "/channels/{id}/developer-spaces", "workspace.read", "", ""},
 		{"GET", "/channels/{id}/notes", "workspace.read", "", ""},
 		{"PUT", "/channels/{id}/notes", "workspace.read", "", ""},
 		{"POST", "/channels/{id}/join", "workspace.read", "", ""},

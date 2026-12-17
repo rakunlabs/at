@@ -342,7 +342,15 @@ func (s *Server) ChatAgentToolAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	project, _ := conversation.Config["developer_project"].(string)
 	space, _ := conversation.Config["developer_space"].(string)
-	result, err := s.execChatAgentTool(contextWithDeveloperSpace(r.Context(), space), owner, id, project, req.Name, req.Arguments)
+	var spaces []string
+	if list, ok := conversation.Config["developer_spaces"].([]any); ok {
+		for _, item := range list {
+			if id, ok := item.(string); ok {
+				spaces = append(spaces, id)
+			}
+		}
+	}
+	result, err := s.execChatAgentTool(contextWithDeveloperSpaceSet(contextWithDeveloperSpace(r.Context(), space), spaces), owner, id, project, req.Name, req.Arguments)
 	out := map[string]any{"result": result}
 	if err != nil {
 		out["error"] = err.Error()

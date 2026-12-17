@@ -38,7 +38,7 @@ export function fixture() {
   let turnSkillRuns = [], skillRunProgress = {}, turnArtifacts = [], skillSystemPrompts = [], turnTraceId = '';
   let discoveredTools = [{ type: 'function', function: { name: 'test', parameters: {} } }], toolSourceMap = { test: { type: 'frontend' } };
   let activeTool = null, contextTokens = 0, completionTokens = 0, totalTokens = 0, confirmClear = false;
-  let chatRecording = false, chatTranscribing = false, voiceContext = 0, todos = [], pendingQuestion = null, pendingDeveloperApproval = null, developerProject = "", developerSpace = "", developerApprovals = [], developerMode = "ask";
+  let chatRecording = false, chatTranscribing = false, voiceContext = 0, todos = [], pendingQuestion = null, pendingDeveloperApproval = null, developerProject = "", developerSpace = "", developerExtraSpaces = [], developerApprovals = [], developerMode = "ask";
   let pendingArtifactEdits = [], openArtifactId = '', branches = [], editingIndex = -1;
   const artifactEditPreamble = edits => edits.length ? edits.map(e => '[edit ' + e.id + ']').join('') + '\\n' : '';
   let createImpl = async input => ({ id: 'created', ...input }), streamImpl, toolImpl, uploadImpl = async data => data;

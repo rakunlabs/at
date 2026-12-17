@@ -539,7 +539,15 @@ type ChannelDeveloperState struct {
 	ThreadRootID string   `json:"thread_root_id"`
 	Project      string   `json:"project"`
 	Approvals    []string `json:"approvals"`
+	// Space and Spaces come from the person's channel-level row: the
+	// Developer Space the tools default to ('' = their default space) and
+	// further spaces the model may address with the space argument.
+	Space  string   `json:"space"`
+	Spaces []string `json:"spaces"`
 }
+
+// ChannelDeveloperMaxSpaces bounds the attached spaces of one channel.
+const ChannelDeveloperMaxSpaces = 16
 
 // ChannelDeveloperMaxApprovals bounds the standing grants of one thread.
 const ChannelDeveloperMaxApprovals = 32
@@ -552,6 +560,9 @@ type ChannelDeveloperStorer interface {
 	SetChannelDeveloperProject(ctx context.Context, channelID, threadRootID, project string) error
 	// AddChannelDeveloperApproval adds one standing grant (idempotent, bounded).
 	AddChannelDeveloperApproval(ctx context.Context, channelID, threadRootID, grant string) error
+	// SetChannelDeveloperSpaces records the caller's spaces for the channel.
+	// The server checks that they are the caller's own.
+	SetChannelDeveloperSpaces(ctx context.Context, channelID, space string, spaces []string) error
 }
 
 // ChannelInboxItem is something waiting for the caller: an approval, a

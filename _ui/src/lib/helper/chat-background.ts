@@ -29,6 +29,8 @@ export interface StoredApproval {
   name: string;
   command: string;
   project: string;
+  /** The other attached space the command runs in ('' = the chat's own). */
+  space: string;
 }
 
 /**
@@ -50,6 +52,7 @@ export function pendingStoredApprovals(messages: TranscriptMessage[]): StoredApp
         name: c.function.name,
         command: c.function.name === 'dev_bash_kill' ? `stop background job ${String(args.job_id ?? '')}` : String(args.command ?? ''),
         project: typeof args.project === 'string' ? args.project : '',
+        space: typeof args.space === 'string' ? args.space : '',
       };
     });
   }

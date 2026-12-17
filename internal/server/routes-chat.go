@@ -151,6 +151,8 @@ func (s *Server) registerChannelRoutes(api *ada.Mux) {
 	api.PUT("/v1/channels/settings", s.ChannelSettingsAPI)
 	api.GET("/v1/channels/{id}", s.GetChannelAPI)
 	api.PATCH("/v1/channels/{id}", s.UpdateChannelAPI)
+	api.GET("/v1/channels/{id}/developer-spaces", s.ChannelDeveloperSpacesAPI)
+	api.PUT("/v1/channels/{id}/developer-spaces", s.ChannelDeveloperSpacesAPI)
 	api.GET("/v1/channels/{id}/notes", s.GetChannelNotesAPI)
 	api.PUT("/v1/channels/{id}/notes", s.SaveChannelNotesAPI)
 	api.POST("/v1/channels/{id}/join", s.JoinChannelAPI)

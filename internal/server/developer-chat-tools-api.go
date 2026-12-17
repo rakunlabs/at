@@ -22,7 +22,10 @@ func (s *Server) DeveloperToolListAPI(w http.ResponseWriter, r *http.Request) {
 	if store == nil {
 		return
 	}
-	ctx := contextWithDeveloperSpace(r.Context(), developerSpaceFromRequest(r))
+	// ?spaces= (comma separated) are the conversation's attached spaces:
+	// their MCP servers join the list.
+	ctx := contextWithDeveloperSpaceSet(contextWithDeveloperSpace(r.Context(), developerSpaceFromRequest(r)),
+		strings.Split(r.URL.Query().Get("spaces"), ","))
 	*r = *r.WithContext(ctx)
 	space, err := resolveDeveloperSpace(ctx, store)
 	if err != nil {
@@ -50,7 +53,7 @@ func (s *Server) DeveloperToolListAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	// The space's MCP servers: their tools join the list, and a server that
 	// could not start is reported so the page can show why.
-	if len(space.Config.MCPServers) > 0 {
+	if len(space.Config.MCPServers) > 0 || len(developerSpaceSetFromContext(ctx)) > 0 {
 		mcpTools, mcpServers := s.developerMCPToolsFor(ctx)
 		for _, tool := range mcpTools {
 			tools = append(tools, map[string]any{
@@ -71,9 +74,12 @@ type developerToolCallRequest struct {
 	// argument wins over it.
 	Project string `json:"project"`
 	// Space is the conversation's Developer Space; empty is the default.
-	Space     string `json:"space"`
-	TraceID   string `json:"trace_id"`
-	SessionID string `json:"session_id"`
+	Space string `json:"space"`
+	// Spaces are the other spaces the conversation attached; the model
+	// addresses them with the tools' space argument.
+	Spaces    []string `json:"spaces,omitempty"`
+	TraceID   string   `json:"trace_id"`
+	SessionID string   `json:"session_id"`
 }
 
 // DeveloperToolCallAPI handles POST /api/v1/developer-space/tools/call: one
@@ -98,7 +104,7 @@ func (s *Server) DeveloperToolCallAPI(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	// The conversation's ID keeps its dev_bash terminals apart from other
 	// conversations' (developerShellScope).
-	ctx := contextWithDeveloperSpace(r.Context(), req.Space)
+	ctx := contextWithDeveloperSpaceSet(contextWithDeveloperSpace(r.Context(), req.Space), req.Spaces)
 	if id := strings.TrimSpace(req.SessionID); id != "" {
 		ctx = contextWithSessionID(ctx, id)
 	}
@@ -129,7 +135,7 @@ func (s *Server) recordDeveloperToolObservation(r *http.Request, req developerTo
 		id: ulid.Make().String(), source: "chat", endpoint: r.URL.Path, obsType: service.ObservationTool,
 		name: req.Name, traceID: req.TraceID, sessionID: req.SessionID,
 		input: string(input), output: developerToolResultText(result), latencyMs: elapsed.Milliseconds(), status: "success",
-		metadata: map[string]any{"origin": "developer_space", "project": result.Project, "changed": result.Changed},
+		metadata: map[string]any{"origin": "developer_space", "project": result.Project, "space": result.Space, "changed": result.Changed},
 	}
 	if result.Error != "" {
 		params.status, params.level, params.errMsg = "error", service.ObservationLevelError, result.Error

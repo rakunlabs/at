@@ -40,12 +40,29 @@ func (p *Postgres) GetChannelDeveloperState(ctx context.Context, channelID, thre
 	if err != nil {
 		return nil, err
 	}
-	out := &service.ChannelDeveloperState{ChannelID: channelID, ThreadRootID: threadRootID, Approvals: []string{}}
+	out := &service.ChannelDeveloperState{ChannelID: channelID, ThreadRootID: threadRootID, Approvals: []string{}, Spaces: []string{}}
+	var spaces struct {
+		Space  string `db:"space"`
+		Spaces string `db:"spaces"`
+	}
+	found, err := p.goqu.From(p.tableChannelDeveloperState()).Select("space", "spaces").Where(goqu.Ex{
+		"workspace_id": a.WorkspaceID, "channel_id": channelID, "thread_root_id": "", "user_id": a.UserID,
+	}).ScanStructContext(ctx, &spaces)
+	if err != nil {
+		return nil, fmt.Errorf("get channel developer spaces: %w", err)
+	}
+	if found {
+		out.Space = spaces.Space
+		_ = json.Unmarshal([]byte(spaces.Spaces), &out.Spaces)
+		if out.Spaces == nil {
+			out.Spaces = []string{}
+		}
+	}
 	var row struct {
 		Project   string `db:"project"`
 		Approvals string `db:"approvals"`
 	}
-	found, err := p.goqu.From(p.tableChannelDeveloperState()).Select("project", "approvals").Where(goqu.Ex{
+	found, err = p.goqu.From(p.tableChannelDeveloperState()).Select("project", "approvals").Where(goqu.Ex{
 		"workspace_id": a.WorkspaceID, "channel_id": channelID, "thread_root_id": threadRootID, "user_id": a.UserID,
 	}).ScanStructContext(ctx, &row)
 	if err != nil {
@@ -130,4 +147,36 @@ func (p *Postgres) AddChannelDeveloperApproval(ctx context.Context, channelID, t
 			s.Approvals = s.Approvals[over:]
 		}
 	})
+}
+
+func (p *Postgres) SetChannelDeveloperSpaces(ctx context.Context, channelID, space string, spaces []string) error {
+	if len(space) > 64 || len(spaces) > service.ChannelDeveloperMaxSpaces {
+		return service.ChannelInvalid("too many Developer Spaces")
+	}
+	clean := []string{}
+	for _, id := range spaces {
+		if id == "" || len(id) > 64 || id == space || slices.Contains(clean, id) {
+			continue
+		}
+		clean = append(clean, id)
+	}
+	encoded, err := json.Marshal(clean)
+	if err != nil {
+		return err
+	}
+	a, err := p.channelDeveloperActor(ctx, channelID)
+	if err != nil {
+		return err
+	}
+	record := goqu.Record{
+		"workspace_id": a.WorkspaceID, "channel_id": channelID, "thread_root_id": "", "user_id": a.UserID,
+		"space": space, "spaces": string(encoded),
+	}
+	if _, err := p.goqu.Insert(p.tableChannelDeveloperState()).Rows(record).OnConflict(goqu.DoUpdate(
+		"channel_id, thread_root_id, user_id",
+		goqu.Record{"space": space, "spaces": string(encoded), "updated_at": goqu.L("clock_timestamp()")},
+	)).Executor().ExecContext(ctx); err != nil {
+		return fmt.Errorf("save channel developer spaces: %w", err)
+	}
+	return nil
 }

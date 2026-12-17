@@ -19,7 +19,9 @@ import (
 type codeModeDeveloper struct {
 	Project string `json:"project"`
 	// Space is the conversation's Developer Space; empty is the default.
-	Space     string   `json:"space,omitempty"`
+	Space string `json:"space,omitempty"`
+	// Spaces are the other spaces attached to the conversation.
+	Spaces    []string `json:"spaces,omitempty"`
 	Mode      string   `json:"mode"`
 	Approvals []string `json:"approvals,omitempty"`
 }
@@ -58,7 +60,7 @@ func withDeveloperCodeMode(inner service.CodeModeProvider, developer *codeModeDe
 		}
 		// The space's own MCP servers are callable from scripts too.
 		if listMCP != nil {
-			for _, tool := range listMCP(contextWithDeveloperSpace(ctx, developer.Space)) {
+			for _, tool := range listMCP(contextWithDeveloperSpaceSet(contextWithDeveloperSpace(ctx, developer.Space), developer.Spaces)) {
 				if !seen[tool.Name] {
 					out.Tools = append(out.Tools, tool)
 				}
@@ -78,7 +80,7 @@ func withDeveloperCodeMode(inner service.CodeModeProvider, developer *codeModeDe
 			if developerCallNeedsApproval(name, args, developer.Approvals, mode) {
 				return "", fmt.Errorf("%s needs the user's approval in this conversation's mode; call it directly instead of from code_execute", name)
 			}
-			result, err := exec(contextWithDeveloperSpace(ctx, developer.Space), name, args, developer.Project)
+			result, err := exec(contextWithDeveloperSpaceSet(contextWithDeveloperSpace(ctx, developer.Space), developer.Spaces), name, args, developer.Project)
 			if err != nil {
 				return "", err
 			}
