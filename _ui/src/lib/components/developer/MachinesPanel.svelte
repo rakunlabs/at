@@ -12,9 +12,13 @@
     onclose: () => void;
     /** Called when the list changes, so the space picker can refresh. */
     onchange?: (machines: DeveloperMachine[]) => void;
+    /** Opens (or creates) a space on a paired computer. */
+    onuse?: (machine: DeveloperMachine) => void;
+    /** Label of the use button for a computer ("Open space" when one exists). */
+    uselabel?: (machine: DeveloperMachine) => string;
   }
 
-  let { onclose, onchange }: Props = $props();
+  let { onclose, onchange, onuse, uselabel }: Props = $props();
 
   let machines = $state<DeveloperMachine[]>([]);
   let loading = $state(true);
@@ -126,6 +130,9 @@
             </span>
             {#if m.default_root}<code class="truncate font-mono text-dark-text-faint" title="Shared folder">{m.default_root}</code>{/if}
             <span class="flex-1"></span>
+            {#if m.paired && onuse}
+              <button type="button" onclick={() => onuse(m)} class="inline-flex items-center gap-1 bg-accent px-2 py-0.5 text-dark-base hover:bg-dark-highest" title="Work in a space on this computer">{uselabel?.(m) || 'Create space'}</button>
+            {/if}
             <button type="button" onclick={() => pairAgain(m)} class="inline-flex items-center gap-1 px-1.5 py-0.5 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title="New pairing command (e.g. after reinstalling)"><RefreshCw size={12} /> Pair again</button>
             <button type="button" onclick={() => remove(m)} class="p-1 text-dark-text-muted hover:text-red-300 hover:bg-dark-elevated" aria-label={`Remove ${m.name}`}><Trash2 size={13} /></button>
           </li>
@@ -145,7 +152,7 @@
             <button type="button" onclick={() => copy(c.command)} class="p-1 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" aria-label={`Copy: ${c.label}`}><Copy size={13} /></button>
           </div>
         {/each}
-        <p class="mt-2 text-dark-text-muted">Later runs need only <code class="font-mono">at machine connect</code>. Commands the agents run there execute as the account running it — keep the approval mode in Chats in mind.</p>
+        <p class="mt-2 text-dark-text-muted">Once it shows online, press <strong>Create space</strong> on its row to work on it. Later runs need only <code class="font-mono">at machine connect</code>. Commands the agents run there execute as the account running it — keep the approval mode in Chats in mind.</p>
       </div>
     {/if}
 

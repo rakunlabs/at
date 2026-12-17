@@ -224,6 +224,18 @@
     }
   }
 
+  /** Switches to the computer's space, or opens the New space form for it. */
+  async function useMachine(m: DeveloperMachine) {
+    machinesOpen = false;
+    const existing = spaces.find(s => s.kind === 'machine' && s.machine_id === m.id);
+    if (existing) {
+      await switchSpace(existing.id);
+      return;
+    }
+    newSpace = { name: m.name, kind: 'machine', machineId: m.id, root: '' };
+    newSpaceOpen = true;
+  }
+
   async function renameSpace() {
     if (!space) return;
     const name = prompt('Name of this space', space.name)?.trim();
@@ -1073,7 +1085,8 @@
   </div>
 
   {#if machinesOpen}
-    <MachinesPanel onclose={() => (machinesOpen = false)} onchange={list => (machines = list)} />
+    <MachinesPanel onclose={() => (machinesOpen = false)} onchange={list => (machines = list)} onuse={useMachine}
+      uselabel={m => (spaces.some(s => s.kind === 'machine' && s.machine_id === m.id) ? 'Open space' : 'Create space')} />
   {/if}
 
   {#if newSpaceOpen}
@@ -1128,7 +1141,18 @@
   {/if}
 
   {#if space?.runtime?.notice && !(isMachine && space.runtime.unavailable)}
-    <p class="border-b border-dark-border px-3 py-2 text-xs text-dark-text-secondary">{space.runtime.notice}{#if space.runtime.unavailable} <a href="#/docs?g=developer-computers" class="underline underline-offset-2 hover:text-dark-text">Connect your computer instead</a>.{/if}</p>
+    <p class="border-b border-dark-border px-3 py-2 text-xs text-dark-text-secondary">{space.runtime.notice}{#if space.runtime.unavailable}
+      {@const paired = machines.filter(m => m.paired)}
+      {#if paired.length}
+        Use one of your computers instead:
+        {#each paired as m (m.id)}
+          <button type="button" onclick={() => useMachine(m)} class="ml-1 underline underline-offset-2 hover:text-dark-text">{m.name}</button>
+        {/each}
+      {:else}
+        <button type="button" onclick={() => (machinesOpen = true)} class="underline underline-offset-2 hover:text-dark-text">Connect your computer instead</button>
+        (<a href="#/docs?g=developer-computers" class="underline underline-offset-2 hover:text-dark-text">how</a>).
+      {/if}
+    {/if}</p>
   {/if}
 
   {#if settingsOpen && space}

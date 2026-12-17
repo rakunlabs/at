@@ -132,6 +132,8 @@ Use this only for testing. Without verification, anyone who can intercept the co
 
 ### 3. Create a space on it
 
+Once the computer shows **online** under **Computers…**, press **Create space** on its row (or **Open space** if it already has one). Or create it from the space menu:
+
 1. In the space menu choose **New space**.
 2. Pick **One of my computers**, choose the computer, and optionally a **Folder** inside the shared folder (for example \`code\`; empty means the whole shared folder).
 3. Choose **Create**, then **Open**.
@@ -167,7 +169,8 @@ To keep it connected after logout or reboot, run \`at machine connect\` from you
 - **\`x509: certificate signed by unknown authority\`** — the server's certificate is not trusted on this computer. Trust its CA, or for testing use \`--insecure-skip-verify\` (see *Self-signed certificates* above).
 - **Offline in AT** — the command is not running, or the computer cannot reach the server. Tools then fail immediately with a message the model reads; start \`at machine connect\` again and press **Open**.
 - **\`sh\` not found on Windows** — install Git for Windows and reopen the terminal.
-- **"Docker is not available on this server"** on a container space — the AT server has no Docker. Use a space on your computer as described here, or ask an administrator to configure a sandbox backend under **Settings → System**.
+- **"Docker is not available on this server"** on a container space — the AT server has no Docker. That message belongs to the space you are in, which is a container space; connecting a computer does not change it. Switch to (or create) a space on your computer as described here, or ask an administrator to configure a sandbox backend under **Settings → System**.
+- **"Garbled time" or "syntax error. Last token seen: m"** — Linux has an unrelated \`at\` scheduler in \`/usr/bin/at\` that runs instead of AT's binary. Run AT's binary by its path (\`./at machine connect …\`) or rename it (for example \`at-agent\`).
 `,
   ),
   builtin(
