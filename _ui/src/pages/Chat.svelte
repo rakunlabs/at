@@ -1635,6 +1635,14 @@
             void markChatSeen(conversationId).catch(() => {});
           }
           chatActivity = next;
+          // The open conversation runs, but this page follows nothing: a run
+          // resumed after a restart this page did not see end (opened while
+          // the server was down or still waiting to resume), or one started
+          // elsewhere. Attach so it shows live instead of looking stopped.
+          const open = conversationId;
+          if (open && backgroundAvailable && !streaming && !followingResume && next.running.includes(open)) {
+            void attachBackgroundRun(open, turnLifecycle.generation());
+          }
         } catch { /* keep the last state; the next poll retries */ }
       }
     } finally {
@@ -5414,8 +5422,9 @@
    */
   let followingResume = false;
   async function followResumedRun(id: string, generation: number) {
-    if (followingResume || !backgroundRunsOn) return;
+    if (followingResume || !backgroundAvailable) return;
     followingResume = true;
+    let resumed = false;
     try {
       // The server takes a few seconds to start and resume; give up after
       // two minutes (the page then shows saved steps on the next open).
@@ -5425,8 +5434,8 @@
         let status;
         try { status = await getChatRun(id); } catch { continue; }
         if (status.run && !status.run.stale) {
-          await attachBackgroundRun(id, generation);
-          return;
+          resumed = true;
+          break;
         }
         // Reachable and nothing runs: either it finished, or it will not
         // resume. A killed process's receipt goes stale only after 60 s, and
@@ -5436,6 +5445,9 @@
     } finally {
       followingResume = false;
     }
+    // Attached outside the guard: a later restart cuts this run short too,
+    // and its follow must be able to wait for that resume in turn.
+    if (resumed) await attachBackgroundRun(id, generation);
   }
 
   /**
@@ -5580,7 +5592,18 @@
    * Opening a conversation: reattach to its live run, or wait for one that
    * runs on another replica (no replay here) and reload when it finishes.
    */
+  let attachingRun = '';
   async function attachBackgroundRun(id: string, generation: number) {
+    // One attach per conversation at a time (open, resume follow, activity poll).
+    if (attachingRun === id) return;
+    attachingRun = id;
+    try {
+      await attachBackgroundRunOnce(id, generation);
+    } finally {
+      if (attachingRun === id) attachingRun = '';
+    }
+  }
+  async function attachBackgroundRunOnce(id: string, generation: number) {
     const current = () => !disposed && conversationId === id && turnLifecycle.generation() === generation;
     let status;
     try { status = await getChatRun(id); } catch { offerStoredQuestion(); return; }
@@ -5592,17 +5615,24 @@
     streaming = true;
     if (status.stream_id) {
       let continueQueue = true;
+      let cutShort = false;
       try {
         await followBackgroundRun(id, { streamId: status.stream_id });
       } catch (e) {
         continueQueue = backgroundInterrupted;
-        if (current() && !(e instanceof ChatRunError && e.cancelled) && (e as Error).name !== 'AbortError') addToast((e as Error).message, 'warn');
+        // Not a Stop and not this page detaching: a restart (deploy) or a
+        // lost connection ended the stream. The server resumes the run.
+        cutShort = !(e instanceof ChatRunError && e.cancelled) && (e as Error).name !== 'AbortError';
+        if (current() && cutShort) addToast((e as Error).message, 'warn');
       }
       backgroundInterrupted = false;
       if (!current()) return;
       streaming = false;
       await refreshAfterRun(id);
       if (continueQueue) sendQueuedNow();
+      // A run this page reattached to (opened later, or resumed after an
+      // earlier restart) is followed into its resume like one it started.
+      if (cutShort && current()) void followResumedRun(id, generation);
       return;
     }
     backgroundRunActive = true;
