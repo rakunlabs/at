@@ -22,17 +22,89 @@ export async function dispatchChatTool<Source extends { type: string }>(
 
 /**
  * What a `code_execute` script may call from Chats: the turn's server-side
- * built-ins and MCP sets. Browser-side tools (local MCP, extensions, Chat
- * tools) cannot run inside a server script, so they are left out.
+ * built-ins and MCP sets, plus the browser tools (local MCP servers,
+ * extensions), which the script reaches through this page: the page serves
+ * their calls (serveClientToolCalls) while the script runs.
  */
-export function codeModeSelection(sources: Record<string, { type: string; mcpSetName?: string }>): { builtin_tools: string[]; mcp_sets: string[] } {
+export function codeModeSelection(sources: Record<string, CodeModeSource>, clientId = ''): CodeModeSelectionShape {
   const builtins = new Set<string>();
   const sets = new Set<string>();
+  const client: ClientToolShape[] = [];
   for (const [name, source] of Object.entries(sources)) {
     if (source.type === 'builtin' && name !== 'code_execute') builtins.add(name);
     if (source.type === 'mcpset' && source.mcpSetName) sets.add(source.mcpSetName);
+    if ((source.type === 'local' || source.type === 'extension') && clientId) {
+      client.push({ name, ...(source.description ? { description: source.description } : {}), ...(source.parameters ? { input_schema: source.parameters } : {}) });
+    }
   }
-  return { builtin_tools: [...builtins].sort(), mcp_sets: [...sets].sort() };
+  const out: CodeModeSelectionShape = { builtin_tools: [...builtins].sort(), mcp_sets: [...sets].sort() };
+  if (client.length > 0) out.client = { id: clientId, tools: client.sort((a, b) => a.name.localeCompare(b.name)) };
+  return out;
+}
+
+interface CodeModeSource { type: string; mcpSetName?: string; description?: string; parameters?: Record<string, any> }
+interface ClientToolShape { name: string; description?: string; input_schema?: Record<string, any> }
+interface CodeModeSelectionShape { builtin_tools: string[]; mcp_sets: string[]; client?: { id: string; tools: ClientToolShape[] } }
+
+/** Whether a turn's sources include browser tools a script could call. */
+export function hasClientTools(sources: Record<string, { type: string }>): boolean {
+  return Object.values(sources).some(s => s.type === 'local' || s.type === 'extension');
+}
+
+/**
+ * A fresh ID naming one code_execute call's page channel. crypto.randomUUID
+ * exists only in secure contexts, so plain-HTTP pages use getRandomValues.
+ */
+export function codeModeClientId(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export interface ServedClientCall { id: string; name: string; arguments: Record<string, any> }
+
+/**
+ * Serve the browser tool calls of one running code_execute script until
+ * `signal` aborts: long-poll the server, run each call in the page and post
+ * its result. `run` returns the tool's text; a text starting with `Error: `
+ * (how Chats reports tool failures) is posted as an error.
+ */
+export async function serveClientToolCalls(opts: {
+  list: (signal: AbortSignal) => Promise<ServedClientCall[]>;
+  run: (call: ServedClientCall) => Promise<string>;
+  answer: (id: string, answer: { result?: string; error?: string }) => Promise<void>;
+  signal: AbortSignal;
+  retryDelayMs?: number;
+}): Promise<void> {
+  const handled = new Set<string>();
+  const wait = (ms: number) => new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, ms);
+    opts.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+  while (!opts.signal.aborted) {
+    let calls: ServedClientCall[];
+    try {
+      calls = await opts.list(opts.signal);
+    } catch {
+      if (opts.signal.aborted) return;
+      await wait(opts.retryDelayMs ?? 1000);
+      continue;
+    }
+    for (const call of calls) {
+      if (handled.has(call.id)) continue;
+      handled.add(call.id);
+      void (async () => {
+        let answer: { result?: string; error?: string };
+        try {
+          const text = await opts.run(call);
+          answer = text.startsWith('Error: ') ? { error: text.slice('Error: '.length) } : { result: text };
+        } catch (e: any) {
+          answer = { error: e?.message || 'browser tool failed' };
+        }
+        try { await opts.answer(call.id, answer); } catch { /* the script has ended */ }
+      })();
+    }
+  }
 }
 
 /** The code_execute definition offered when MCP tools sit behind it. */

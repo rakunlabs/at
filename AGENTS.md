@@ -4581,6 +4581,22 @@ and are settled back on the script goroutine. Nested calls are traced as
 `tool` observations under the `code_execute` call when a trace parent exists.
 Regression: `internal/server/builtin-tools-code-mode_test.go`.
 
+**Browser tools in Chats scripts** (`code-mode-client-tools.go`). Local MCP
+servers and extensions are dialled only by the page, so a Chats
+`code_execute` call may send `code_mode.client` (`{id, tools}`: a fresh ID
+and the page's browser tools). A script calling one parks it in
+`clientToolBroker` (in memory, per replica, owned by account, workspace and
+that ID); the page long-polls `GET /api/v1/mcp/client-tool-calls?client=&wait=`
+while the call runs, executes the tool exactly like a direct call (per-device
+approval, 64 KiB clip, observation) and answers with
+`POST …/client-tool-calls/{id}` (`{result}` or `{error}`, ≤256 KiB). Both
+`models.use`, feature `builtin_tools`; foreign calls read as 404. A call not
+picked up within 30s fails (page gone); the script's own context bounds the
+rest. Browser tools never shadow server tools. In MCP code mode the page
+hides local MCP tools behind `code_execute` like set tools; extensions stay
+listed. Background runs have no page and offer neither. Regressions:
+`TestClientCodeModeTools`, `_ui/tests/mcp-feature-tools.test.mjs`.
+
 **MCP code mode** (`mcp_code_mode`, OpenCode's default for MCP): an agent
 (`AgentConfig.MCPCodeMode`, Agents → MCP Servers checkbox) or a Chats setup
 (`ChatWorkbenchSetup.MCPCodeMode`, workbench → MCP checkbox, on unless explicitly `false`; stored with the

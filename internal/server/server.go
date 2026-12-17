@@ -284,6 +284,8 @@ type Server struct {
 	channelPush *channelPusher
 	// Questions MCP servers asked the person (elicitation), waiting for answers.
 	elicitations *elicitationBroker
+	// Browser tool calls of code_execute scripts, waiting for the Chats page.
+	clientTools *clientToolBroker
 	// MCP client sessions of the gateway endpoint, for elicitation relay.
 	gatewayMCP *gatewayMCPSessions
 	// mrtr holds modern (2026-07-28) tools/call runs waiting for input.
@@ -663,6 +665,7 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 		channelHub:       newChannelHub(),
 		channelPush:      newChannelPusher(),
 		elicitations:     newElicitationBroker(),
+		clientTools:      newClientToolBroker(),
 		gatewayMCP:       newGatewayMCPSessions(),
 		cluster:          cl,
 		version:          version,
@@ -1530,6 +1533,8 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	apiGroup.POST("/v1/mcp/set-tools/{name}/prompt", s.GetMCPSetPromptAPI)
 	apiGroup.GET("/v1/mcp/elicitations", s.ListMCPElicitationsAPI)
 	apiGroup.POST("/v1/mcp/elicitations/{id}", s.AnswerMCPElicitationAPI)
+	apiGroup.GET("/v1/mcp/client-tool-calls", s.ListClientToolCallsAPI)
+	apiGroup.POST("/v1/mcp/client-tool-calls/{id}", s.AnswerClientToolCallAPI)
 
 	// MCP templates (store)
 	apiGroup.GET("/v1/mcp-templates", s.ListMCPTemplatesAPI)

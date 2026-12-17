@@ -26,14 +26,14 @@
   import { attachableFile } from '@/lib/helper/image-resize';
   import { createCacheWarmer, WARM_PROMPT } from '@/lib/helper/cache-warmer';
   import { acceptAttribute, attachmentModality, attachmentPart, attachmentRefusal, contentModalities, type InputModality, type PendingAttachment } from '@/lib/helper/attachments';
-  import { listBuiltinTools, callBuiltinTool, runSkill, waitSkillRun, type BuiltinToolDef, type CodeModeSelection, type SkillRunStatus, type SkillRunArtifact } from '@/lib/api/mcp';
+  import { listBuiltinTools, callBuiltinTool, listClientToolCalls, answerClientToolCall, runSkill, waitSkillRun, type BuiltinToolDef, type CodeModeSelection, type SkillRunStatus, type SkillRunArtifact } from '@/lib/api/mcp';
   import BuiltinToolPicker from '@/lib/components/BuiltinToolPicker.svelte';
   import { builtinDisabledBy } from '@/lib/helper/builtin-tools';
   import { CHAT_DEFAULT_MAX_ITERATIONS, CHAT_MAX_ITERATIONS_CEILING, effectiveMaxIterations, maxIterationsFromInput, maxIterationsInput, isChatTodoTool, initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, workbenchSetupsEqual, type WorkbenchSetup } from '@/lib/helper/chat-tool-selections';
   import { createDebouncedSave } from '@/lib/helper/debounced-save';
   import { createChatTurnLifecycle, runChatIterations, type ChatTurn } from '@/lib/helper/chat-turn';
   import { ESC_CONFIRM_MS, INTERRUPTED_TOOL_RESULT, escapeConfirms, isEmptyAssistant, queuedMessage, queuedPreview, takeQueued, unansweredToolCalls, userMessageContent, type QueuedChatMessage } from '@/lib/helper/chat-queue';
-  import { CODE_EXECUTE_TOOL, MCP_FEATURE_TOOLS, codeModeSelection, dispatchChatTool, mcpCodeModePrompt } from '@/lib/helper/chat-tools';
+  import { CODE_EXECUTE_TOOL, MCP_FEATURE_TOOLS, codeModeClientId, codeModeSelection, dispatchChatTool, hasClientTools, mcpCodeModePrompt, serveClientToolCalls } from '@/lib/helper/chat-tools';
   import { CHAT_AGENTS_PROMPT, EMPTY_ACTIVITY, callChatAgentTool, chatAgentToolDefinitions, claimChatInbox, getChatActivity, listChatQueue, markChatSeen, queueChatMessage, unqueueChatMessage, type ChatActivity, type ChatQueuedMessage } from '@/lib/api/chat-agents';
   import { estimateTokens, estimateToolTokens, formatTokens } from '@/lib/helper/tool-tokens';
   import { PastedText } from '@/lib/helper/paste-collapse';
@@ -204,6 +204,9 @@
      */
     extensionId?: string;
     extensionToolName?: string;
+    /** Browser tools (local, extension): their definition, for code_execute scripts. */
+    description?: string;
+    parameters?: Record<string, any>;
   }
 
   interface TurnContext extends ChatTurn {
@@ -3287,26 +3290,8 @@
         newSourceMap[def.name] = { type: 'builtin' };
       }
 
-      // 4b. MCP code mode: one code_execute tool plus a catalog of names.
-      // The hidden tools keep their sources, so code_execute can reach their
-      // sets (codeModeSelection) while the model's tool list stays short.
-      if (hiddenMCPTools.length > 0) {
-        const def = builtinTools.find(t => t.name === CODE_EXECUTE_TOOL);
-        if (def && !builtinDisabledBy(def, isFeatureEnabled)) {
-          if (!newSourceMap[CODE_EXECUTE_TOOL]) {
-            newTools.push({ type: 'function', function: { name: def.name, description: def.description, parameters: def.input_schema || { type: 'object', properties: {} } } });
-            newSourceMap[def.name] = { type: 'builtin' };
-          }
-          newSkillPrompts.push(mcpCodeModePrompt(hiddenMCPTools.map(t => ({ name: t.function.name, description: t.function.description }))));
-        } else {
-          // Without code_execute the tools would be unreachable; list them.
-          newTools.push(...hiddenMCPTools);
-          if (!codeModeFallbackWarned) {
-            codeModeFallbackWarned = true;
-            addToast('MCP code mode needs the code_execute tool, which is not available here; MCP tools are listed directly.', 'warn');
-          }
-        }
-      }
+      // 4b. MCP code mode is applied at the end, once local MCP servers are
+      // discovered too (see "MCP code mode" below).
 
       // 5. Add enabled frontend tools
       for (const toolName of frontendTools) {
@@ -3371,15 +3356,16 @@
             if (version !== toolDiscoveryVersion) return;
             for (const tool of tools) {
               const exposed = localMCPToolName(tool.name, server.name, name => !!newSourceMap[name]);
-              newTools.push({
-                type: 'function',
-                function: {
-                  name: exposed,
-                  description: `${tool.description ?? ''}${tool.description ? ' ' : ''}(runs on ${server.name}, your machine)`.trim(),
-                  parameters: tool.inputSchema || { type: 'object', properties: {} },
-                },
-              });
-              newSourceMap[exposed] = { type: 'local', localServerId: server.id, localToolName: tool.name };
+              const description = `${tool.description ?? ''}${tool.description ? ' ' : ''}(runs on ${server.name}, your machine)`.trim();
+              const parameters = tool.inputSchema || { type: 'object', properties: {} };
+              newSourceMap[exposed] = { type: 'local', localServerId: server.id, localToolName: tool.name, description, parameters };
+              // In MCP code mode local servers sit behind code_execute like
+              // MCP sets; the script reaches them through this page.
+              if (selections.mcp_code_mode) {
+                hiddenMCPTools.push({ type: 'function', function: { name: exposed, description, parameters } });
+                continue;
+              }
+              newTools.push({ type: 'function', function: { name: exposed, description, parameters } });
             }
           } catch {
             // discoverLocalTools records the reason on localStatus; a local
@@ -3402,19 +3388,36 @@
             if (version !== toolDiscoveryVersion) return;
             for (const tool of tools) {
               const exposed = localMCPToolName(tool.name, ext.name, name => !!newSourceMap[name]);
-              newTools.push({
-                type: 'function',
-                function: {
-                  name: exposed,
-                  description: `${tool.description}${tool.description ? ' ' : ''}(runs in ${ext.name}, your browser)`.trim(),
-                  parameters: tool.inputSchema || { type: 'object', properties: {} },
-                },
-              });
-              newSourceMap[exposed] = { type: 'extension', extensionId: ext.id, extensionToolName: tool.name };
+              const description = `${tool.description}${tool.description ? ' ' : ''}(runs in ${ext.name}, your browser)`.trim();
+              const parameters = tool.inputSchema || { type: 'object', properties: {} };
+              newTools.push({ type: 'function', function: { name: exposed, description, parameters } });
+              newSourceMap[exposed] = { type: 'extension', extensionId: ext.id, extensionToolName: tool.name, description, parameters };
             }
           } catch {
             // discoverExtensionTools records the reason on extensionStatus; an
             // extension that stopped answering must not empty the tool list.
+          }
+        }
+      }
+
+      // MCP code mode: one code_execute tool plus a catalog of names. The
+      // hidden tools keep their sources, so code_execute reaches their sets
+      // and this page's local servers (codeModeSelection) while the model's
+      // tool list stays short. Applied last so local servers are included.
+      if (hiddenMCPTools.length > 0) {
+        const def = builtinTools.find(t => t.name === CODE_EXECUTE_TOOL);
+        if (def && !builtinDisabledBy(def, isFeatureEnabled)) {
+          if (!newSourceMap[CODE_EXECUTE_TOOL]) {
+            newTools.push({ type: 'function', function: { name: def.name, description: def.description, parameters: def.input_schema || { type: 'object', properties: {} } } });
+            newSourceMap[def.name] = { type: 'builtin' };
+          }
+          newSkillPrompts.push(mcpCodeModePrompt(hiddenMCPTools.map(t => ({ name: t.function.name, description: t.function.description }))));
+        } else {
+          // Without code_execute the tools would be unreachable; list them.
+          newTools.push(...hiddenMCPTools);
+          if (!codeModeFallbackWarned) {
+            codeModeFallbackWarned = true;
+            addToast('MCP code mode needs the code_execute tool, which is not available here; MCP tools are listed directly.', 'warn');
           }
         }
       }
@@ -3446,17 +3449,41 @@
         return text || 'Tool executed successfully (no output)';
       },
       builtin: async (_, args) => {
-        let codeMode: CodeModeSelection | undefined = tc.function.name === 'code_execute' ? codeModeSelection(turn.sources) : undefined;
+        const isCodeExecute = tc.function.name === 'code_execute';
+        let codeMode: CodeModeSelection | undefined = isCodeExecute ? codeModeSelection(turn.sources, hasClientTools(turn.sources) ? codeModeClientId() : '') : undefined;
         // dev_* tools are reachable from the script under this conversation's
         // approval mode; commands that would ask are refused there.
         if (codeMode && Object.values(turn.sources).some(s => s.type === 'developer')) {
           codeMode = { ...codeMode, developer: { project: developerProject, ...(developerSpace ? { space: developerSpace } : {}), ...(developerExtraSpaces.length ? { spaces: [...developerExtraSpaces] } : {}), mode: developerMode, approvals: [...developerApprovals] } };
         }
-        const res = await callBuiltinTool(tc.function.name, args, '', turn.traceId, turn.sessionId, turn.controller.signal, codeMode);
-        turnLifecycle.assert(turn);
-        if (res.error) return `Error: ${res.error}`;
-        noteTurnArtifacts(res.result);
-        return res.result;
+        // Browser tools the script calls are served by this page while it runs.
+        const serving = new AbortController();
+        const stopServing = () => serving.abort();
+        turn.controller.signal.addEventListener('abort', stopServing, { once: true });
+        if (codeMode?.client) {
+          const clientId = codeMode.client.id;
+          void serveClientToolCalls({
+            list: signal => listClientToolCalls(clientId, 20, signal),
+            run: async call => {
+              const source = turn.sources[call.name];
+              if (source?.type === 'local') return executeLocalTool(source, call.name, call.arguments ?? {}, turn);
+              if (source?.type === 'extension') return executeExtensionTool(source, call.name, call.arguments ?? {}, turn);
+              return `Error: ${call.name} is not a browser tool of this chat`;
+            },
+            answer: answerClientToolCall,
+            signal: serving.signal,
+          });
+        }
+        try {
+          const res = await callBuiltinTool(tc.function.name, args, '', turn.traceId, turn.sessionId, turn.controller.signal, codeMode);
+          turnLifecycle.assert(turn);
+          if (res.error) return `Error: ${res.error}`;
+          noteTurnArtifacts(res.result);
+          return res.result;
+        } finally {
+          serving.abort();
+          turn.controller.signal.removeEventListener('abort', stopServing);
+        }
       },
       local: (source, args) => executeLocalTool(source, tc.function.name, args, turn),
       extension: (source, args) => executeExtensionTool(source, tc.function.name, args, turn),
@@ -6951,6 +6978,13 @@
                 <p class="text-dark-text-muted">
                   An MCP server running on your own computer. Your browser connects to it directly, so it must allow this page (CORS) — and it is reachable only from this device.
                 </p>
+              {/if}
+
+              {#if localApprovedIds.length > 0}
+                <label class="mb-1.5 flex items-start gap-2 text-xs text-dark-text-secondary">
+                  <input type="checkbox" class="mt-0.5" checked={mcpCodeMode} onchange={e => { mcpCodeMode = (e.currentTarget as HTMLInputElement).checked; refreshTools(); }} />
+                  <span>Use MCP tools through code <span class="text-dark-text-muted">— local tools are offered inside <code>code_execute</code> together with MCP sets. They still run in this browser, so keep the page open while a script runs.</span></span>
+                </label>
               {/if}
 
               <div class="space-y-1.5">

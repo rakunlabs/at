@@ -90,6 +90,29 @@ export interface CodeModeSelection {
   mcp_sets: string[];
   /** The conversation's Developer Space setup, when dev_* tools are on. */
   developer?: { project: string; space?: string; mode: string; approvals?: string[] };
+  /**
+   * This page's browser tools (local MCP servers, extensions). The script
+   * reaches them through the page, which polls `listClientToolCalls`.
+   */
+  client?: { id: string; tools: Array<{ name: string; description?: string; input_schema?: Record<string, any> }> };
+}
+
+/** A browser tool call a running code_execute script left for this page. */
+export interface ClientToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, any>;
+  created_at: string;
+}
+
+/** Long-poll (≤25s) the browser tool calls waiting for this page. */
+export async function listClientToolCalls(clientId: string, wait: number, signal?: AbortSignal): Promise<ClientToolCall[]> {
+  const res = await api.get<{ calls: ClientToolCall[] }>('/mcp/client-tool-calls', { params: { client: clientId, wait }, ...(signal ? { signal } : {}) });
+  return res.data.calls ?? [];
+}
+
+export async function answerClientToolCall(id: string, answer: { result?: string; error?: string }): Promise<void> {
+  await api.post(`/mcp/client-tool-calls/${encodeURIComponent(id)}`, answer);
 }
 
 /**

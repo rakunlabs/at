@@ -408,6 +408,9 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		// Elicitation questions are owner-scoped in the handler.
 		{"GET", "/mcp/elicitations", "models.use", "", ""},
 		{"POST", "/mcp/elicitations/{id}", "models.use", "", ""},
+		// Browser tool calls of code_execute scripts; owner-scoped in the handler.
+		{"GET", "/mcp/client-tool-calls", "models.use", "", ""},
+		{"POST", "/mcp/client-tool-calls/{id}", "models.use", "", ""},
 		// MCP Sets can be personal or workspace-owned. Personal CRUD rides
 		// mcp.read; publishing and workspace-owned writes require mcp.write.
 		// Using the tools remains a separate

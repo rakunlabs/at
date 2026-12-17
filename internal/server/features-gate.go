@@ -342,7 +342,7 @@ func featureKeyForRoute(path, method, basePath string) string {
 			return service.FeatureMCPServers
 		case "list-tools", "call-tool", "set-tools", "elicitations":
 			return service.FeatureMCPTools
-		case "builtin-tools", "call-builtin-tool":
+		case "builtin-tools", "call-builtin-tool", "client-tool-calls":
 			return service.FeatureBuiltinTools
 		}
 

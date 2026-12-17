@@ -569,12 +569,19 @@ type codeModeSelection struct {
 	// Developer is set when the conversation has the Developer Space tools:
 	// the script may call dev_* under the conversation's approval mode.
 	Developer *codeModeDeveloper `json:"developer,omitempty"`
+	// Client names the page's browser tools (local MCP servers, extensions),
+	// which the script reaches through the page (code-mode-client-tools.go).
+	Client *codeModeClient `json:"client,omitempty"`
 }
 
 // codeModeSelectionProvider serves a browser-selected setup. It runs under the
 // bound context of the code_execute call, so set admission applies as in the
 // agent loops.
 func (s *Server) codeModeSelectionProvider(selection codeModeSelection) service.CodeModeProvider {
+	return withClientCodeModeTools(s.codeModeServerSelectionProvider(selection), selection.Client, s.clientTools)
+}
+
+func (s *Server) codeModeServerSelectionProvider(selection codeModeSelection) service.CodeModeProvider {
 	return withDeveloperCodeMode(func(ctx context.Context) (*service.CodeModeToolset, func(), error) {
 		var builtins []service.Tool
 		for _, name := range selection.BuiltinTools {
