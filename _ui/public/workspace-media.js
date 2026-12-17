@@ -94,8 +94,9 @@ self.addEventListener('fetch', event => {
   event.respondWith(serve(event));
 });
 
-/* Channel notifications (Web Push). The payload is shown as sent; opening it
- * focuses an open AT window or opens one on the conversation. */
+/* Channel and Chats notifications (Web Push). The payload is shown as sent;
+ * opening it focuses an open AT window or opens one on the conversation. */
+const notificationRoute = url => (typeof url === 'string' && (url.startsWith('/channels') || url.startsWith('/chats/')) ? url : '/channels');
 self.addEventListener('push', event => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch { data = {}; }
@@ -105,9 +106,9 @@ self.addEventListener('push', event => {
     tag: typeof data.tag === 'string' ? data.tag : undefined,
     icon: new URL('brand/favicon-192x192.png', self.registration.scope).href,
     badge: new URL('brand/favicon-192x192.png', self.registration.scope).href,
-    renotify: data.kind === 'approval' || data.kind === 'mention',
-    requireInteraction: data.kind === 'approval',
-    data: { url: typeof data.url === 'string' ? data.url : '/channels', workspace_id: typeof data.workspace_id === 'string' ? data.workspace_id : '' },
+    renotify: data.kind === 'approval' || data.kind === 'mention' || data.kind === 'chat_waiting' || data.kind === 'chat_answer',
+    requireInteraction: data.kind === 'approval' || data.kind === 'chat_waiting',
+    data: { url: notificationRoute(data.url), workspace_id: typeof data.workspace_id === 'string' ? data.workspace_id : '' },
   }));
 });
 
@@ -115,7 +116,7 @@ self.addEventListener('notificationclick', event => {
   event.notification.close();
   const { url = '/channels', workspace_id = '' } = event.notification.data || {};
   // Only in-app hash routes; never an arbitrary destination.
-  const route = typeof url === 'string' && url.startsWith('/channels') ? url : '/channels';
+  const route = notificationRoute(url);
   const target = new URL(self.registration.scope);
   target.hash = route + (workspace_id ? (route.includes('?') ? '&' : '?') + 'ws=' + encodeURIComponent(workspace_id) : '');
   event.waitUntil((async () => {

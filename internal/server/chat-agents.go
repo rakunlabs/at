@@ -261,6 +261,9 @@ func (s *Server) PlaygroundActivityAPI(w http.ResponseWriter, r *http.Request) {
 	if owner == "" {
 		return
 	}
+	// A visible page names the conversation it shows (?watching=): a
+	// background run ending there needs no push notice.
+	s.noteChatWatching(r.Context(), owner, r.URL.Query().Get("watching"))
 	store, ok := s.chatAgentStore()
 	if !ok {
 		httpResponseJSON(w, service.PlaygroundActivity{Running: []string{}, Unread: []string{}, Inbox: map[string]int{}}, http.StatusOK)

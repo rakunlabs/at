@@ -249,6 +249,16 @@ func (s *Server) runChatConversation(w http.ResponseWriter, r *http.Request) {
 	if !stopped {
 		s.resumeChatForQueued(base, owner, provenance.WorkspaceID, conversationID)
 	}
+	// Tell the person when nobody watches: an answer, a question or approval
+	// waiting for them, or a failure. Stop, a takeover and a shutdown (the
+	// run resumes by itself) are not news.
+	switch {
+	case errors.Is(err, errChatRunWaiting), err == nil:
+		s.notifyChatRun(run, provenance.WorkspaceID, nil)
+	case stopped:
+	default:
+		s.notifyChatRun(run, provenance.WorkspaceID, err)
+	}
 	switch {
 	case errors.Is(err, errChatRunWaiting):
 		// The question is the saved, unanswered tool call. Nothing waits for
@@ -344,6 +354,12 @@ type chatRun struct {
 	base context.Context
 	// trigger is set for a run the server started to deliver subagent reports.
 	trigger string
+	// For the push notice when the run ends: the conversation's title, the
+	// final answer, and the calls left waiting for the person.
+	title    string
+	answered bool
+	answer   string
+	waits    []chatRunWait
 }
 
 func (c *chatRun) execute(ctx context.Context) error {
@@ -353,6 +369,7 @@ func (c *chatRun) execute(ctx context.Context) error {
 		return err
 	}
 	c.providerKey, c.model = conversation.ProviderKey, conversation.Model
+	c.title = conversation.Title
 	if c.providerKey == "" || c.model == "" {
 		return errors.New("choose a model for this conversation first")
 	}
@@ -610,10 +627,12 @@ func (c *chatRun) execute(ctx context.Context) error {
 			continue
 		}
 		runOutput = content
+		c.answered, c.answer = true, content
 		return nil
 	}
 	notice := fmt.Sprintf("Stopped after %d tool call iterations to prevent infinite loops. Raise \"Max tool steps\" in the chat workbench to allow more.", maxIterations)
 	runOutput = notice
+	c.answered, c.answer = true, notice
 	data := map[string]any{"content": notice}
 	if len(c.artifacts) > 0 {
 		data["content"] = withArtifactParts(notice, c.artifacts)
@@ -1207,6 +1226,7 @@ func (c *chatRun) runTools(ctx context.Context, calls []service.ToolCall, observ
 		// the step still runs, so the answer is the only thing left to add.
 		if c.sources[call.Name].kind == "question" {
 			c.events.send(map[string]any{"type": "question", "tool_call_id": call.ID})
+			c.waits = append(c.waits, chatRunWaitFor(call, true))
 			waiting = true
 			continue
 		}
@@ -1215,6 +1235,7 @@ func (c *chatRun) runTools(ctx context.Context, calls []service.ToolCall, observ
 		// or refuses it (resolveOpenApprovals).
 		if c.sources[call.Name].kind == "developer" && developerCallNeedsApproval(call.Name, call.Arguments, c.developerApprovals, c.developerMode) {
 			c.events.send(map[string]any{"type": "approval", "tool_call_id": call.ID, "name": call.Name})
+			c.waits = append(c.waits, chatRunWaitFor(call, false))
 			waiting = true
 			continue
 		}

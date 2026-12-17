@@ -6,14 +6,16 @@
     getChannelPushKey, listChannelPushDevices, saveChannelPushDevice, updateChannelPushDevice,
     deleteChannelPushDevice, unsubscribeChannelPush, type ChannelPushDevice, type ChannelPushKind,
   } from '@/lib/api/channels';
-  import { PUSH_KIND_LABELS, currentPushSubscription, deviceLabel, endpointHash, pushSupport, subscribePush } from '@/lib/helper/channel-push';
+  import { CHANNEL_PUSH_KINDS, CHAT_PUSH_KINDS, PUSH_KIND_LABELS, currentPushSubscription, deviceLabel, endpointHash, pushSupport, subscribePush } from '@/lib/helper/channel-push';
   import { formatMessageTime } from '@/lib/helper/format';
   import { channelErrorMessage } from '@/lib/helper/channels';
 
-  interface Props { onclose: () => void }
-  let { onclose }: Props = $props();
+  /** scope picks the kinds shown: Channels or Chats. Devices are shared, so
+   * turning a device on in one place turns it on for both. */
+  interface Props { onclose: () => void; scope?: 'channels' | 'chats' }
+  let { onclose, scope = 'channels' }: Props = $props();
 
-  const kinds: ChannelPushKind[] = ['approval', 'mention', 'dm', 'answer'];
+  const kinds: ChannelPushKind[] = $derived(scope === 'chats' ? [...CHAT_PUSH_KINDS] : [...CHANNEL_PUSH_KINDS]);
   const support = pushSupport();
   let loading = $state(true);
   let busy = $state(false);
@@ -114,7 +116,11 @@
 </script>
 
 <div class="space-y-4 text-sm">
-  <p class="text-xs text-dark-text-secondary">Get a notification on this device when something in Channels waits for you, even with AT closed. Each device is set up separately and only for this workspace.</p>
+  {#if scope === 'chats'}
+    <p class="text-xs text-dark-text-secondary">Get a notification on this device when a background run finishes or asks you something (a question or a command approval), even with AT closed. Nothing is sent while this conversation is open in front of you. Background mode must be on for the conversation. Each device is set up separately, only for this workspace, and shares its settings with Channels notifications.</p>
+  {:else}
+    <p class="text-xs text-dark-text-secondary">Get a notification on this device when something in Channels waits for you, even with AT closed. Each device is set up separately and only for this workspace.</p>
+  {/if}
 
   {#if support === 'insecure'}
     <p class="border border-dark-border px-3 py-2 text-xs text-dark-text-secondary">Notifications need AT to be opened over HTTPS.</p>

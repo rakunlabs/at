@@ -298,7 +298,7 @@ export function channelSocketURL(): string {
   return url.href;
 }
 
-export type ChannelPushKind = 'approval' | 'mention' | 'dm' | 'answer';
+export type ChannelPushKind = 'approval' | 'mention' | 'dm' | 'answer' | 'chat_waiting' | 'chat_answer';
 
 export interface ChannelPushDevice {
   id: string;

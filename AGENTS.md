@@ -3008,6 +3008,24 @@ Channels sidebar (`ChannelNotifications.svelte`); iOS needs the PWA added
 to the home screen, and the page says so. `?thread=` on a channel route
 opens that thread (inbox and notifications use it).
 
+**Chats push notifications** (migration 137, `chat-push.go`). The same
+devices also take kinds `chat_waiting` (a background run stopped at a
+`question` or a Developer Space command that needs approval) and
+`chat_answer` (a background run answered, hit its step budget, or failed);
+existing devices got both. `runChatConversation` calls `notifyChatRun` when
+the run ends; Stop, a takeover and a shutdown (the run resumes) send
+nothing. The notice goes only to the run's owner (`ChatPushTargets`: enabled
+account that still reaches the workspace), gated by
+`chat_background_runs`, tag `chat-<id>`, URL `/chats/<id>`; preview adds the
+conversation title with the question, command or answer text. Nothing is
+sent while a visible page shows the conversation: the Chats activity poll
+sends `?watching=<id>` and `chatWatchRegistry` (replica-local, 12s TTL,
+≤4096 entries) suppresses the notice. The service worker and
+`notificationRoute` accept `/channels…` and `/chats/…` only;
+`chat_waiting` stays until opened. UI: "Notify me on this device…" under the
+background-run switch opens `ChannelNotifications` with `scope="chats"`.
+Tests: `chat-push_test.go`, `_ui/tests/channel-push.test.mjs`.
+
 **Files** (migration 118, `channel-files.go`). Bytes go to the configured
 storage backend (`storage_objects`, namespace `channels`, key
 `workspaces/<ws>/channels/<channel>/<ulid>`); `channel_files` holds metadata

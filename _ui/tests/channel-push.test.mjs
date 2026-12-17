@@ -25,8 +25,10 @@ test('device labels name browser and system', () => {
   assert.equal(deviceLabel('curl'), 'Browser');
 });
 
-test('notification routes stay inside Channels', () => {
+test('notification routes stay inside Channels and Chats', () => {
   assert.deepEqual(notificationRoute('/channels/abc?thread=x', 'w1'), { route: '/channels/abc?thread=x', workspace: 'w1' });
+  assert.deepEqual(notificationRoute('/chats/c1', 'w1'), { route: '/chats/c1', workspace: 'w1' });
+  assert.equal(notificationRoute('/chatsevil', '').route, '/channels');
   assert.equal(notificationRoute('https://evil.example/', '').route, '/channels');
   assert.equal(notificationRoute('/settings/users', '').route, '/channels');
   assert.equal(notificationRoute(undefined, undefined).workspace, '');
@@ -72,4 +74,15 @@ test('service worker shows pushes and opens only channel routes', async () => {
   await waited;
   assert.deepEqual(posted[0], { type: 'at-open-route', route: '/channels/c1?thread=t', workspace_id: 'w2' });
   assert.equal(other.length, 0, 'a window outside the scope was targeted');
+
+  // A Chats question keeps its notification until it is opened, and opens
+  // the conversation.
+  listeners.push({ data: { json: () => ({ title: 'A question is waiting for you', body: 'Deploy', tag: 'chat-c9', url: '/chats/c9', workspace_id: 'w1', kind: 'chat_waiting' }) }, waitUntil: p => { waited = p; } });
+  await waited;
+  assert.equal(shown[1].opts.requireInteraction, true);
+  assert.equal(shown[1].opts.data.url, '/chats/c9');
+  globalThis.__windows = [];
+  listeners.notificationclick(click({ url: '/chats/c9', workspace_id: 'w1' }));
+  await waited;
+  assert.equal(opened[1], 'https://at.example/app/#/chats/c9?ws=w1');
 });

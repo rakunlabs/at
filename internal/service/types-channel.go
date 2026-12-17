@@ -587,12 +587,18 @@ const (
 	ChannelPushDM       = "dm"
 	// ChannelPushAnswer: an agent finished answering the person's message.
 	ChannelPushAnswer = "answer"
+	// ChatPushAnswer: a Chats background run finished (or stopped on an
+	// error) while the person was not watching the conversation.
+	ChatPushAnswer = "chat_answer"
+	// ChatPushWaiting: a Chats background run stopped at a question or a
+	// command that waits for the person's approval.
+	ChatPushWaiting = "chat_waiting"
 	// ChannelPushMaxDevices bounds subscriptions per person and workspace.
 	ChannelPushMaxDevices = 10
 )
 
 // ChannelPushKinds is every kind, in display order.
-var ChannelPushKinds = []string{ChannelPushApproval, ChannelPushMention, ChannelPushDM, ChannelPushAnswer}
+var ChannelPushKinds = []string{ChannelPushApproval, ChannelPushMention, ChannelPushDM, ChannelPushAnswer, ChatPushWaiting, ChatPushAnswer}
 
 // ChannelPushDevice is one browser subscribed to channel notifications. The
 // endpoint and keys are never returned.
@@ -640,6 +646,10 @@ type ChannelPushStorer interface {
 	// kind and are still active members of the channel. It is a system read
 	// (no principal): the recipient, not the actor, decides delivery.
 	ChannelPushTargets(ctx context.Context, workspaceID, channelID, kind string, userIDs []string) ([]ChannelPushTarget, error)
+	// ChatPushTargets lists one person's subscriptions in a workspace that
+	// accept kind, while the account is enabled and still reaches the
+	// workspace. A system read like ChannelPushTargets.
+	ChatPushTargets(ctx context.Context, workspaceID, kind, userID string) ([]ChannelPushTarget, error)
 	// RecordChannelPushResult notes a delivery; gone removes the
 	// subscription, and repeated failures retire it.
 	RecordChannelPushResult(ctx context.Context, id string, ok, gone bool) error

@@ -1,6 +1,6 @@
 import { push } from 'svelte-spa-router';
 import { workspaceTransport, switchWorkspace } from '../api/transport';
-import { notificationRoute } from './channel-push';
+import { isNotificationRoute, notificationRoute } from './channel-push';
 
 /** Opening a notification while AT is open: the worker posts the route.
  * A notification of another workspace switches to it first. */
@@ -22,8 +22,8 @@ export function listenForNotificationClicks() {
 export function takeNotificationWorkspace(): string {
   const hash = window.location.hash;
   const q = hash.indexOf('?');
-  // Only a channel route (what notifications open) may choose the workspace.
-  if (q < 0 || !hash.startsWith('#/channels')) return '';
+  // Only a route notifications open may choose the workspace.
+  if (q < 0 || !isNotificationRoute(hash.slice(1))) return '';
   const params = new URLSearchParams(hash.slice(q + 1));
   const ws = params.get('ws') || '';
   if (!ws) return '';

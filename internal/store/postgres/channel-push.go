@@ -296,6 +296,31 @@ func (p *Postgres) ChannelPushTargets(ctx context.Context, workspaceID, channelI
 	).ScanStructsContext(ctx, &rows); err != nil {
 		return nil, fmt.Errorf("list push targets: %w", err)
 	}
+	return p.openPushTargets(rows), nil
+}
+
+func (p *Postgres) ChatPushTargets(ctx context.Context, workspaceID, kind, userID string) ([]service.ChannelPushTarget, error) {
+	if workspaceID == "" || userID == "" || !slices.Contains(service.ChannelPushKinds, kind) {
+		return nil, nil
+	}
+	// The person must still reach the workspace with an enabled account: an
+	// active membership, or installation administrator.
+	activeMember := p.goqu.From(p.workspaceTable("workspace_memberships").As("wm")).Select(goqu.L("1")).
+		Where(goqu.I("wm.user_id").Eq(goqu.I("u.id")), goqu.I("wm.workspace_id").Eq(workspaceID), goqu.I("wm.status").Eq("active"))
+	allowed := p.goqu.From(p.tableAuthUsers.As("u")).Select(goqu.I("u.id")).
+		Where(goqu.I("u.id").Eq(userID), goqu.I("u.disabled").IsFalse(), goqu.Or(goqu.I("u.admin").IsTrue(), goqu.L("EXISTS ?", activeMember)))
+	var rows []channelPushRow
+	if err := p.goqu.From(p.tableChannelPush()).Select(channelPushColumns...).Where(
+		goqu.Ex{"workspace_id": workspaceID},
+		goqu.C("user_id").In(allowed),
+		goqu.L("kinds @> ?::jsonb", fmt.Sprintf("[%q]", kind)),
+	).ScanStructsContext(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("list chat push targets: %w", err)
+	}
+	return p.openPushTargets(rows), nil
+}
+
+func (p *Postgres) openPushTargets(rows []channelPushRow) []service.ChannelPushTarget {
 	key := p.currentEncKey()
 	out := make([]service.ChannelPushTarget, 0, len(rows))
 	for _, row := range rows {
@@ -305,7 +330,7 @@ func (p *Postgres) ChannelPushTargets(ctx context.Context, workspaceID, channelI
 		}
 		out = append(out, service.ChannelPushTarget{ID: row.ID, UserID: row.UserID, Endpoint: sub.Endpoint, P256dh: sub.P256dh, Auth: sub.Auth, Preview: row.Preview})
 	}
-	return out, nil
+	return out
 }
 
 func (p *Postgres) RecordChannelPushResult(ctx context.Context, id string, ok, gone bool) error {

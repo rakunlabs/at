@@ -6,7 +6,13 @@ export const PUSH_KIND_LABELS: Record<string, string> = {
   mention: 'Mentions of you',
   dm: 'Direct messages',
   answer: 'Agent answers to your messages',
+  chat_waiting: 'Chats: a question or approval waits for you',
+  chat_answer: 'Chats: a background run finished',
 };
+
+/** The kinds a Channels device setting shows, and the Chats ones. */
+export const CHANNEL_PUSH_KINDS = ['approval', 'mention', 'dm', 'answer'] as const;
+export const CHAT_PUSH_KINDS = ['chat_waiting', 'chat_answer'] as const;
 
 /** VAPID keys are base64url; PushManager wants the raw bytes. */
 export function urlBase64ToBytes(value: string): Uint8Array<ArrayBuffer> {
@@ -32,10 +38,14 @@ export function deviceLabel(ua: string): string {
 }
 
 /** Splits a route from a notification click into the hash route and the
- * workspace it belongs to. Only /channels routes are accepted. */
+ * workspace it belongs to. Only /channels and /chats/<id> routes are accepted. */
 export function notificationRoute(route: string, workspaceID: string): { route: string; workspace: string } {
-  const safe = typeof route === 'string' && route.startsWith('/channels') ? route : '/channels';
+  const safe = isNotificationRoute(route) ? route : '/channels';
   return { route: safe, workspace: typeof workspaceID === 'string' ? workspaceID : '' };
+}
+
+export function isNotificationRoute(route: unknown): route is string {
+  return typeof route === 'string' && (route.startsWith('/channels') || route.startsWith('/chats/'));
 }
 
 export type PushSupport = 'supported' | 'insecure' | 'unsupported' | 'install';

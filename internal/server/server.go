@@ -105,6 +105,9 @@ type Server struct {
 	chatStreams chatStreamRegistry
 	// chatPresence records which tab answers a foreground Chats turn.
 	chatPresence chatPresenceRegistry
+	// chatWatch records which conversations a visible page shows, so a
+	// background run that ends there sends no push notice.
+	chatWatch chatWatchRegistry
 
 	server *ada.Server
 

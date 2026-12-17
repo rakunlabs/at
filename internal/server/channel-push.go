@@ -60,6 +60,9 @@ type channelPushJob struct {
 	notice      channelPushNotice
 	preview     string
 	urgency     string
+	// chat marks a Chats notice: no channel, delivered to users[0] while
+	// they still reach the workspace and background runs are enabled.
+	chat bool
 }
 
 // channelPusher delivers channel notifications in the background through a
@@ -135,7 +138,7 @@ func (s *Server) queueChannelPush(job channelPushJob) {
 	select {
 	case s.channelPush.jobs <- job:
 	default:
-		slog.Warn("channel push: queue full, notice dropped", "kind", job.kind, "channel_id", job.channelID)
+		slog.Warn("push: queue full, notice dropped", "kind", job.kind, "channel_id", job.channelID)
 	}
 }
 
@@ -145,12 +148,22 @@ func (s *Server) deliverChannelPush(ctx context.Context, job channelPushJob) {
 	if !ok {
 		return
 	}
-	if on, err := s.isFeatureEnabled(ctx, service.FeatureChannels); err != nil || !on {
+	feature := service.FeatureChannels
+	if job.chat {
+		feature = service.FeatureChatBackgroundRuns
+	}
+	if on, err := s.isFeatureEnabled(ctx, feature); err != nil || !on {
 		return
 	}
-	targets, err := store.ChannelPushTargets(ctx, job.workspaceID, job.channelID, job.kind, job.users)
+	var targets []service.ChannelPushTarget
+	var err error
+	if job.chat {
+		targets, err = store.ChatPushTargets(ctx, job.workspaceID, job.kind, job.users[0])
+	} else {
+		targets, err = store.ChannelPushTargets(ctx, job.workspaceID, job.channelID, job.kind, job.users)
+	}
 	if err != nil {
-		slog.Warn("channel push: targets", "error", err)
+		slog.Warn("push: targets", "error", err)
 		return
 	}
 	if len(targets) == 0 {

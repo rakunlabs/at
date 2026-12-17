@@ -602,7 +602,7 @@ func TestChannelPushSubscriptions(t *testing.T) {
 		t.Fatalf("http endpoint: %v", err)
 	}
 	dev, err := p.SaveChannelPushDevice(f.bob, "https://push.example.com/bob", dh, auth, "Laptop", nil, true)
-	if err != nil || dev.Host != "push.example.com" || len(dev.Kinds) != 4 {
+	if err != nil || dev.Host != "push.example.com" || len(dev.Kinds) != len(service.ChannelPushKinds) {
 		t.Fatalf("save: %+v %v", dev, err)
 	}
 	// Re-subscribing the same browser updates in place.

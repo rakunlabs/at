@@ -1,5 +1,6 @@
 <script lang="ts">
   import ToolActivity from '@/lib/components/ToolActivity.svelte';
+  import ChannelNotifications from '@/lib/components/channels/ChannelNotifications.svelte';
   import SubagentView from '@/lib/components/playground/SubagentView.svelte';
   import { claimChatSubagentReports, getChatSubagent, linkChatSubagents, listChatSubagentAgents, listChatSubagents, markChatSubagentsReported, startChatSubagent, stopChatSubagent, type ChatSubagentAgent, type ChatSubagentRun } from '@/lib/api/chat-subagents';
   import { GENERAL_SUBAGENT, SUBAGENT_TOOL, SUBAGENT_TOOL_PLACEHOLDER, backgroundReport, backgroundStartedResult, foregroundResult, orderSubagents, parseBackgroundReport, subagentElapsed, subagentIdFrom, subagentStatusLabel, subagentTerminal, subagentTitle, subagentToolDefinition } from '@/lib/helper/chat-subagents';
@@ -1596,6 +1597,8 @@
   let showShareDialog = $state(false);
   /** /btw: a side question answered from the current context, never saved. */
   let sideQuestion = $state<{ question: string; answer: string; busy: boolean; error: string; controller: AbortController } | null>(null);
+  /** The push notification settings for Chats background runs. */
+  let showChatNotifications = $state(false);
   let conversations = $state<PlaygroundConversation[]>([]);
   let conversationsLoading = $state(false);
   let conversationsCursor = $state('');
@@ -1617,7 +1620,7 @@
     try {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         try {
-          const next = await getChatActivity();
+          const next = await getChatActivity(undefined, conversationId);
           // The open conversation is being read: a run finishing there is seen.
           if (conversationId && next.unread.includes(conversationId)) {
             next.unread = next.unread.filter(id => id !== conversationId);
@@ -6206,6 +6209,16 @@
     </div>
   {/if}
 
+  {#if showChatNotifications}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-4 pt-[10vh]" onclick={e => { if (e.target === e.currentTarget) showChatNotifications = false; }} onkeydown={e => { if (e.key === 'Escape') showChatNotifications = false; }}>
+      <div role="dialog" aria-modal="true" aria-label="Notifications" tabindex="-1" class="max-h-[80vh] w-full max-w-lg overflow-y-auto border border-dark-border bg-dark-surface p-4">
+        <h2 class="mb-3 text-sm font-medium text-dark-text">Notifications</h2>
+        <ChannelNotifications scope="chats" onclose={() => (showChatNotifications = false)} />
+      </div>
+    </div>
+  {/if}
+
   {#if sideQuestion}
     {@const sq = sideQuestion}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -6853,6 +6866,11 @@
               <p class="mt-1 text-xs text-dark-text-muted">
                 For this conversation only. Each answer runs on the server and continues after you close the tab; open the conversation again to see it. Stop still cancels it.
               </p>
+              <button
+                type="button"
+                onclick={() => (showChatNotifications = true)}
+                class="mt-1 border border-dark-border-subtle px-2 py-0.5 text-xs text-dark-text-muted hover:bg-dark-elevated hover:text-dark-text"
+              >Notify me on this device…</button>
               {#if !backgroundMode && backgroundBlockedBy}
                 <p class="mt-1 text-xs text-[var(--oc-peach)]">{backgroundBlockedBy}</p>
               {:else if backgroundMode && backgroundLosses.length > 0}

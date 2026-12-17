@@ -16,8 +16,10 @@ export interface ChatActivity {
 
 export const EMPTY_ACTIVITY: ChatActivity = { running: [], unread: [], inbox: {} };
 
-export async function getChatActivity(signal?: AbortSignal): Promise<ChatActivity> {
-  const res = await api.get<ChatActivity>('/chats/activity', { signal, timeout: 15_000 });
+/** `watching` names the conversation a visible page shows: a background run
+ * ending there sends no push notification. */
+export async function getChatActivity(signal?: AbortSignal, watching = ''): Promise<ChatActivity> {
+  const res = await api.get<ChatActivity>('/chats/activity', { signal, timeout: 15_000, params: watching ? { watching } : undefined });
   return { running: res.data?.running ?? [], unread: res.data?.unread ?? [], inbox: res.data?.inbox ?? {} };
 }
 
