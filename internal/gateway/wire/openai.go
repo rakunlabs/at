@@ -41,6 +41,9 @@ type ChatCompletionRequest struct {
 	ServiceTier         string          `json:"service_tier,omitempty"`
 	Store               *bool           `json:"store,omitempty"`
 	Metadata            map[string]any  `json:"metadata,omitempty"`
+	Verbosity           string          `json:"verbosity,omitempty"`
+	PromptCacheKey      string          `json:"prompt_cache_key,omitempty"`
+	SafetyIdentifier    string          `json:"safety_identifier,omitempty"`
 
 	// Reasoning / thinking parameters
 	ReasoningEffort string       `json:"reasoning_effort,omitempty"` // "low", "medium", "high"
@@ -577,6 +580,18 @@ func BuildChatOptions(req *ChatCompletionRequest) *service.ChatOptions {
 	}
 	if req.ServiceTier != "" {
 		opts.ServiceTier = req.ServiceTier
+		any = true
+	}
+	if req.Verbosity != "" {
+		opts.Verbosity = req.Verbosity
+		any = true
+	}
+	if req.PromptCacheKey != "" {
+		opts.PromptCacheKey = req.PromptCacheKey
+		any = true
+	}
+	if req.SafetyIdentifier != "" {
+		opts.SafetyIdentifier = req.SafetyIdentifier
 		any = true
 	}
 	if len(req.ExtraBody) > 0 {

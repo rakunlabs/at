@@ -18,28 +18,37 @@
 <div>
   <label class="block">
     <span class="text-[11px] font-medium text-dark-text-muted">Model</span>
-  <select
+  <input
+    type="text"
+    list="audio-generate-models"
     bind:value={data.model}
     class="mt-0.5 w-full px-2 py-1 text-xs border border-dark-border-subtle focus:outline-none focus:ring-1 focus:ring-dark-border-subtle"
-  >
-    <option value="tts-1">tts-1</option>
-    <option value="tts-1-hd">tts-1-hd</option>
-  </select></label>
+    placeholder="gpt-realtime-2.1-mini"
+  /></label>
+  <datalist id="audio-generate-models">
+    <option value="gpt-realtime-2.1-mini"></option>
+    <option value="gpt-realtime-2.1"></option>
+    <option value="gpt-4o-mini-tts"></option>
+    <option value="tts-1"></option>
+    <option value="tts-1-hd"></option>
+  </datalist>
 </div>
 <div>
   <label class="block">
     <span class="text-[11px] font-medium text-dark-text-muted">Voice</span>
-  <select
+  <input
+    type="text"
+    list="audio-generate-voices"
     bind:value={data.voice}
     class="mt-0.5 w-full px-2 py-1 text-xs border border-dark-border-subtle focus:outline-none focus:ring-1 focus:ring-dark-border-subtle"
-  >
-    <option value="alloy">alloy</option>
-    <option value="echo">echo</option>
-    <option value="fable">fable</option>
-    <option value="onyx">onyx</option>
-    <option value="nova">nova</option>
-    <option value="shimmer">shimmer</option>
-  </select></label>
+    placeholder="marin"
+  /></label>
+  <datalist id="audio-generate-voices">
+    {#each ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'] as voice}
+      <option value={voice}></option>
+    {/each}
+  </datalist>
+  <div class="mt-0.5 text-[10px] text-dark-text-muted">A built-in voice name or a custom voice ID (voice_…). fable, nova and onyx exist only on the Speech API models, which OpenAI shuts down on 2027-01-06.</div>
 </div>
 <div>
   <label class="block">
@@ -52,6 +61,8 @@
     <option value="opus">opus</option>
     <option value="aac">aac</option>
     <option value="flac">flac</option>
+    <option value="wav">wav</option>
+    <option value="pcm">pcm</option>
   </select></label>
 </div>
 <div>
@@ -66,6 +77,17 @@
     step="0.25"
     placeholder="1.0"
   /></label>
+</div>
+<div>
+  <label class="block">
+    <span class="text-[11px] font-medium text-dark-text-muted">Instructions</span>
+  <textarea
+    bind:value={data.instructions}
+    rows="2"
+    class="mt-0.5 w-full px-2 py-1 text-xs border border-dark-border-subtle focus:outline-none focus:ring-1 focus:ring-dark-border-subtle"
+    placeholder="Speak calmly, like a narrator"
+  ></textarea></label>
+  <div class="mt-0.5 text-[10px] text-dark-text-muted">Tone and delivery. Not supported by tts-1 and tts-1-hd.</div>
 </div>
 <!-- Port descriptions -->
 <div class="border-t border-dark-border pt-2 mt-2 space-y-2">

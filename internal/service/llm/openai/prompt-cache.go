@@ -46,6 +46,32 @@ func promptCacheRoutingFor(baseURL string) promptCacheRouting {
 // force true sends the body key to any host, false never sends one, nil uses
 // the host allowlist.
 func applyPromptCacheKey(ctx context.Context, baseURL string, force *bool, reqBody map[string]any, header http.Header) {
+	applyPromptCacheKeyValue(ctx, baseURL, force, "", reqBody, header)
+}
+
+// applyRequestIdentity applies the caller's prompt_cache_key (falling back to
+// the conversation identity) and safety_identifier. Both are OpenAI fields
+// that strict OpenAI-compatible servers refuse, so they follow the same host
+// rules as the derived cache key rather than being sent everywhere.
+func (p *Provider) applyRequestIdentity(ctx context.Context, opts *service.ChatOptions, reqBody map[string]any, header http.Header) {
+	explicit := ""
+	if opts != nil {
+		explicit = opts.PromptCacheKey
+	}
+	applyPromptCacheKeyValue(ctx, p.BaseURL, p.compat.PromptCacheKey, explicit, reqBody, header)
+	if opts != nil && opts.SafetyIdentifier != "" && isOpenAIHost(p.BaseURL) {
+		if _, set := reqBody["safety_identifier"]; !set {
+			reqBody["safety_identifier"] = opts.SafetyIdentifier
+		}
+	}
+}
+
+func isOpenAIHost(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	return err == nil && strings.EqualFold(u.Hostname(), "api.openai.com")
+}
+
+func applyPromptCacheKeyValue(ctx context.Context, baseURL string, force *bool, explicit string, reqBody map[string]any, header http.Header) {
 	routing := promptCacheRoutingFor(baseURL)
 	if force != nil {
 		if !*force {
@@ -61,7 +87,10 @@ func applyPromptCacheKey(ctx context.Context, baseURL string, force *bool, reqBo
 	if key, _ := reqBody["prompt_cache_key"].(string); key != "" {
 		return
 	}
-	key := service.UpstreamSessionFromContext(ctx)
+	key := explicit
+	if key == "" {
+		key = service.UpstreamSessionFromContext(ctx)
+	}
 	if key == "" {
 		return
 	}

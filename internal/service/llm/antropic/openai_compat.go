@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/rakunlabs/at/internal/service"
 )
 
 // translateAnthropicToolChoice converts an OpenAI-style tool_choice value
@@ -85,6 +87,44 @@ func isAnthropicBuiltinSearchName(name string) bool {
 // is a best-effort translation. Production callers wanting strict
 // structured output on Anthropic should use the dedicated tool-call
 // grammar pattern documented in the Anthropic SDK.
+// anthropicNativeOutputFormat returns output_config.format for a json_schema
+// response_format on models with native structured outputs (Claude Haiku 4.5,
+// Opus 4.5 and every model with adaptive thinking). Returns nil when the
+// caller asked for something else or the model must fall back to the prompt.
+func anthropicNativeOutputFormat(model string, rf map[string]any) map[string]any {
+	if t, _ := rf["type"].(string); t != "json_schema" {
+		return nil
+	}
+	wrap, _ := rf["json_schema"].(map[string]any)
+	schema, _ := wrap["schema"].(map[string]any)
+	if schema == nil || !anthropicSupportsStructuredOutputs(model) {
+		return nil
+	}
+	return map[string]any{"type": "json_schema", "schema": service.CopyJSONSchema(schema)}
+}
+
+func anthropicSupportsStructuredOutputs(model string) bool {
+	switch service.AnthropicThinkingMode(model) {
+	case "adaptive", "extended_effort":
+		return true
+	case "extended":
+		id := strings.ReplaceAll(strings.ToLower(model), ".", "-")
+		return strings.Contains(id, "claude-haiku-4-5")
+	}
+	return false
+}
+
+// outputConfig returns the request's output_config object, creating it, so
+// effort and format can both be set without overwriting each other.
+func outputConfig(reqBody map[string]any) map[string]any {
+	if existing, ok := reqBody["output_config"].(map[string]any); ok {
+		return existing
+	}
+	created := map[string]any{}
+	reqBody["output_config"] = created
+	return created
+}
+
 func anthropicResponseFormatInstruction(rf map[string]any) string {
 	if len(rf) == 0 {
 		return ""

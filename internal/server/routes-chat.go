@@ -26,6 +26,7 @@ func (s *Server) registerChatWorkbenchRoutes(api *ada.Mux) {
 	// Per-account transcripts and replay.
 	api.GET("/v1/chats/conversations", s.PlaygroundConversationsAPI)
 	api.POST("/v1/chats/completions", s.AdminChatCompletions)
+	api.POST("/v1/chats/speech", s.ChatSpeechAPI)
 	api.GET("/v1/chats/streams/{stream}", s.ChatStreamAPI)
 	api.DELETE("/v1/chats/streams/{stream}", s.ChatStreamAPI)
 	api.POST("/v1/chats/conversations", s.PlaygroundConversationsAPI)

@@ -97,6 +97,18 @@ type Provider struct {
 	nativeSearchDisabled bool
 	// webSearchMode selects the server-side search version (see WithWebSearch).
 	webSearchMode string
+	// structuredOutputsDisabled keeps json_schema on the prompt instruction
+	// (see WithoutNativeStructuredOutputs).
+	structuredOutputsDisabled bool
+}
+
+// WithoutNativeStructuredOutputs keeps a json_schema response_format as a
+// system-prompt instruction instead of output_config.format, for hosts that
+// serve the Messages API without structured outputs.
+func WithoutNativeStructuredOutputs() Option {
+	return func(p *Provider) {
+		p.structuredOutputsDisabled = true
+	}
 }
 
 // Web search modes for WithWebSearch.
@@ -1201,6 +1213,11 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 		if opts.Temperature != nil {
 			reqBody["temperature"] = *opts.Temperature
 		}
+		// Only Anthropic's own tiers: OpenAI's ("priority", "flex", …) would
+		// be refused, which matters when a fallback chain crosses families.
+		if opts.ServiceTier == "auto" || opts.ServiceTier == "standard_only" {
+			reqBody["service_tier"] = opts.ServiceTier
+		}
 		if opts.TopP != nil {
 			reqBody["top_p"] = *opts.TopP
 		}
@@ -1226,11 +1243,13 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 			reqBody["tool_choice"] = tc
 		}
 
-		// response_format → best-effort: when JSON mode is requested we
-		// instruct the model via a system suffix because Anthropic does
-		// not natively support response_format. JSON-schema mode falls
-		// back to the same instruction with the schema embedded.
-		if jsonInstr := anthropicResponseFormatInstruction(opts.ResponseFormat); jsonInstr != "" {
+		// response_format: json_schema uses native structured outputs
+		// (output_config.format) on models that support them, so the API
+		// guarantees schema-valid JSON. Older models, MiniMax and plain
+		// json_object keep the best-effort system-prompt instruction.
+		if format := anthropicNativeOutputFormat(model, opts.ResponseFormat); format != nil && !p.structuredOutputsDisabled {
+			outputConfig(reqBody)["format"] = format
+		} else if jsonInstr := anthropicResponseFormatInstruction(opts.ResponseFormat); jsonInstr != "" {
 			existing, _ := reqBody["system"].(string)
 			if existing != "" {
 				reqBody["system"] = existing + "\n\n" + jsonInstr
@@ -1246,7 +1265,7 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 		if opts.Thinking != nil && (opts.Thinking.Type == "adaptive" || opts.Thinking.Type == "disabled" || opts.Thinking.Type == "between_tools") {
 			reqBody["thinking"] = map[string]any{"type": opts.Thinking.Type}
 			if opts.Thinking.Type != "disabled" && opts.ReasoningEffort != "" {
-				reqBody["output_config"] = map[string]any{"effort": opts.ReasoningEffort}
+				outputConfig(reqBody)["effort"] = opts.ReasoningEffort
 			}
 		} else if opts.Thinking != nil && opts.Thinking.Type == "enabled" {
 			budget := opts.Thinking.BudgetTokens
@@ -1270,7 +1289,7 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 				// accepted by every model in this class. MiniMax-M3.1-Flash
 				// takes the same pair on its Anthropic-compatible API.
 				reqBody["thinking"] = map[string]any{"type": "adaptive"}
-				reqBody["output_config"] = map[string]any{"effort": opts.ReasoningEffort}
+				outputConfig(reqBody)["effort"] = opts.ReasoningEffort
 			case service.MiniMaxThinkingMode(model) == "adaptive":
 				// MiniMax-M3 can only switch adaptive thinking on; it has no
 				// depth control and thinking budgets are not accepted.
@@ -1707,7 +1726,7 @@ func oauthBetaHeader(model string, _ map[string]any) string {
 // Anthropic bumps the CLI before we publish a new release. A refusal naming
 // a newer required version is also adopted automatically and the request
 // retried once (adoptRequiredClaudeCodeVersion).
-const claudeCodeCLIVersion = "2.1.348"
+const claudeCodeCLIVersion = "2.1.352"
 
 // claudeCodeEntrypoint is the cc_entrypoint value embedded in the
 // billing system text block. Plugin uses "sdk-cli" (not "cli") so we

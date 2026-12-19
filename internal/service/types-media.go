@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -60,6 +61,13 @@ type ImageGenerateRequest struct {
 	Style   string `json:"style,omitempty"`   // e.g. "vivid", "natural"
 	// Background is "transparent", "opaque" or "auto" on GPT Image models.
 	Background string `json:"background,omitempty"`
+	// OutputFormat ("png", "jpeg", "webp", …), OutputCompression (0–100) and
+	// Moderation ("auto" | "low") are GPT Image options; SafetyIdentifier
+	// replaces the deprecated `user`.
+	OutputFormat      string `json:"output_format,omitempty"`
+	OutputCompression *int   `json:"output_compression,omitempty"`
+	Moderation        string `json:"moderation,omitempty"`
+	SafetyIdentifier  string `json:"safety_identifier,omitempty"`
 	// ReferenceImages turns the request into an edit: the provider changes or
 	// combines these images according to Prompt. Empty means generate.
 	ReferenceImages []ReferenceImage `json:"-"`
@@ -81,6 +89,12 @@ func (r ReferenceImage) DataURL() string {
 type ImageResponse struct {
 	Images []GeneratedImage `json:"images"`
 	Usage  Usage            `json:"usage,omitempty"`
+	// OutputFormat, Size, Quality and Background are what the provider
+	// reports it actually produced (GPT Image), when it reports them.
+	OutputFormat string `json:"output_format,omitempty"`
+	Size         string `json:"size,omitempty"`
+	Quality      string `json:"quality,omitempty"`
+	Background   string `json:"background,omitempty"`
 }
 
 // GeneratedImage represents a single generated image.
@@ -93,10 +107,12 @@ type GeneratedImage struct {
 // AudioGenerateRequest describes a text-to-speech request.
 type AudioGenerateRequest struct {
 	Input          string  `json:"input"`                     // text to synthesize
-	Model          string  `json:"model,omitempty"`           // e.g. "tts-1", "tts-1-hd"
-	Voice          string  `json:"voice,omitempty"`           // e.g. "alloy", "echo", "fable", "onyx", "nova", "shimmer"
-	ResponseFormat string  `json:"response_format,omitempty"` // e.g. "mp3", "opus", "aac", "flac"
+	Model          string  `json:"model,omitempty"`           // e.g. "gpt-realtime-2.1-mini" or "gpt-4o-mini-tts"
+	Voice          string  `json:"voice,omitempty"`           // built-in name ("alloy", "marin", …) or custom voice ID ("voice_…")
+	ResponseFormat string  `json:"response_format,omitempty"` // e.g. "mp3", "opus", "aac", "flac", "wav", "pcm"
 	Speed          float64 `json:"speed,omitempty"`           // 0.25 to 4.0
+	// Instructions steers tone and delivery (not supported by tts-1 / tts-1-hd).
+	Instructions string `json:"instructions,omitempty"`
 }
 
 // AudioResponse is the result of a text-to-speech operation.
@@ -104,6 +120,9 @@ type AudioResponse struct {
 	AudioBase64 string `json:"audio_base64"` // base64-encoded audio data
 	ContentType string `json:"content_type"` // e.g. "audio/mpeg"
 	DurationMs  int64  `json:"duration_ms,omitempty"`
+	// Usage is reported by token-billed speech models (Realtime); zero
+	// otherwise.
+	Usage Usage `json:"-"`
 }
 
 // AudioTranscribeRequest describes a speech-to-text request.
@@ -111,13 +130,18 @@ type AudioTranscribeRequest struct {
 	AudioBase64    string `json:"audio_base64"`              // base64-encoded audio data
 	ContentType    string `json:"content_type"`              // e.g. "audio/mpeg", "audio/wav"
 	Filename       string `json:"filename,omitempty"`        // original filename, including its audio extension
-	Model          string `json:"model,omitempty"`           // e.g. "whisper-1"
+	Model          string `json:"model,omitempty"`           // e.g. "gpt-transcribe", "whisper-1"
 	Language       string `json:"language,omitempty"`        // ISO-639-1 code
 	Prompt         string `json:"prompt,omitempty"`          // optional context prompt
-	ResponseFormat string `json:"response_format,omitempty"` // "json", "text", "srt", "verbose_json", "vtt"
+	ResponseFormat string `json:"response_format,omitempty"` // "json", "text", "srt", "verbose_json", "vtt", "diarized_json"
 	// Translate asks for an English translation instead of a same-language
 	// transcript (OpenAI /audio/translations). Language is not sent then.
 	Translate bool `json:"translate,omitempty"`
+	// Options carries further provider form fields verbatim (temperature,
+	// languages[], keywords[], include[], timestamp_granularities[],
+	// chunking_strategy, known_speaker_names[], …). Each key maps to one or
+	// more values; array fields keep their "[]" suffix.
+	Options map[string][]string `json:"options,omitempty"`
 }
 
 // AudioTranscribeResponse is the result of a transcription.
@@ -126,6 +150,13 @@ type AudioTranscribeResponse struct {
 	Language string                 `json:"language,omitempty"`
 	Duration float64                `json:"duration,omitempty"`
 	Segments []TranscriptionSegment `json:"segments,omitempty"`
+	// Raw is the provider's JSON response, kept so a gateway can return
+	// fields this struct does not model (usage, languages, words, speaker
+	// segments, logprobs) instead of dropping them.
+	Raw json.RawMessage `json:"-"`
+	// RawContentType is the Content-Type of a non-JSON response (srt, vtt,
+	// text), whose body is in Text.
+	RawContentType string `json:"-"`
 }
 
 // TranscriptionSegment is a timed segment from verbose transcription.
@@ -137,12 +168,13 @@ type TranscriptionSegment struct {
 
 // EmbeddingRequest describes a text embedding request.
 type EmbeddingRequest struct {
-	Input          []string `json:"input"`                     // one or more texts to embed
-	Model          string   `json:"model,omitempty"`           // e.g. "text-embedding-3-small"
-	EncodingFormat string   `json:"encoding_format,omitempty"` // "float" (default) or "base64"
-	Dimensions     *int     `json:"dimensions,omitempty"`
-	User           string   `json:"user,omitempty"`
-	InputType      string   `json:"input_type,omitempty"` // search_document, search_query, classification, clustering
+	Input            []string `json:"input"`                     // one or more texts to embed
+	Model            string   `json:"model,omitempty"`           // e.g. "text-embedding-3-small"
+	EncodingFormat   string   `json:"encoding_format,omitempty"` // "float" (default) or "base64"
+	Dimensions       *int     `json:"dimensions,omitempty"`
+	User             string   `json:"user,omitempty"`
+	SafetyIdentifier string   `json:"safety_identifier,omitempty"`
+	InputType        string   `json:"input_type,omitempty"` // search_document, search_query, classification, clustering
 }
 
 // EmbeddingResponse is the result of an embedding operation.

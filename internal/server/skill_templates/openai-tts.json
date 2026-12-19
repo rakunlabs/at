@@ -1,7 +1,7 @@
 {
   "slug": "openai-tts",
   "name": "OpenAI Text-to-Speech",
-  "description": "Generate high-quality voiceover audio using OpenAI TTS (gpt-4o-mini-tts) with natural-sounding voices and style control",
+  "description": "Legacy voiceover tool calling OpenAI's Speech API (gpt-4o-mini-tts), which OpenAI shuts down on 2027-01-06. Prefer the built-in generate_speech tool, which uses the Realtime API.",
   "category": "Content Creation",
   "tags": [
     "tts",
@@ -21,7 +21,7 @@
   "skill": {
     "name": "openai_tts",
     "description": "Generate voiceover audio using OpenAI Text-to-Speech",
-    "system_prompt": "You have access to OpenAI Text-to-Speech for generating voiceover narration.\n\nAvailable voices:\n- coral (warm, engaging \u2014 great for narration)\n- alloy (neutral, balanced)\n- ash (clear, authoritative)\n- ballad (soft, storytelling)\n- echo (calm, measured)\n- fable (expressive, animated)\n- nova (friendly, upbeat)\n- onyx (deep, resonant)\n- sage (wise, steady)\n- shimmer (bright, energetic)\n- verse (smooth, professional)\n\nTips:\n- Use the 'instructions' parameter to control speaking style: 'Speak in a warm, curious narrator voice' or 'Sound excited and energetic'\n- For YouTube Shorts, use a voice that matches the content tone\n- The audio is saved as an MP3 file and the file path is returned\n- A 150-word script generates roughly 60 seconds of audio\n- Model 'gpt-4o-mini-tts' is the default (best quality/cost ratio)",
+    "system_prompt": "OpenAI shuts the Speech API used by this skill's tool down on 2027-01-06. When the built-in generate_speech tool is available, use it instead: it reads text with the Realtime API (gpt-realtime-2.1-mini; marin and cedar recommended) and delivers the audio file.\n\nYou have access to OpenAI Text-to-Speech for generating voiceover narration.\n\nAvailable voices:\n- coral (warm, engaging \u2014 great for narration)\n- alloy (neutral, balanced)\n- ash (clear, authoritative)\n- ballad (soft, storytelling)\n- echo (calm, measured)\n- fable (expressive, animated)\n- nova (friendly, upbeat)\n- onyx (deep, resonant)\n- sage (wise, steady)\n- shimmer (bright, energetic)\n- verse (smooth, professional)\n\nTips:\n- Use the 'instructions' parameter to control speaking style: 'Speak in a warm, curious narrator voice' or 'Sound excited and energetic'\n- For YouTube Shorts, use a voice that matches the content tone\n- The audio is saved as an MP3 file and the file path is returned\n- A 150-word script generates roughly 60 seconds of audio\n- Model 'gpt-4o-mini-tts' is the default (best quality/cost ratio)",
     "tools": [
       {
         "name": "generate_voiceover",

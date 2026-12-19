@@ -22,7 +22,7 @@
     type="text"
     bind:value={data.model}
     class="mt-0.5 w-full px-2 py-1 text-xs border border-dark-border-subtle focus:outline-none focus:ring-1 focus:ring-dark-border-subtle"
-    placeholder="whisper-1"
+    placeholder="gpt-transcribe"
   /></label>
 </div>
 <div>
@@ -48,7 +48,9 @@
     <option value="srt">srt</option>
     <option value="verbose_json">verbose_json</option>
     <option value="vtt">vtt</option>
+    <option value="diarized_json">diarized_json</option>
   </select></label>
+  <div class="mt-0.5 text-[10px] text-dark-text-muted">gpt-transcribe returns json only; the other formats need whisper-1 or gpt-4o-transcribe-diarize.</div>
 </div>
 <!-- Port descriptions -->
 <div class="border-t border-dark-border pt-2 mt-2 space-y-2">

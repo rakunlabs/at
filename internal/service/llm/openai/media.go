@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/textproto"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -142,14 +143,18 @@ func (p *Provider) doJSON(ctx context.Context, method, url string, body any, res
 
 // imagesRequest is the OpenAI images/generations API request.
 type imagesRequest struct {
-	Prompt         string `json:"prompt"`
-	Model          string `json:"model,omitempty"`
-	N              int    `json:"n,omitempty"`
-	Size           string `json:"size,omitempty"`
-	Quality        string `json:"quality,omitempty"`
-	Style          string `json:"style,omitempty"`
-	Background     string `json:"background,omitempty"`
-	ResponseFormat string `json:"response_format,omitempty"`
+	Prompt            string `json:"prompt"`
+	Model             string `json:"model,omitempty"`
+	N                 int    `json:"n,omitempty"`
+	Size              string `json:"size,omitempty"`
+	Quality           string `json:"quality,omitempty"`
+	Style             string `json:"style,omitempty"`
+	Background        string `json:"background,omitempty"`
+	OutputFormat      string `json:"output_format,omitempty"`
+	OutputCompression *int   `json:"output_compression,omitempty"`
+	Moderation        string `json:"moderation,omitempty"`
+	SafetyIdentifier  string `json:"safety_identifier,omitempty"`
+	ResponseFormat    string `json:"response_format,omitempty"`
 }
 
 // imagesResponse is the OpenAI images/generations API response.
@@ -159,6 +164,38 @@ type imagesResponse struct {
 		B64JSON       string `json:"b64_json"`
 		RevisedPrompt string `json:"revised_prompt"`
 	} `json:"data"`
+	OutputFormat string `json:"output_format"`
+	Size         string `json:"size"`
+	Quality      string `json:"quality"`
+	Background   string `json:"background"`
+	Usage        *struct {
+		InputTokens  int `json:"input_tokens"`
+		OutputTokens int `json:"output_tokens"`
+		TotalTokens  int `json:"total_tokens"`
+	} `json:"usage"`
+}
+
+// toService converts the API response, keeping usage so image calls are
+// metered and priced instead of recorded as free.
+func (r imagesResponse) toService() *service.ImageResponse {
+	out := &service.ImageResponse{
+		Images:       make([]service.GeneratedImage, 0, len(r.Data)),
+		OutputFormat: r.OutputFormat,
+		Size:         r.Size,
+		Quality:      r.Quality,
+		Background:   r.Background,
+	}
+	for _, img := range r.Data {
+		out.Images = append(out.Images, service.GeneratedImage{URL: img.URL, Base64: img.B64JSON, RevisedPrompt: img.RevisedPrompt})
+	}
+	if r.Usage != nil {
+		out.Usage = service.Usage{
+			PromptTokens:     r.Usage.InputTokens,
+			CompletionTokens: r.Usage.OutputTokens,
+			TotalTokens:      r.Usage.TotalTokens,
+		}
+	}
+	return out
 }
 
 // GenerateImage implements service.ImageProvider.
@@ -169,21 +206,26 @@ func (p *Provider) GenerateImage(ctx context.Context, req service.ImageGenerateR
 	url := p.apiURL("/images/generations")
 
 	apiReq := imagesRequest{
-		Prompt:     req.Prompt,
-		Model:      req.Model,
-		N:          req.N,
-		Size:       req.Size,
-		Quality:    req.Quality,
-		Style:      req.Style,
-		Background: req.Background,
+		Prompt:            req.Prompt,
+		Model:             req.Model,
+		N:                 req.N,
+		Size:              req.Size,
+		Quality:           req.Quality,
+		Background:        req.Background,
+		OutputFormat:      req.OutputFormat,
+		OutputCompression: req.OutputCompression,
+		Moderation:        req.Moderation,
+		SafetyIdentifier:  req.SafetyIdentifier,
 	}
 
 	if apiReq.Model == "" {
 		apiReq.Model = DefaultImageModel
 	}
-	// GPT Image models always return base64 and reject response_format.
+	// GPT Image models always return base64 and reject response_format and
+	// style; only the retired DALL-E models take them.
 	if strings.HasPrefix(apiReq.Model, "dall-e") {
 		apiReq.ResponseFormat = "url"
+		apiReq.Style = req.Style
 	}
 	if apiReq.N == 0 {
 		apiReq.N = 1
@@ -197,16 +239,7 @@ func (p *Provider) GenerateImage(ctx context.Context, req service.ImageGenerateR
 		return nil, fmt.Errorf("generate image: %w", err)
 	}
 
-	images := make([]service.GeneratedImage, len(apiResp.Data))
-	for i, img := range apiResp.Data {
-		images[i] = service.GeneratedImage{
-			URL:           img.URL,
-			Base64:        img.B64JSON,
-			RevisedPrompt: img.RevisedPrompt,
-		}
-	}
-
-	return &service.ImageResponse{Images: images}, nil
+	return apiResp.toService(), nil
 }
 
 // editImage calls /images/edits, which takes the reference images as a
@@ -239,7 +272,13 @@ func (p *Provider) editImage(ctx context.Context, req service.ImageGenerateReque
 			return nil, fmt.Errorf("write image part: %w", err)
 		}
 	}
-	fields := map[string]string{"prompt": req.Prompt, "model": model, "size": req.Size, "quality": req.Quality, "background": req.Background}
+	fields := map[string]string{
+		"prompt": req.Prompt, "model": model, "size": req.Size, "quality": req.Quality, "background": req.Background,
+		"output_format": req.OutputFormat, "moderation": req.Moderation, "safety_identifier": req.SafetyIdentifier,
+	}
+	if req.OutputCompression != nil {
+		fields["output_compression"] = strconv.Itoa(*req.OutputCompression)
+	}
 	if req.N > 1 {
 		fields["n"] = strconv.Itoa(req.N)
 	}
@@ -293,11 +332,7 @@ func (p *Provider) editImage(ctx context.Context, req service.ImageGenerateReque
 	if err := json.Unmarshal(body, &apiResp); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
-	images := make([]service.GeneratedImage, 0, len(apiResp.Data))
-	for _, img := range apiResp.Data {
-		images = append(images, service.GeneratedImage{URL: img.URL, Base64: img.B64JSON, RevisedPrompt: img.RevisedPrompt})
-	}
-	return &service.ImageResponse{Images: images}, nil
+	return apiResp.toService(), nil
 }
 
 func imageExtension(contentType string) string {
@@ -315,26 +350,30 @@ func imageExtension(contentType string) string {
 
 // ─── Text-to-Speech ───
 
-// GenerateAudio implements service.AudioProvider.
+// GenerateAudio implements service.AudioProvider. Realtime models
+// (gpt-realtime-*, the default on api.openai.com) synthesize over the
+// Realtime API; other models use /audio/speech, which OpenAI shuts down on
+// 2027-01-06 but compatible servers keep serving.
 func (p *Provider) GenerateAudio(ctx context.Context, req service.AudioGenerateRequest) (*service.AudioResponse, error) {
+	model := p.speechModel(req.Model)
+	if IsRealtimeSpeechModel(model) {
+		return p.generateRealtimeSpeech(ctx, req, model)
+	}
 	url := p.apiURL("/audio/speech")
 
 	apiReq := map[string]any{
 		"input": req.Input,
-		"model": req.Model,
-		"voice": req.Voice,
-	}
-	if apiReq["model"] == "" {
-		apiReq["model"] = "tts-1"
-	}
-	if apiReq["voice"] == "" {
-		apiReq["voice"] = "alloy"
+		"model": model,
+		"voice": speechVoice(req.Voice),
 	}
 	if req.ResponseFormat != "" {
 		apiReq["response_format"] = req.ResponseFormat
 	}
 	if req.Speed > 0 {
 		apiReq["speed"] = req.Speed
+	}
+	if req.Instructions != "" {
+		apiReq["instructions"] = req.Instructions
 	}
 
 	data, err := json.Marshal(apiReq)
@@ -386,6 +425,19 @@ func (p *Provider) GenerateAudio(ctx context.Context, req service.AudioGenerateR
 		AudioBase64: encoded,
 		ContentType: contentType,
 	}, nil
+}
+
+// speechVoice sends a custom voice ID ("voice_…") as the {id} object the API
+// expects; built-in names stay strings. Empty selects "alloy".
+func speechVoice(voice string) any {
+	switch {
+	case voice == "":
+		return "alloy"
+	case strings.HasPrefix(voice, "voice_"):
+		return map[string]any{"id": voice}
+	default:
+		return voice
+	}
 }
 
 // ─── Speech-to-Text ───
@@ -452,11 +504,21 @@ func (p *Provider) TranscribeAudio(ctx context.Context, req service.AudioTranscr
 		_ = writer.WriteField("prompt", req.Prompt)
 	}
 
-	respFormat := req.ResponseFormat
-	if respFormat == "" {
-		respFormat = "verbose_json"
+	// The API default is json; gpt-transcribe accepts nothing else, so a
+	// format is sent only when the caller chose one.
+	if req.ResponseFormat != "" {
+		_ = writer.WriteField("response_format", req.ResponseFormat)
 	}
-	_ = writer.WriteField("response_format", respFormat)
+	for _, key := range sortedKeys(req.Options) {
+		switch key {
+		case "file", "model", "language", "prompt", "response_format", "stream":
+			// Owned by the fields above; streaming is not relayed.
+			continue
+		}
+		for _, value := range req.Options[key] {
+			_ = writer.WriteField(key, value)
+		}
+	}
 
 	if err := writer.Close(); err != nil {
 		return nil, fmt.Errorf("close multipart: %w", err)
@@ -497,8 +559,13 @@ func (p *Provider) TranscribeAudio(ctx context.Context, req service.AudioTranscr
 	var apiResp transcriptionResponse
 	if err := json.Unmarshal(body, &apiResp); err != nil {
 		// For non-JSON formats (text, srt, vtt), return raw text.
+		contentType := resp.Header.Get("Content-Type")
+		if contentType == "" {
+			contentType = "text/plain; charset=utf-8"
+		}
 		return &service.AudioTranscribeResponse{
-			Text: string(body),
+			Text:           string(body),
+			RawContentType: contentType,
 		}, nil
 	}
 
@@ -516,18 +583,29 @@ func (p *Provider) TranscribeAudio(ctx context.Context, req service.AudioTranscr
 		Language: apiResp.Language,
 		Duration: apiResp.Duration,
 		Segments: segments,
+		Raw:      json.RawMessage(body),
 	}, nil
+}
+
+func sortedKeys(m map[string][]string) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // ─── Embeddings ───
 
 // embeddingRequest is the OpenAI embeddings API request.
 type embeddingRequest struct {
-	Input          []string `json:"input"`
-	Model          string   `json:"model"`
-	EncodingFormat string   `json:"encoding_format,omitempty"`
-	Dimensions     *int     `json:"dimensions,omitempty"`
-	User           string   `json:"user,omitempty"`
+	Input            []string `json:"input"`
+	Model            string   `json:"model"`
+	EncodingFormat   string   `json:"encoding_format,omitempty"`
+	Dimensions       *int     `json:"dimensions,omitempty"`
+	User             string   `json:"user,omitempty"`
+	SafetyIdentifier string   `json:"safety_identifier,omitempty"`
 }
 
 // embeddingResponse is the OpenAI embeddings API response.
@@ -562,11 +640,12 @@ func (p *Provider) CreateEmbedding(ctx context.Context, req service.EmbeddingReq
 	}
 
 	apiReq := embeddingRequest{
-		Input:          req.Input,
-		Model:          model,
-		EncodingFormat: req.EncodingFormat,
-		Dimensions:     req.Dimensions,
-		User:           req.User,
+		Input:            req.Input,
+		Model:            model,
+		EncodingFormat:   req.EncodingFormat,
+		Dimensions:       req.Dimensions,
+		User:             req.User,
+		SafetyIdentifier: req.SafetyIdentifier,
 	}
 
 	var apiResp embeddingResponse

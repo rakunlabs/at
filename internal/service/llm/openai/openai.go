@@ -44,6 +44,12 @@ type Provider struct {
 	// responsesRoute, when set, decides per model whether chat goes to the
 	// Responses API (see WithResponsesRoute).
 	responsesRoute ResponsesRoute
+
+	// Network settings kept for connections the HTTP client does not make
+	// (the Realtime WebSocket).
+	proxy              string
+	insecureSkipVerify bool
+	extraHeaders       map[string]string
 }
 
 // Compatibility holds endpoint quirks (OpenCode's `compatibility`); the zero
@@ -134,9 +140,12 @@ func New(apiKey, model, baseURL, proxy string, insecureSkipVerify bool, extraHea
 	}
 
 	p := &Provider{
-		APIKey:  apiKey,
-		Model:   model,
-		BaseURL: baseURL,
+		APIKey:             apiKey,
+		Model:              model,
+		BaseURL:            baseURL,
+		proxy:              proxy,
+		insecureSkipVerify: insecureSkipVerify,
+		extraHeaders:       extraHeaders,
 	}
 	for _, o := range opts {
 		o(p)
@@ -288,7 +297,7 @@ func (p *Provider) Chat(ctx context.Context, model string, messages []service.Me
 	if model == "" {
 		model = p.Model
 	}
-	if p.usesResponses(ctx, model) {
+	if p.usesResponsesFor(ctx, model, tools, opts) {
 		return p.chatResponses(ctx, model, messages, tools, opts)
 	}
 
@@ -301,7 +310,7 @@ func (p *Provider) Chat(ctx context.Context, model string, messages []service.Me
 
 	reqBody := p.buildRequestBody(model, messages, tools, opts)
 	cacheHeader := http.Header{}
-	applyPromptCacheKey(ctx, p.BaseURL, p.compat.PromptCacheKey, reqBody, cacheHeader)
+	p.applyRequestIdentity(ctx, opts, reqBody, cacheHeader)
 
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
@@ -471,7 +480,7 @@ func (p *Provider) ChatStream(ctx context.Context, model string, messages []serv
 	if model == "" {
 		model = p.Model
 	}
-	if p.usesResponses(ctx, model) {
+	if p.usesResponsesFor(ctx, model, tools, opts) {
 		return p.chatStreamResponses(ctx, model, messages, tools, opts)
 	}
 
@@ -493,7 +502,7 @@ func (p *Provider) ChatStream(ctx context.Context, model string, messages []serv
 		reqBody["stream_options"] = map[string]any{"include_usage": true}
 	}
 	cacheHeader := http.Header{}
-	applyPromptCacheKey(ctx, p.BaseURL, p.compat.PromptCacheKey, reqBody, cacheHeader)
+	p.applyRequestIdentity(ctx, opts, reqBody, cacheHeader)
 
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
@@ -976,6 +985,12 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 		}
 		if opts.ServiceTier != "" {
 			reqBody["service_tier"] = opts.ServiceTier
+		}
+		// Sent only when the caller set it. prompt_cache_key and
+		// safety_identifier go through applyRequestIdentity, which knows
+		// which hosts accept them.
+		if opts.Verbosity != "" {
+			reqBody["verbosity"] = opts.Verbosity
 		}
 		p.compat.applyMaxTokensField(reqBody)
 		// extra_body is merged last so callers can override our keys.

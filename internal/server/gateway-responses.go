@@ -18,35 +18,31 @@ import (
 	"github.com/rakunlabs/at/internal/service"
 )
 
-// ─── OpenAI Responses API (minimal compatibility layer) ───
+// ─── OpenAI Responses API (stateless compatibility layer) ───
 //
-// This is a best-effort, non-streaming implementation of the OpenAI
-// Responses API (POST /v1/responses). The Responses API is a superset
-// of chat.completions with new ergonomics (typed output items,
-// reasoning summaries, conversation state via `previous_response_id`).
+// POST /v1/responses is translated onto the same provider adapters as
+// chat.completions, sync and streaming.
 //
-// What we support today:
-//   - String or array-of-input-items `input` field
-//   - `instructions` (treated as a system message prefix)
-//   - `tools` (function tools only) and `tool_choice`
+// Supported:
+//   - string or item-array `input`: messages (text, image, file, audio parts),
+//     function_call / custom_tool_call and their outputs (string or content
+//     array), encrypted reasoning items
+//   - `instructions`, `tools` (function and custom; custom tools are exposed
+//     to providers as one-string-argument functions and returned as
+//     custom_tool_call items), `tool_choice` including allowed_tools
 //   - `temperature`, `top_p`, `max_output_tokens`, `parallel_tool_calls`,
-//     `seed`, `metadata`, `user`, `reasoning.effort`, `text.format`
-//   - Non-streaming response with `output[]` items: `message` (assistant
-//     text), `reasoning` (summary), `function_call` items, and a
-//     populated `usage` object
+//     `seed`, `metadata`, `user`, `reasoning.{effort,summary}`,
+//     `text.{format,verbosity}`, `service_tier`, `prompt_cache_key`,
+//     `safety_identifier`, `max_tool_calls` (forwarded where the provider
+//     takes them)
+//   - streaming with sequence numbers, content parts, reasoning summary
+//     deltas and response.incomplete
 //
-// What we do NOT support (yet):
-//   - Streaming (returns 400)
-//   - `previous_response_id` (conversation state — would require
-//     server-side storage)
-//   - `web_search`, `file_search`, `code_interpreter`, `computer_use`
-//     built-in tools (only `type:"function"` tools are honoured)
-//   - `store: true` semantics (responses are not persisted server-side)
-//   - Image input rendering via `input_image` items (text only here)
-//
-// Callers using the new OpenAI Responses API can therefore point their
-// SDK at this gateway and receive Responses-shaped JSON back; advanced
-// features above silently degrade.
+// Not supported (no server-side state): `previous_response_id`,
+// `conversation`, `background`, `item_reference` inputs and stored responses.
+// OpenAI-hosted tools (web_search, file_search, code_interpreter, computer,
+// shell, mcp, …) are not offered, and their call items in the input are
+// skipped.
 
 // responsesRequest is the OpenAI Responses API request body.
 type responsesRequest struct {
@@ -65,8 +61,14 @@ type responsesRequest struct {
 	Stream             bool                `json:"stream,omitempty"`
 	Store              *bool               `json:"store,omitempty"`
 	PreviousResponseID string              `json:"previous_response_id,omitempty"`
+	Conversation       json.RawMessage     `json:"conversation,omitempty"`
+	Background         *bool               `json:"background,omitempty"`
 	Reasoning          *responsesReasoning `json:"reasoning,omitempty"`
 	Text               *responsesText      `json:"text,omitempty"`
+	ServiceTier        string              `json:"service_tier,omitempty"`
+	PromptCacheKey     string              `json:"prompt_cache_key,omitempty"`
+	SafetyIdentifier   string              `json:"safety_identifier,omitempty"`
+	MaxToolCalls       *int                `json:"max_tool_calls,omitempty"`
 
 	// AT extensions
 	AtFallbacks  []string       `json:"at_fallbacks,omitempty"`
@@ -76,7 +78,8 @@ type responsesRequest struct {
 }
 
 type responsesReasoning struct {
-	Effort string `json:"effort,omitempty"` // "low" | "medium" | "high"
+	Effort  string `json:"effort,omitempty"`  // "none" … "max"
+	Summary string `json:"summary,omitempty"` // "auto" | "concise" | "detailed"
 }
 
 // Responses function tools are flat, unlike Chat Completions' nested function
@@ -88,22 +91,116 @@ type responsesTool struct {
 	Parameters  map[string]any      `json:"parameters,omitempty"`
 	Strict      *bool               `json:"strict,omitempty"`
 	Function    wire.OpenAIFunction `json:"function,omitempty"`
+	// Format belongs to custom tools: {type:"text"} or
+	// {type:"grammar", syntax:"lark"|"regex", definition:"..."}.
+	Format map[string]any `json:"format,omitempty"`
 }
 
-func translateResponsesTools(tools []responsesTool) []service.Tool {
+// customToolInputKey is the single argument a custom (freeform) tool is
+// exposed with. Providers only take JSON-schema tools, so the model writes the
+// freeform text into this string and the gateway unwraps it again.
+const customToolInputKey = "input"
+
+// translateResponsesTools converts Responses tools into provider tools. It
+// also reports the names of custom (freeform) tools, whose calls must go back
+// to the client as custom_tool_call items carrying a raw string.
+//
+// Hosted tools (web_search, file_search, code_interpreter, computer, shell,
+// mcp, …) run on OpenAI's servers and have no equivalent here; they are left
+// out rather than offered as functions nobody can execute.
+func translateResponsesTools(tools []responsesTool) ([]service.Tool, map[string]bool) {
 	var chatTools []wire.OpenAITool
+	custom := map[string]bool{}
+	var customTools []service.Tool
 	for _, tool := range tools {
+		if tool.Type == "custom" {
+			if tool.Name == "" {
+				continue
+			}
+			custom[tool.Name] = true
+			customTools = append(customTools, service.Tool{
+				Name:        tool.Name,
+				Description: customToolDescription(tool),
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						customToolInputKey: map[string]any{
+							"type":        "string",
+							"description": "The complete raw input for this tool, exactly as the tool expects it.",
+						},
+					},
+					"required":             []any{customToolInputKey},
+					"additionalProperties": false,
+				},
+			})
+			continue
+		}
 		fn := tool.Function
 		if tool.Name != "" {
 			fn = wire.OpenAIFunction{Name: tool.Name, Description: tool.Description, Parameters: tool.Parameters, Strict: tool.Strict}
 		}
 		chatTools = append(chatTools, wire.OpenAITool{Type: tool.Type, Function: fn})
 	}
-	return wire.TranslateOpenAITools(chatTools)
+	return append(wire.TranslateOpenAITools(chatTools), customTools...), custom
+}
+
+// customToolDescription keeps a custom tool's grammar visible to the model,
+// since the provider cannot enforce it.
+func customToolDescription(tool responsesTool) string {
+	description := tool.Description
+	if kind, _ := tool.Format["type"].(string); kind == "grammar" {
+		syntax, _ := tool.Format["syntax"].(string)
+		definition, _ := tool.Format["definition"].(string)
+		if definition != "" {
+			if description != "" {
+				description += "\n\n"
+			}
+			description += fmt.Sprintf("The %q argument must conform to this %s grammar:\n%s", customToolInputKey, syntax, definition)
+		}
+	}
+	return description
+}
+
+// customToolInput recovers the freeform text of a custom tool call.
+func customToolInput(arguments map[string]any) string {
+	if input, ok := arguments[customToolInputKey].(string); ok {
+		return input
+	}
+	if len(arguments) == 0 {
+		return ""
+	}
+	raw, _ := json.Marshal(arguments)
+	return string(raw)
+}
+
+// filterAllowedTools applies tool_choice {type:"allowed_tools"}: only the
+// listed tools are offered and the mode becomes the plain tool choice.
+func filterAllowedTools(tools []service.Tool, choice json.RawMessage) ([]service.Tool, json.RawMessage) {
+	var allowed struct {
+		Type  string           `json:"type"`
+		Mode  string           `json:"mode"`
+		Tools []map[string]any `json:"tools"`
+	}
+	if json.Unmarshal(choice, &allowed) != nil || allowed.Type != "allowed_tools" {
+		return tools, choice
+	}
+	names := map[string]bool{}
+	for _, t := range allowed.Tools {
+		if name, _ := t["name"].(string); name != "" {
+			names[name] = true
+		}
+	}
+	filtered := slices.DeleteFunc(slices.Clone(tools), func(t service.Tool) bool { return !names[t.Name] })
+	mode := allowed.Mode
+	if mode == "" {
+		mode = "auto"
+	}
+	return filtered, json.RawMessage(mustJSONString(mode))
 }
 
 type responsesText struct {
-	Format *responsesTextFormat `json:"format,omitempty"`
+	Format    *responsesTextFormat `json:"format,omitempty"`
+	Verbosity string               `json:"verbosity,omitempty"`
 }
 
 type responsesTextFormat struct {
@@ -124,6 +221,7 @@ type responsesResponse struct {
 	Usage             responsesUsage     `json:"usage"`
 	Metadata          map[string]any     `json:"metadata,omitempty"`
 	ParallelToolCalls *bool              `json:"parallel_tool_calls,omitempty"`
+	IncompleteDetails map[string]any     `json:"incomplete_details,omitempty"`
 }
 
 // responsesOutItem is a single element of the response.output[] array.
@@ -140,6 +238,8 @@ type responsesOutItem struct {
 	CallID    string `json:"call_id,omitempty"`
 	Name      string `json:"name,omitempty"`
 	Arguments string `json:"arguments,omitempty"`
+	// Input is a custom_tool_call's raw text.
+	Input string `json:"input,omitempty"`
 
 	// reasoning fields
 	Summary          []responsesReasoningSummary `json:"summary,omitempty"`
@@ -205,12 +305,12 @@ func (s *Server) Responses(w http.ResponseWriter, r *http.Request) {
 	r = withUpstreamSession(r, traceID, sessionID)
 	r = r.WithContext(contextWithGuardrailToken(r.Context(), auth))
 
-	if req.PreviousResponseID != "" {
+	if param, message := responsesStatefulParam(&req); param != "" {
 		httpResponseJSON(w, map[string]any{
 			"error": map[string]any{
-				"message": "previous_response_id is not supported by this gateway; include the full conversation in the input",
+				"message": message,
 				"type":    "invalid_request_error",
-				"param":   "previous_response_id",
+				"param":   param,
 			},
 		}, http.StatusBadRequest)
 		return
@@ -306,7 +406,8 @@ func (s *Server) Responses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tools := translateResponsesTools(req.Tools)
+	tools, customTools := translateResponsesTools(req.Tools)
+	tools, req.ToolChoice = filterAllowedTools(tools, req.ToolChoice)
 
 	baseOpts := responsesRequestToChatOptions(&req)
 
@@ -355,7 +456,7 @@ func (s *Server) Responses(w http.ResponseWriter, r *http.Request) {
 
 			committed, err := s.handleStreamingResponses(w, r.WithContext(callCtx), auth, target.info,
 				target.providerKey, target.actualModel, req.Model, req.Metadata, req.ParallelToolCalls,
-				sMessages, tools, cloneChatOptions(baseOpts))
+				sMessages, tools, customTools, cloneChatOptions(baseOpts))
 			if err == nil {
 				return
 			}
@@ -430,7 +531,7 @@ func (s *Server) Responses(w http.ResponseWriter, r *http.Request) {
 	}
 	setRouteDecision(w.Header(), routingProfile, chain, used.fullModel)
 	s.cacheThoughtSignatures(resp.ToolCalls)
-	out := buildResponsesResponse(used.fullModel, req.Metadata, req.ParallelToolCalls, resp)
+	out := buildResponsesResponse(used.fullModel, req.Metadata, req.ParallelToolCalls, resp, customTools)
 	s.recordUsageAsync(r.Context(), auth, used.fullModel, resp.Usage, totalLatency, "ok", "", "")
 	if respBody, mErr := json.Marshal(out); mErr == nil {
 		s.recordLLMCallAsync(r.Context(), llmAuditParams{
@@ -445,21 +546,255 @@ func (s *Server) Responses(w http.ResponseWriter, r *http.Request) {
 	httpResponseJSON(w, out, http.StatusOK)
 }
 
-// handleStreamingResponses emits OpenAI Responses-API SSE events derived
-// from a single Chat or ChatStream upstream call.
-//
-// Event types emitted (subset of OpenAI's Responses streaming protocol):
-//   - response.created
-//   - response.output_item.added (message item)
-//   - response.output_text.delta (per content chunk)
-//   - response.output_text.done
-//   - response.output_item.added (function_call item) — for tool calls
-//   - response.function_call_arguments.delta
-//   - response.output_item.done
-//   - response.completed
-//
-// We do NOT support reasoning streaming (reasoning items are emitted as
-// completed items at the end if reasoning content was returned).
+// responsesStreamWriter emits the OpenAI Responses streaming protocol:
+// every event carries a monotonically increasing sequence_number, output
+// items get stable output_index values in the order they appear, message
+// text is framed by content_part.added/done, reasoning summaries stream as
+// reasoning_summary_text deltas, and custom tools stream
+// custom_tool_call_input deltas instead of function arguments.
+type responsesStreamWriter struct {
+	w       http.ResponseWriter
+	flusher http.Flusher
+	seq     int
+
+	respID    string
+	createdAt int64
+	model     string
+	metadata  map[string]any
+	parallel  *bool
+	committed bool
+
+	output []responsesOutItem
+
+	messageIndex int // -1 until the message item is opened
+	messageText  strings.Builder
+
+	reasoningIndex int // -1 until a reasoning summary item is opened
+	reasoningText  strings.Builder
+}
+
+func newResponsesStreamWriter(w http.ResponseWriter, flusher http.Flusher, model string, metadata map[string]any, parallel *bool) *responsesStreamWriter {
+	return &responsesStreamWriter{
+		w: w, flusher: flusher,
+		respID: "resp_" + wire.GenerateChatID(), createdAt: time.Now().Unix(),
+		model: model, metadata: metadata, parallel: parallel,
+		messageIndex: -1, reasoningIndex: -1,
+	}
+}
+
+func (sw *responsesStreamWriter) envelope(status string, output []responsesOutItem) map[string]any {
+	if output == nil {
+		output = []responsesOutItem{}
+	}
+	return map[string]any{
+		"id":                  sw.respID,
+		"object":              "response",
+		"created_at":          sw.createdAt,
+		"status":              status,
+		"model":               sw.model,
+		"output":              output,
+		"metadata":            sw.metadata,
+		"parallel_tool_calls": sw.parallel,
+	}
+}
+
+func (sw *responsesStreamWriter) raw(eventType string, data map[string]any) {
+	data["type"] = eventType
+	data["sequence_number"] = sw.seq
+	sw.seq++
+	buf, _ := json.Marshal(data)
+	_, _ = fmt.Fprintf(sw.w, "event: %s\ndata: %s\n\n", eventType, buf)
+	sw.flusher.Flush()
+}
+
+// emit writes an event, opening the response first. response.created is
+// emitted lazily so an upstream open failure leaves the response unwritten
+// and the fallback chain can advance.
+func (sw *responsesStreamWriter) emit(eventType string, data map[string]any) {
+	if !sw.committed {
+		sw.committed = true
+		sw.raw("response.created", map[string]any{"response": sw.envelope("in_progress", nil)})
+		sw.raw("response.in_progress", map[string]any{"response": sw.envelope("in_progress", nil)})
+	}
+	sw.raw(eventType, data)
+}
+
+func (sw *responsesStreamWriter) addItem(item responsesOutItem) int {
+	sw.output = append(sw.output, item)
+	index := len(sw.output) - 1
+	sw.emit("response.output_item.added", map[string]any{"output_index": index, "item": item})
+	return index
+}
+
+func (sw *responsesStreamWriter) doneItem(index int) {
+	sw.output[index].Status = "completed"
+	sw.emit("response.output_item.done", map[string]any{"output_index": index, "item": sw.output[index]})
+}
+
+func (sw *responsesStreamWriter) reasoningDelta(text string) {
+	if text == "" {
+		return
+	}
+	if sw.reasoningIndex < 0 {
+		sw.reasoningIndex = sw.addItem(responsesOutItem{
+			ID: "rs_" + wire.GenerateChatID(), Type: "reasoning", Summary: []responsesReasoningSummary{},
+		})
+		sw.emit("response.reasoning_summary_part.added", map[string]any{
+			"item_id": sw.output[sw.reasoningIndex].ID, "output_index": sw.reasoningIndex, "summary_index": 0,
+			"part": responsesReasoningSummary{Type: "summary_text", Text: ""},
+		})
+	}
+	sw.reasoningText.WriteString(text)
+	sw.emit("response.reasoning_summary_text.delta", map[string]any{
+		"item_id": sw.output[sw.reasoningIndex].ID, "output_index": sw.reasoningIndex, "summary_index": 0, "delta": text,
+	})
+}
+
+func (sw *responsesStreamWriter) closeReasoning() {
+	if sw.reasoningIndex < 0 {
+		return
+	}
+	index := sw.reasoningIndex
+	sw.reasoningIndex = -1
+	item := &sw.output[index]
+	part := responsesReasoningSummary{Type: "summary_text", Text: sw.reasoningText.String()}
+	sw.emit("response.reasoning_summary_text.done", map[string]any{
+		"item_id": item.ID, "output_index": index, "summary_index": 0, "text": part.Text,
+	})
+	sw.emit("response.reasoning_summary_part.done", map[string]any{
+		"item_id": item.ID, "output_index": index, "summary_index": 0, "part": part,
+	})
+	item.Summary = []responsesReasoningSummary{part}
+	sw.doneItem(index)
+}
+
+func (sw *responsesStreamWriter) textDelta(text string) {
+	if text == "" {
+		return
+	}
+	sw.closeReasoning()
+	if sw.messageIndex < 0 {
+		sw.messageIndex = sw.addItem(responsesOutItem{
+			ID: "msg_" + wire.GenerateChatID(), Type: "message", Status: "in_progress", Role: "assistant",
+			Content: []responsesOutContent{},
+		})
+		sw.emit("response.content_part.added", map[string]any{
+			"item_id": sw.output[sw.messageIndex].ID, "output_index": sw.messageIndex, "content_index": 0,
+			"part": responsesOutContent{Type: "output_text", Text: "", Annotations: []responsesAnnotation{}},
+		})
+	}
+	sw.messageText.WriteString(text)
+	sw.emit("response.output_text.delta", map[string]any{
+		"item_id": sw.output[sw.messageIndex].ID, "output_index": sw.messageIndex, "content_index": 0,
+		"delta": text, "logprobs": []any{},
+	})
+}
+
+func (sw *responsesStreamWriter) closeMessage() {
+	if sw.messageIndex < 0 {
+		return
+	}
+	index := sw.messageIndex
+	sw.messageIndex = -1
+	item := &sw.output[index]
+	part := responsesOutContent{Type: "output_text", Text: sw.messageText.String(), Annotations: []responsesAnnotation{}}
+	sw.emit("response.output_text.done", map[string]any{
+		"item_id": item.ID, "output_index": index, "content_index": 0, "text": part.Text, "logprobs": []any{},
+	})
+	sw.emit("response.content_part.done", map[string]any{
+		"item_id": item.ID, "output_index": index, "content_index": 0, "part": part,
+	})
+	item.Content = []responsesOutContent{part}
+	sw.doneItem(index)
+}
+
+// toolCall emits one complete tool call (providers deliver tool calls whole),
+// preceded by its encrypted reasoning item when the call carries one.
+func (sw *responsesStreamWriter) toolCall(tc service.ToolCall, customTools map[string]bool) {
+	sw.closeReasoning()
+	sw.closeMessage()
+	if reasoning, ok := responsesReasoningItemFromSignature(tc.ThoughtSignature); ok {
+		index := sw.addItem(reasoning)
+		sw.doneItem(index)
+	}
+	item := responsesToolCallItem(tc, "in_progress", customTools)
+	if item.Type == "custom_tool_call" {
+		input := item.Input
+		item.Input = ""
+		index := sw.addItem(item)
+		sw.emit("response.custom_tool_call_input.delta", map[string]any{
+			"item_id": item.ID, "output_index": index, "delta": input,
+		})
+		sw.emit("response.custom_tool_call_input.done", map[string]any{
+			"item_id": item.ID, "output_index": index, "input": input,
+		})
+		sw.output[index].Input = input
+		sw.doneItem(index)
+		return
+	}
+	arguments := item.Arguments
+	item.Arguments = ""
+	index := sw.addItem(item)
+	sw.emit("response.function_call_arguments.delta", map[string]any{
+		"item_id": item.ID, "output_index": index, "delta": arguments,
+	})
+	sw.emit("response.function_call_arguments.done", map[string]any{
+		"item_id": item.ID, "output_index": index, "name": item.Name, "arguments": arguments,
+	})
+	sw.output[index].Arguments = arguments
+	sw.doneItem(index)
+}
+
+// finish closes open items and emits the terminal event: response.completed,
+// or response.incomplete with incomplete_details when the model stopped at
+// the output limit or a content filter.
+func (sw *responsesStreamWriter) finish(finishReason string, usage *service.Usage) {
+	sw.closeReasoning()
+	sw.closeMessage()
+	status, event := "completed", "response.completed"
+	var incomplete map[string]any
+	switch finishReason {
+	case "length":
+		status, event = "incomplete", "response.incomplete"
+		incomplete = map[string]any{"reason": "max_output_tokens"}
+	case "content_filter":
+		status, event = "incomplete", "response.incomplete"
+		incomplete = map[string]any{"reason": "content_filter"}
+	}
+	final := sw.envelope(status, sw.output)
+	if incomplete != nil {
+		final["incomplete_details"] = incomplete
+	}
+	if usage != nil {
+		final["usage"] = responsesUsageFrom(*usage)
+	}
+	sw.emit(event, map[string]any{"response": final})
+}
+
+// fail reports an error on a committed stream.
+func (sw *responsesStreamWriter) fail(err error) {
+	final := sw.envelope("failed", sw.output)
+	final["error"] = map[string]any{"code": "server_error", "message": err.Error()}
+	sw.emit("response.failed", map[string]any{"response": final})
+}
+
+func responsesUsageFrom(usage service.Usage) responsesUsage {
+	return responsesUsage{
+		InputTokens:  usage.TotalInputTokens(),
+		OutputTokens: usage.CompletionTokens,
+		TotalTokens:  usage.TotalTokenCount(),
+		InputTokensDetails: responsesInputTokensDetails{
+			CachedTokens: usage.CacheReadTokens,
+		},
+		OutputTokensDetails: responsesOutputTokensDetails{
+			ReasoningTokens: usage.ReasoningTokens,
+		},
+	}
+}
+
+// handleStreamingResponses streams one upstream call as Responses SSE events
+// (see responsesStreamWriter). A provider without streaming is called once
+// and its result is replayed as events.
 func (s *Server) handleStreamingResponses(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -470,6 +805,7 @@ func (s *Server) handleStreamingResponses(
 	parallelToolCalls *bool,
 	messages []service.Message,
 	tools []service.Tool,
+	customTools map[string]bool,
 	opts *service.ChatOptions,
 ) (committed bool, streamErr error) {
 	flusher, ok := w.(http.Flusher)
@@ -487,85 +823,13 @@ func (s *Server) handleStreamingResponses(
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	respID := "resp_" + wire.GenerateChatID()
-	createdAt := time.Now().Unix()
-
-	emitRaw := func(eventType string, data any) {
-		buf, _ := json.Marshal(data)
-		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventType, buf)
-		flusher.Flush()
-	}
-
-	// response.created is emitted lazily, on the first event that actually has
-	// something to say. It used to be written before the upstream stream was
-	// opened, which committed the response to this provider and is why streaming
-	// could not fall back — the event carries no upstream information, so
-	// deferring it costs nothing and makes an open failure recoverable.
-	emit := func(eventType string, data any) {
-		if !committed {
-			committed = true
-			emitRaw("response.created", map[string]any{
-				"type": "response.created",
-				"response": map[string]any{
-					"id":                  respID,
-					"object":              "response",
-					"created_at":          createdAt,
-					"status":              "in_progress",
-					"model":               fullModel,
-					"output":              []any{},
-					"metadata":            metadata,
-					"parallel_tool_calls": parallelToolCalls,
-				},
-			})
-		}
-		emitRaw(eventType, data)
-	}
-
-	// Try true streaming first.
+	sw := newResponsesStreamWriter(w, flusher, fullModel, metadata, parallelToolCalls)
 	callStart := time.Now()
 	var (
-		usage           *service.Usage
-		messageItemID   = "msg_" + wire.GenerateChatID()
-		messageStarted  bool
-		fullText        strings.Builder
-		reasoningText   strings.Builder
-		toolCallItems   = make(map[string]*responsesOutItem) // by tool_call ID
-		toolCallOrder   []string
-		reasoningByCall = make(map[string]responsesOutItem)
+		usage        *service.Usage
+		finishReason string
+		sawToolCalls bool
 	)
-
-	emitMessageStart := func() {
-		if messageStarted {
-			return
-		}
-		emit("response.output_item.added", map[string]any{
-			"type":         "response.output_item.added",
-			"output_index": 0,
-			"item": map[string]any{
-				"id":      messageItemID,
-				"type":    "message",
-				"status":  "in_progress",
-				"role":    "assistant",
-				"content": []any{},
-			},
-		})
-		messageStarted = true
-	}
-
-	emitDelta := func(text string) {
-		if text == "" {
-			return
-		}
-		emitMessageStart()
-		fullText.WriteString(text)
-		emit("response.output_text.delta", map[string]any{
-			"type":          "response.output_text.delta",
-			"item_id":       messageItemID,
-			"output_index":  0,
-			"content_index": 0,
-			"delta":         text,
-		})
-	}
 
 	if sp, ok := info.provider.(service.LLMStreamProvider); ok {
 		chunks, streamHeaders, err := sp.ChatStream(r.Context(), actualModel, messages, tools, opts)
@@ -579,10 +843,7 @@ func (s *Server) handleStreamingResponses(
 		s.noteProviderResponse(providerKey, streamHeaders)
 		for chunk := range chunks {
 			if chunk.Error != nil {
-				emit("response.failed", map[string]any{
-					"type":  "response.failed",
-					"error": map[string]any{"message": chunk.Error.Error(), "type": "server_error"},
-				})
+				sw.fail(chunk.Error)
 
 				// Reported on the committed stream; the chain cannot advance.
 				return true, nil
@@ -591,51 +852,18 @@ func (s *Server) handleStreamingResponses(
 				u := *chunk.Usage
 				usage = &u
 			}
-			emitDelta(chunk.Content)
-			if chunk.ReasoningContent != "" {
-				reasoningText.WriteString(chunk.ReasoningContent)
-			}
+			sw.reasoningDelta(chunk.ReasoningContent)
+			sw.textDelta(chunk.Content)
 			for _, tc := range chunk.ToolCalls {
 				s.cacheThoughtSignatures([]service.ToolCall{tc})
-				if reasoningItem, ok := responsesReasoningItemFromSignature(tc.ThoughtSignature); ok {
-					reasoningByCall[tc.ID] = reasoningItem
-				}
-				item, exists := toolCallItems[tc.ID]
-				if !exists {
-					item = &responsesOutItem{
-						ID:     "fc_" + wire.GenerateChatID(),
-						Type:   "function_call",
-						Status: "in_progress",
-						CallID: tc.ID,
-						Name:   tc.Name,
-					}
-					toolCallItems[tc.ID] = item
-					toolCallOrder = append(toolCallOrder, tc.ID)
-					emit("response.output_item.added", map[string]any{
-						"type":         "response.output_item.added",
-						"output_index": len(toolCallOrder),
-						"item": map[string]any{
-							"id":      item.ID,
-							"type":    "function_call",
-							"status":  "in_progress",
-							"call_id": tc.ID,
-							"name":    tc.Name,
-						},
-					})
-				}
-				argsJSON, _ := json.Marshal(tc.Arguments)
-				item.Arguments = string(argsJSON)
-				emit("response.function_call_arguments.delta", map[string]any{
-					"type":         "response.function_call_arguments.delta",
-					"item_id":      item.ID,
-					"output_index": indexOf(toolCallOrder, tc.ID) + 1,
-					"delta":        string(argsJSON),
-				})
+				sw.toolCall(tc, customTools)
+				sawToolCalls = true
+			}
+			if chunk.FinishReason != "" {
+				finishReason = wire.MapStreamFinishReason(chunk.FinishReason, sawToolCalls)
 			}
 		}
 	} else {
-		// Provider doesn't support streaming — fall back to one Chat call
-		// and emit the whole result as a single delta.
 		resp, err := info.provider.Chat(r.Context(), actualModel, messages, tools, opts)
 		if err != nil {
 			s.noteProviderError(providerKey, err)
@@ -645,162 +873,21 @@ func (s *Server) handleStreamingResponses(
 			return false, err
 		}
 		s.noteProviderResponse(providerKey, resp.Header)
-		if resp.ReasoningContent != "" {
-			reasoningText.WriteString(resp.ReasoningContent)
-		}
-		emitDelta(resp.Content)
-		for _, tc := range resp.ToolCalls {
-			if reasoningItem, ok := responsesReasoningItemFromSignature(tc.ThoughtSignature); ok {
-				reasoningByCall[tc.ID] = reasoningItem
-			}
-			item := &responsesOutItem{
-				ID:     "fc_" + wire.GenerateChatID(),
-				Type:   "function_call",
-				Status: "completed",
-				CallID: tc.ID,
-				Name:   tc.Name,
-			}
-			argsJSON, _ := json.Marshal(tc.Arguments)
-			item.Arguments = string(argsJSON)
-			toolCallItems[tc.ID] = item
-			toolCallOrder = append(toolCallOrder, tc.ID)
-			emit("response.output_item.added", map[string]any{
-				"type":         "response.output_item.added",
-				"output_index": len(toolCallOrder),
-				"item": map[string]any{
-					"id":        item.ID,
-					"type":      "function_call",
-					"status":    "in_progress",
-					"call_id":   tc.ID,
-					"name":      tc.Name,
-					"arguments": "",
-				},
-			})
-			emit("response.function_call_arguments.delta", map[string]any{
-				"type":         "response.function_call_arguments.delta",
-				"item_id":      item.ID,
-				"output_index": len(toolCallOrder),
-				"delta":        string(argsJSON),
-			})
-		}
-		if usage == nil {
-			u := resp.Usage
-			usage = &u
-		}
 		s.cacheThoughtSignatures(resp.ToolCalls)
-	}
-
-	// Close out the message item with done event (if started).
-	if messageStarted {
-		emit("response.output_text.done", map[string]any{
-			"type":          "response.output_text.done",
-			"item_id":       messageItemID,
-			"output_index":  0,
-			"content_index": 0,
-			"text":          fullText.String(),
-		})
-		emit("response.output_item.done", map[string]any{
-			"type":         "response.output_item.done",
-			"output_index": 0,
-			"item": map[string]any{
-				"id":     messageItemID,
-				"type":   "message",
-				"status": "completed",
-				"role":   "assistant",
-				"content": []any{map[string]any{
-					"type": "output_text",
-					"text": fullText.String(),
-				}},
-			},
-		})
-	}
-
-	// Close out tool-call items.
-	for i, tcID := range toolCallOrder {
-		item := toolCallItems[tcID]
-		emit("response.output_item.done", map[string]any{
-			"type":         "response.output_item.done",
-			"output_index": i + 1,
-			"item": map[string]any{
-				"id":        item.ID,
-				"type":      "function_call",
-				"status":    "completed",
-				"call_id":   item.CallID,
-				"name":      item.Name,
-				"arguments": item.Arguments,
-			},
-		})
-	}
-
-	// Final response.completed
-	output := make([]responsesOutItem, 0, 1+len(reasoningByCall)+len(toolCallOrder))
-	if len(reasoningByCall) == 0 && reasoningText.Len() > 0 {
-		output = append(output, responsesOutItem{
-			ID:   "rs_" + wire.GenerateChatID(),
-			Type: "reasoning",
-			Summary: []responsesReasoningSummary{{
-				Type: "summary_text",
-				Text: reasoningText.String(),
-			}},
-		})
-	}
-	if messageStarted {
-		text := fullText.String()
-		output = append(output, responsesOutItem{
-			ID:     messageItemID,
-			Type:   "message",
-			Status: "completed",
-			Role:   "assistant",
-			Content: []responsesOutContent{{
-				Type: "output_text",
-				Text: text,
-			}},
-		})
-	}
-	reasoningSummaryAttached := false
-	for _, tcID := range toolCallOrder {
-		if reasoningItem, ok := reasoningByCall[tcID]; ok {
-			if !reasoningSummaryAttached && reasoningText.Len() > 0 && len(reasoningItem.Summary) == 0 {
-				reasoningItem.Summary = []responsesReasoningSummary{{
-					Type: "summary_text",
-					Text: reasoningText.String(),
-				}}
-			}
-			reasoningSummaryAttached = true
-			output = append(output, reasoningItem)
+		sw.reasoningDelta(resp.ReasoningContent)
+		sw.textDelta(resp.Content)
+		for _, tc := range resp.ToolCalls {
+			sw.toolCall(tc, customTools)
 		}
-		output = append(output, *toolCallItems[tcID])
+		finishReason = wire.NormalizeFinishReason(resp)
+		u := resp.Usage
+		usage = &u
 	}
 
-	finalResp := map[string]any{
-		"id":                  respID,
-		"object":              "response",
-		"created_at":          createdAt,
-		"status":              "completed",
-		"model":               fullModel,
-		"output":              output,
-		"metadata":            metadata,
-		"parallel_tool_calls": parallelToolCalls,
-	}
+	sw.finish(finishReason, usage)
 	if usage != nil {
-		finalResp["usage"] = responsesUsage{
-			InputTokens:  usage.TotalInputTokens(),
-			OutputTokens: usage.CompletionTokens,
-			TotalTokens:  usage.TotalTokenCount(),
-			InputTokensDetails: responsesInputTokensDetails{
-				CachedTokens: usage.CacheReadTokens,
-			},
-			OutputTokensDetails: responsesOutputTokensDetails{
-				ReasoningTokens: usage.ReasoningTokens,
-			},
-		}
 		s.recordUsageAsync(r.Context(), auth, fullModel, *usage, time.Since(callStart).Milliseconds(), "ok", "", "")
 	}
-	emit("response.completed", map[string]any{
-		"type":     "response.completed",
-		"response": finalResp,
-	})
-
 	return true, nil
 }
 
@@ -816,16 +903,6 @@ func responsesReasoningItemFromSignature(signature string) (responsesOutItem, bo
 		item.ID = "rs_" + wire.GenerateChatID()
 	}
 	return item, true
-}
-
-// indexOf returns the position of s in slice, or -1 if absent.
-func indexOf(slice []string, s string) int {
-	for i, v := range slice {
-		if v == s {
-			return i
-		}
-	}
-	return -1
 }
 
 // buildMockResponsesResponse mirrors buildMockChatResponse for the Responses API shape.
@@ -915,13 +992,17 @@ func responsesInputToOpenAIMessages(raw json.RawMessage, instructions string) ([
 				return nil, err
 			}
 			msgs = append(msgs, m)
-		case "function_call":
+		case "function_call", "custom_tool_call":
 			callID, _ := item["call_id"].(string)
 			if callID == "" {
 				callID, _ = item["id"].(string)
 			}
 			name, _ := item["name"].(string)
 			args, _ := item["arguments"].(string)
+			if itype == "custom_tool_call" {
+				input, _ := item["input"].(string)
+				args = mustJSONObject(map[string]any{customToolInputKey: input})
+			}
 			msgs = append(msgs, wire.OpenAIMessage{
 				Role:    "assistant",
 				Content: json.RawMessage(`""`),
@@ -936,16 +1017,19 @@ func responsesInputToOpenAIMessages(raw json.RawMessage, instructions string) ([
 				}},
 			})
 			pendingReasoning = ""
-		case "function_call_output":
+		case "function_call_output", "custom_tool_call_output":
 			callID, _ := item["call_id"].(string)
 			if callID == "" {
 				callID, _ = item["id"].(string)
 			}
-			output, _ := item["output"].(string)
+			content, err := responsesToolOutputContent(item["output"])
+			if err != nil {
+				return nil, err
+			}
 			msgs = append(msgs, wire.OpenAIMessage{
 				Role:       "tool",
 				ToolCallID: callID,
-				Content:    json.RawMessage(mustJSONString(output)),
+				Content:    content,
 			})
 		case "reasoning":
 			if encrypted, _ := item["encrypted_content"].(string); encrypted != "" {
@@ -955,11 +1039,62 @@ func responsesInputToOpenAIMessages(raw json.RawMessage, instructions string) ([
 				}
 				pendingReasoning = string(encoded)
 			}
+		case "item_reference":
+			return nil, fmt.Errorf("input item type %q refers to state stored by OpenAI, which this gateway does not keep; send the referenced items themselves", itype)
 		default:
+			if responsesHostedToolItem(itype) {
+				// Calls of OpenAI-hosted tools ran on OpenAI's servers; no
+				// provider here can replay them, and tools that produce them
+				// are not offered by this gateway.
+				continue
+			}
 			return nil, fmt.Errorf("unsupported input item type %q", itype)
 		}
 	}
 	return msgs, nil
+}
+
+// responsesHostedToolItem reports input items produced by OpenAI-hosted tools
+// (and server-side compaction), which a stateless gateway cannot replay.
+func responsesHostedToolItem(itype string) bool {
+	switch itype {
+	case "web_search_call", "file_search_call", "code_interpreter_call", "computer_call", "computer_call_output",
+		"image_generation_call", "local_shell_call", "local_shell_call_output", "shell_call", "shell_call_output",
+		"apply_patch_call", "apply_patch_call_output", "mcp_call", "mcp_list_tools", "mcp_approval_request",
+		"mcp_approval_response", "tool_search_call", "tool_search_output", "compaction":
+		return true
+	}
+	return false
+}
+
+// responsesToolOutputContent converts a tool output — a string, or an array
+// of input_text / input_image / input_file / input_audio parts — into a chat
+// tool message content. It used to accept only a string, so a tool returning
+// a screenshot reached the model as an empty result.
+func responsesToolOutputContent(output any) (json.RawMessage, error) {
+	switch o := output.(type) {
+	case nil:
+		return json.RawMessage(`""`), nil
+	case string:
+		return json.RawMessage(mustJSONString(o)), nil
+	case []any:
+		buf, err := json.Marshal(responsesContentPartsToChat(o))
+		if err != nil {
+			return nil, err
+		}
+		return buf, nil
+	default:
+		buf, err := json.Marshal(o)
+		if err != nil {
+			return nil, err
+		}
+		return json.RawMessage(mustJSONString(string(buf))), nil
+	}
+}
+
+func mustJSONObject(v map[string]any) string {
+	buf, _ := json.Marshal(v)
+	return string(buf)
 }
 
 func responsesMessageItemToOpenAI(item map[string]any) (wire.OpenAIMessage, error) {
@@ -978,52 +1113,7 @@ func responsesMessageItemToOpenAI(item map[string]any) (wire.OpenAIMessage, erro
 			Content: json.RawMessage(mustJSONString(c)),
 		}, nil
 	case []any:
-		// Translate Responses content parts to chat.completions content parts.
-		// input_text → text, output_text → text, input_image → image_url,
-		// input_file → file. Anything else passes through.
-		parts := make([]map[string]any, 0, len(c))
-		for _, raw := range c {
-			p, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			t, _ := p["type"].(string)
-			switch t {
-			case "input_text", "output_text", "text":
-				text, _ := p["text"].(string)
-				parts = append(parts, map[string]any{"type": "text", "text": text})
-			case "input_image":
-				url, _ := p["image_url"].(string)
-				if url == "" {
-					// Some clients nest image_url like {image_url:{url:"..."}}
-					if inner, ok := p["image_url"].(map[string]any); ok {
-						url, _ = inner["url"].(string)
-					}
-				}
-				if url == "" {
-					continue
-				}
-				image := map[string]any{"url": url}
-				if detail, ok := p["detail"]; ok {
-					image["detail"] = detail
-				}
-				parts = append(parts, map[string]any{
-					"type":      "image_url",
-					"image_url": image,
-				})
-			case "input_file":
-				file := map[string]any{}
-				for _, key := range []string{"filename", "file_id", "file_data", "file_url"} {
-					if value, ok := p[key]; ok {
-						file[key] = value
-					}
-				}
-				parts = append(parts, map[string]any{"type": "file", "file": file})
-			default:
-				parts = append(parts, p)
-			}
-		}
-		buf, err := json.Marshal(parts)
+		buf, err := json.Marshal(responsesContentPartsToChat(c))
 		if err != nil {
 			return wire.OpenAIMessage{}, err
 		}
@@ -1035,6 +1125,80 @@ func responsesMessageItemToOpenAI(item map[string]any) (wire.OpenAIMessage, erro
 		}
 		return wire.OpenAIMessage{Role: role, Content: buf}, nil
 	}
+}
+
+// responsesContentPartsToChat translates Responses content parts to
+// chat.completions content parts: input_text/output_text → text,
+// input_image → image_url, input_file → file, input_audio → input_audio.
+// Anything else passes through.
+func responsesContentPartsToChat(c []any) []map[string]any {
+	parts := make([]map[string]any, 0, len(c))
+	for _, raw := range c {
+		p, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		t, _ := p["type"].(string)
+		switch t {
+		case "input_text", "output_text", "text":
+			text, _ := p["text"].(string)
+			parts = append(parts, map[string]any{"type": "text", "text": text})
+		case "input_image":
+			url, _ := p["image_url"].(string)
+			if url == "" {
+				// Some clients nest image_url like {image_url:{url:"..."}}
+				if inner, ok := p["image_url"].(map[string]any); ok {
+					url, _ = inner["url"].(string)
+				}
+			}
+			if url == "" {
+				continue
+			}
+			image := map[string]any{"url": url}
+			if detail, ok := p["detail"]; ok {
+				image["detail"] = detail
+			}
+			parts = append(parts, map[string]any{
+				"type":      "image_url",
+				"image_url": image,
+			})
+		case "input_file":
+			file := map[string]any{}
+			for _, key := range []string{"filename", "file_id", "file_data", "file_url"} {
+				if value, ok := p[key]; ok {
+					file[key] = value
+				}
+			}
+			parts = append(parts, map[string]any{"type": "file", "file": file})
+		case "input_audio":
+			parts = append(parts, responsesAudioPart(p))
+		default:
+			parts = append(parts, p)
+		}
+	}
+	return parts
+}
+
+// responsesAudioPart converts a Responses input_audio part ({audio_url:
+// "data:audio/wav;base64,…"}, or the chat shape {input_audio:{data, format}})
+// into the chat.completions input_audio part.
+func responsesAudioPart(p map[string]any) map[string]any {
+	if _, ok := p["input_audio"].(map[string]any); ok {
+		return p
+	}
+	url, _ := p["audio_url"].(string)
+	header, data, ok := strings.Cut(strings.TrimPrefix(url, "data:"), ";base64,")
+	if !ok || !strings.HasPrefix(url, "data:") {
+		return p
+	}
+	format := strings.TrimPrefix(header, "audio/")
+	switch format {
+	case "mpeg":
+		format = "mp3"
+	case "x-wav", "wave":
+		format = "wav"
+	}
+	return map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": data, "format": format}}
 }
 
 // responsesRequestToChatOptions builds ChatOptions from the Responses API
@@ -1064,7 +1228,7 @@ func responsesRequestToChatOptions(req *responsesRequest) *service.ChatOptions {
 		hasAny = true
 	}
 	if tc := wire.ParseToolChoice(req.ToolChoice); tc != nil {
-		if object, ok := tc.(map[string]any); ok && object["type"] == "function" {
+		if object, ok := tc.(map[string]any); ok && (object["type"] == "function" || object["type"] == "custom") {
 			if name, ok := object["name"].(string); ok && name != "" {
 				tc = map[string]any{"type": "function", "function": map[string]any{"name": name}}
 			}
@@ -1082,6 +1246,30 @@ func responsesRequestToChatOptions(req *responsesRequest) *service.ChatOptions {
 	}
 	if req.Reasoning != nil && req.Reasoning.Effort != "" {
 		opts.ReasoningEffort = req.Reasoning.Effort
+		hasAny = true
+	}
+	if req.Reasoning != nil && req.Reasoning.Summary != "" {
+		opts.ReasoningSummary = req.Reasoning.Summary
+		hasAny = true
+	}
+	if req.ServiceTier != "" {
+		opts.ServiceTier = req.ServiceTier
+		hasAny = true
+	}
+	if req.PromptCacheKey != "" {
+		opts.PromptCacheKey = req.PromptCacheKey
+		hasAny = true
+	}
+	if req.SafetyIdentifier != "" {
+		opts.SafetyIdentifier = req.SafetyIdentifier
+		hasAny = true
+	}
+	if req.MaxToolCalls != nil {
+		opts.MaxToolCalls = req.MaxToolCalls
+		hasAny = true
+	}
+	if req.Text != nil && req.Text.Verbosity != "" {
+		opts.Verbosity = req.Text.Verbosity
 		hasAny = true
 	}
 	if len(req.ExtraBody) > 0 {
@@ -1117,7 +1305,7 @@ func responsesRequestToChatOptions(req *responsesRequest) *service.ChatOptions {
 
 // buildResponsesResponse maps an internal LLMResponse to the OpenAI
 // Responses API output shape.
-func buildResponsesResponse(model string, metadata map[string]any, parallelToolCalls *bool, resp *service.LLMResponse) *responsesResponse {
+func buildResponsesResponse(model string, metadata map[string]any, parallelToolCalls *bool, resp *service.LLMResponse, customTools map[string]bool) *responsesResponse {
 	out := &responsesResponse{
 		ID:                "resp_" + ulid.Make().String(),
 		Object:            "response",
@@ -1131,8 +1319,10 @@ func buildResponsesResponse(model string, metadata map[string]any, parallelToolC
 	switch wire.NormalizeFinishReason(resp) {
 	case "length":
 		out.Status = "incomplete"
+		out.IncompleteDetails = map[string]any{"reason": "max_output_tokens"}
 	case "content_filter":
 		out.Status = "incomplete"
+		out.IncompleteDetails = map[string]any{"reason": "content_filter"}
 	default:
 		out.Status = "completed"
 	}
@@ -1180,30 +1370,51 @@ func buildResponsesResponse(model string, metadata map[string]any, parallelToolC
 			reasoningSummaryAttached = true
 			out.Output = append(out.Output, item)
 		}
-		argsJSON, _ := json.Marshal(tc.Arguments)
-		out.Output = append(out.Output, responsesOutItem{
-			ID:        "fc_" + ulid.Make().String(),
-			Type:      "function_call",
-			Status:    "completed",
-			CallID:    tc.ID,
-			Name:      tc.Name,
-			Arguments: string(argsJSON),
-		})
+		out.Output = append(out.Output, responsesToolCallItem(tc, "completed", customTools))
 	}
 
-	out.Usage = responsesUsage{
-		InputTokens:  resp.Usage.TotalInputTokens(),
-		OutputTokens: resp.Usage.CompletionTokens,
-		TotalTokens:  resp.Usage.TotalTokenCount(),
-		InputTokensDetails: responsesInputTokensDetails{
-			CachedTokens: resp.Usage.CacheReadTokens,
-		},
-		OutputTokensDetails: responsesOutputTokensDetails{
-			ReasoningTokens: resp.Usage.ReasoningTokens,
-		},
-	}
+	out.Usage = responsesUsageFrom(resp.Usage)
 
 	return out
+}
+
+// responsesToolCallItem renders a tool call as a function_call item, or as a
+// custom_tool_call item carrying raw text when it calls a custom tool.
+func responsesToolCallItem(tc service.ToolCall, status string, customTools map[string]bool) responsesOutItem {
+	if customTools[tc.Name] {
+		return responsesOutItem{
+			ID:     "ctc_" + wire.GenerateChatID(),
+			Type:   "custom_tool_call",
+			Status: status,
+			CallID: tc.ID,
+			Name:   tc.Name,
+			Input:  customToolInput(tc.Arguments),
+		}
+	}
+	argsJSON, _ := json.Marshal(tc.Arguments)
+	return responsesOutItem{
+		ID:        "fc_" + wire.GenerateChatID(),
+		Type:      "function_call",
+		Status:    status,
+		CallID:    tc.ID,
+		Name:      tc.Name,
+		Arguments: string(argsJSON),
+	}
+}
+
+// responsesStatefulParam names a request field that needs server-side state
+// this gateway does not keep. Ignoring one would silently drop the
+// conversation the caller expects the model to see.
+func responsesStatefulParam(req *responsesRequest) (string, string) {
+	switch {
+	case req.PreviousResponseID != "":
+		return "previous_response_id", "previous_response_id is not supported by this gateway; include the full conversation in the input"
+	case len(req.Conversation) > 0 && string(req.Conversation) != "null":
+		return "conversation", "conversation is not supported by this gateway; include the full conversation in the input"
+	case req.Background != nil && *req.Background:
+		return "background", "background responses are not supported by this gateway; use stream: true for long responses"
+	}
+	return "", ""
 }
 
 // mustJSONString JSON-encodes a string and returns the encoded form.

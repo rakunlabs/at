@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"time"
 
@@ -16,21 +17,31 @@ import (
 
 // imagesGenRequest mirrors the OpenAI image generation request body.
 type imagesGenRequest struct {
-	Model          string `json:"model"`
-	Prompt         string `json:"prompt"`
-	N              int    `json:"n,omitempty"`
-	Size           string `json:"size,omitempty"`
-	Quality        string `json:"quality,omitempty"`
-	Style          string `json:"style,omitempty"`
-	ResponseFormat string `json:"response_format,omitempty"` // "url" | "b64_json"
-	User           string `json:"user,omitempty"`
+	Model             string `json:"model"`
+	Prompt            string `json:"prompt"`
+	N                 int    `json:"n,omitempty"`
+	Size              string `json:"size,omitempty"`
+	Quality           string `json:"quality,omitempty"`
+	Style             string `json:"style,omitempty"`
+	ResponseFormat    string `json:"response_format,omitempty"` // "url" | "b64_json"
+	User              string `json:"user,omitempty"`
+	SafetyIdentifier  string `json:"safety_identifier,omitempty"`
+	Background        string `json:"background,omitempty"`
+	OutputFormat      string `json:"output_format,omitempty"`
+	OutputCompression *int   `json:"output_compression,omitempty"`
+	Moderation        string `json:"moderation,omitempty"`
+	Stream            bool   `json:"stream,omitempty"`
 }
 
 // imagesGenResponse mirrors the OpenAI image generation response.
 type imagesGenResponse struct {
-	Created int64            `json:"created"`
-	Data    []imagesGenDatum `json:"data"`
-	Usage   *imagesUsage     `json:"usage,omitempty"`
+	Created      int64            `json:"created"`
+	Data         []imagesGenDatum `json:"data"`
+	Usage        *imagesUsage     `json:"usage,omitempty"`
+	OutputFormat string           `json:"output_format,omitempty"`
+	Size         string           `json:"size,omitempty"`
+	Quality      string           `json:"quality,omitempty"`
+	Background   string           `json:"background,omitempty"`
 }
 
 type imagesGenDatum struct {
@@ -39,8 +50,11 @@ type imagesGenDatum struct {
 	RevisedPrompt string `json:"revised_prompt,omitempty"`
 }
 
+// imagesUsage is GPT Image's token usage block.
 type imagesUsage struct {
-	TotalTokens int `json:"total_tokens,omitempty"`
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
+	TotalTokens  int `json:"total_tokens"`
 }
 
 // Images handles POST /gateway/v1/images/generations.
@@ -59,6 +73,16 @@ func (s *Server) Images(w http.ResponseWriter, r *http.Request) {
 		gatewayBadRequest(w, "prompt is required", "prompt", "")
 		return
 	}
+	if req.Stream {
+		// Partial-image streaming is not relayed; answering a stream request
+		// with a plain JSON body would leave an SSE client waiting.
+		gatewayBadRequest(w, "streaming image generation is not supported by this gateway; omit stream", "stream", "")
+		return
+	}
+	safetyIdentifier := req.SafetyIdentifier
+	if safetyIdentifier == "" {
+		safetyIdentifier = req.User
+	}
 
 	imgProvider, ok := info.provider.(service.ImageProvider)
 	if !ok {
@@ -74,12 +98,17 @@ func (s *Server) Images(w http.ResponseWriter, r *http.Request) {
 
 	callStart := time.Now()
 	resp, err := imgProvider.GenerateImage(r.Context(), service.ImageGenerateRequest{
-		Prompt:  req.Prompt,
-		Model:   actualModel,
-		N:       req.N,
-		Size:    req.Size,
-		Quality: req.Quality,
-		Style:   req.Style,
+		Prompt:            req.Prompt,
+		Model:             actualModel,
+		N:                 req.N,
+		Size:              req.Size,
+		Quality:           req.Quality,
+		Style:             req.Style,
+		Background:        req.Background,
+		OutputFormat:      req.OutputFormat,
+		OutputCompression: req.OutputCompression,
+		Moderation:        req.Moderation,
+		SafetyIdentifier:  safetyIdentifier,
 	})
 	latencyMs := time.Since(callStart).Milliseconds()
 	if err != nil {
@@ -100,11 +129,19 @@ func (s *Server) Images(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	out := imagesGenResponse{
-		Created: time.Now().Unix(),
-		Data:    data,
+		Created:      time.Now().Unix(),
+		Data:         data,
+		OutputFormat: resp.OutputFormat,
+		Size:         resp.Size,
+		Quality:      resp.Quality,
+		Background:   resp.Background,
 	}
-	if resp.Usage.TotalTokens > 0 || resp.Usage.PromptTokens > 0 {
-		out.Usage = &imagesUsage{TotalTokens: resp.Usage.TotalTokenCount()}
+	if resp.Usage.TotalTokenCount() > 0 {
+		out.Usage = &imagesUsage{
+			InputTokens:  resp.Usage.PromptTokens,
+			OutputTokens: resp.Usage.CompletionTokens,
+			TotalTokens:  resp.Usage.TotalTokenCount(),
+		}
 	}
 
 	s.recordUsageAsync(r.Context(), auth, fullModel, resp.Usage, latencyMs, "ok", "", "")
@@ -115,11 +152,31 @@ func (s *Server) Images(w http.ResponseWriter, r *http.Request) {
 
 // audioSpeechRequest mirrors the OpenAI TTS request body.
 type audioSpeechRequest struct {
-	Model          string  `json:"model"`
-	Input          string  `json:"input"`
-	Voice          string  `json:"voice,omitempty"`
-	ResponseFormat string  `json:"response_format,omitempty"` // "mp3" (default) | "opus" | "aac" | "flac" | "wav" | "pcm"
-	Speed          float64 `json:"speed,omitempty"`
+	Model          string          `json:"model"`
+	Input          string          `json:"input"`
+	Voice          json.RawMessage `json:"voice,omitempty"`           // name or {"id": "voice_…"}
+	ResponseFormat string          `json:"response_format,omitempty"` // "mp3" (default) | "opus" | "aac" | "flac" | "wav" | "pcm"
+	Speed          float64         `json:"speed,omitempty"`
+	Instructions   string          `json:"instructions,omitempty"`
+	StreamFormat   string          `json:"stream_format,omitempty"` // "audio" (default) | "sse"
+}
+
+// speechVoiceName reads a voice given as a string or a {"id"} object.
+func speechVoiceName(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
+	}
+	var name string
+	if json.Unmarshal(raw, &name) == nil {
+		return name, nil
+	}
+	var custom struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &custom); err != nil || custom.ID == "" {
+		return "", fmt.Errorf("voice must be a voice name or an object with an id")
+	}
+	return custom.ID, nil
 }
 
 // AudioSpeech handles POST /gateway/v1/audio/speech. Returns raw audio bytes
@@ -139,6 +196,15 @@ func (s *Server) AudioSpeech(w http.ResponseWriter, r *http.Request) {
 		gatewayBadRequest(w, "input is required", "input", "")
 		return
 	}
+	voice, err := speechVoiceName(req.Voice)
+	if err != nil {
+		gatewayBadRequest(w, err.Error(), "voice", "")
+		return
+	}
+	if req.StreamFormat == "sse" {
+		gatewayBadRequest(w, "stream_format \"sse\" is not supported by this gateway; omit it to receive the audio file", "stream_format", "")
+		return
+	}
 
 	audioProvider, ok := info.provider.(service.AudioProvider)
 	if !ok {
@@ -156,9 +222,10 @@ func (s *Server) AudioSpeech(w http.ResponseWriter, r *http.Request) {
 	resp, err := audioProvider.GenerateAudio(r.Context(), service.AudioGenerateRequest{
 		Input:          req.Input,
 		Model:          actualModel,
-		Voice:          req.Voice,
+		Voice:          voice,
 		ResponseFormat: req.ResponseFormat,
 		Speed:          req.Speed,
+		Instructions:   req.Instructions,
 	})
 	latencyMs := time.Since(callStart).Milliseconds()
 	if err != nil {
@@ -193,15 +260,16 @@ func (s *Server) AudioSpeech(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(audioBytes)
 
-	// TTS responses don't carry token usage; pass empty Usage.
-	s.recordUsageAsync(r.Context(), auth, fullModel, service.Usage{}, latencyMs, "ok", "", "")
+	// Realtime speech reports token usage; Speech API models report none.
+	s.recordUsageAsync(r.Context(), auth, fullModel, resp.Usage, latencyMs, "ok", "", "")
 }
 
 // ─── Audio transcription (POST /gateway/v1/audio/transcriptions) ───
 
 // AudioTranscriptions handles POST /gateway/v1/audio/transcriptions.
 // Accepts multipart/form-data with fields: file, model, language?, prompt?,
-// response_format? (json / verbose_json / text / srt / vtt — default verbose_json).
+// response_format? (json / verbose_json / diarized_json / text / srt / vtt —
+// the provider default, json, when omitted) and any further provider fields.
 func (s *Server) AudioTranscriptions(w http.ResponseWriter, r *http.Request) {
 	s.serveAudioSpeechToText(w, r, false)
 }
@@ -314,10 +382,14 @@ func (s *Server) serveAudioSpeechToText(w http.ResponseWriter, r *http.Request, 
 		contentType = "audio/mpeg"
 	}
 
-	respFormat := r.FormValue("response_format")
-	if respFormat == "" {
-		respFormat = "verbose_json"
+	if r.FormValue("stream") == "true" {
+		gatewayBadRequest(w, "streaming transcription is not supported by this gateway; omit stream", "stream", "")
+		return
 	}
+	// An omitted response_format stays omitted: OpenAI's default is json,
+	// and gpt-transcribe accepts nothing else. This used to default to
+	// verbose_json, which those models refuse.
+	respFormat := r.FormValue("response_format")
 
 	callStart := time.Now()
 	resp, err := audioProvider.TranscribeAudio(r.Context(), service.AudioTranscribeRequest{
@@ -329,6 +401,7 @@ func (s *Server) serveAudioSpeechToText(w http.ResponseWriter, r *http.Request, 
 		Prompt:         r.FormValue("prompt"),
 		ResponseFormat: respFormat,
 		Translate:      translate,
+		Options:        transcriptionOptions(r.MultipartForm),
 	})
 	latencyMs := time.Since(callStart).Milliseconds()
 	if err != nil {
@@ -342,21 +415,72 @@ func (s *Server) serveAudioSpeechToText(w http.ResponseWriter, r *http.Request, 
 	}
 
 	s.noteProviderSuccess(providerKey)
-	s.recordUsageAsync(r.Context(), auth, model, service.Usage{}, latencyMs, "ok", "", "")
+	s.recordUsageAsync(r.Context(), auth, model, transcriptionUsage(resp.Raw), latencyMs, "ok", "", "")
+	writeTranscription(w, respFormat, resp)
+}
 
-	// Match OpenAI's response shape based on response_format.
-	switch respFormat {
-	case "text":
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+// transcriptionFormFields are the fields the gateway reads itself; every other
+// text field (temperature, languages[], keywords[], include[],
+// timestamp_granularities[], chunking_strategy, known_speaker_*[]) is passed
+// to the provider unchanged, so new options need no gateway change.
+var transcriptionFormFields = map[string]bool{
+	"file": true, "model": true, "language": true, "prompt": true, "response_format": true, "stream": true,
+}
+
+func transcriptionOptions(form *multipart.Form) map[string][]string {
+	if form == nil {
+		return nil
+	}
+	options := map[string][]string{}
+	for key, values := range form.Value {
+		if !transcriptionFormFields[key] && len(values) > 0 {
+			options[key] = values
+		}
+	}
+	return options
+}
+
+// transcriptionUsage reads a token usage block ({"type":"tokens", ...}) so
+// token-billed transcription models are metered; duration usage is not tokens.
+func transcriptionUsage(raw json.RawMessage) service.Usage {
+	var body struct {
+		Usage struct {
+			Type         string `json:"type"`
+			InputTokens  int    `json:"input_tokens"`
+			OutputTokens int    `json:"output_tokens"`
+			TotalTokens  int    `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &body) != nil || body.Usage.Type != "tokens" {
+		return service.Usage{}
+	}
+	return service.Usage{
+		PromptTokens:     body.Usage.InputTokens,
+		CompletionTokens: body.Usage.OutputTokens,
+		TotalTokens:      body.Usage.TotalTokens,
+	}
+}
+
+// writeTranscription answers in the shape the client asked for. A provider's
+// own JSON is returned unchanged, so usage, languages, words, speaker
+// segments and logprobs reach the client; srt/vtt/text keep their content.
+func writeTranscription(w http.ResponseWriter, respFormat string, resp *service.AudioTranscribeResponse) {
+	switch {
+	case len(resp.Raw) > 0:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(resp.Raw)
+	case respFormat == "text" || respFormat == "srt" || respFormat == "vtt" || resp.RawContentType != "":
+		contentType := resp.RawContentType
+		if contentType == "" {
+			contentType = "text/plain; charset=utf-8"
+		}
+		w.Header().Set("Content-Type", contentType)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(resp.Text))
-	case "srt", "vtt":
-		// We don't synthesize SRT/VTT here; fall back to plain text.
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(resp.Text))
-	case "verbose_json":
+	case respFormat == "verbose_json":
 		out := map[string]any{
+			"task":     "transcribe",
 			"text":     resp.Text,
 			"language": resp.Language,
 			"duration": resp.Duration,
@@ -364,12 +488,7 @@ func (s *Server) serveAudioSpeechToText(w http.ResponseWriter, r *http.Request, 
 		if len(resp.Segments) > 0 {
 			segments := make([]map[string]any, len(resp.Segments))
 			for i, seg := range resp.Segments {
-				segments[i] = map[string]any{
-					"id":    i,
-					"start": seg.Start,
-					"end":   seg.End,
-					"text":  seg.Text,
-				}
+				segments[i] = map[string]any{"id": i, "start": seg.Start, "end": seg.End, "text": seg.Text}
 			}
 			out["segments"] = segments
 		}

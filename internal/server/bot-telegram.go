@@ -109,8 +109,8 @@ func (s *Server) transcribeOpenAI(ctx context.Context, audioPath string) string 
 
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	_ = writer.WriteField("model", "whisper-1")
-	_ = writer.WriteField("response_format", "text")
+	// gpt-transcribe answers json only; whisper-1 shuts down on 2027-02-26.
+	_ = writer.WriteField("model", "gpt-transcribe")
 
 	part, err := writer.CreateFormFile("file", filepath.Base(audioPath))
 	if err != nil {
@@ -145,7 +145,14 @@ func (s *Server) transcribeOpenAI(ctx context.Context, audioPath string) string 
 		return ""
 	}
 
-	return strings.TrimSpace(string(respBody))
+	var transcript struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(respBody, &transcript); err != nil {
+		slog.Warn("transcribeAudio: unexpected response", "error", err)
+		return ""
+	}
+	return strings.TrimSpace(transcript.Text)
 }
 
 // transcribeLocal uses locally installed whisper or faster-whisper via uvx.

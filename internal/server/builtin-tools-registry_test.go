@@ -20,7 +20,7 @@ func TestBuiltinRegistryComplete(t *testing.T) {
 	if len(builtinToolRegistry.byName) != len(all) || !reflect.DeepEqual(builtinTools, all) {
 		t.Fatal("discovery schemas/order differ from the validated registry")
 	}
-	nonHost := []string{"file_read", "file_write", "file_list", "files_get", "files_put", "batch_execute", "code_execute", "todo_read", "todo_write", "current_time", "whoami", "get_user_preferences", "set_user_preference", "guide_list", "guide_get", "agent_run", "agent_run_status", "agent_run_cancel", "decide", "generate_image", "telegram_notify", "run_log", "memory_write", "memory_read", "memory_search", "memory_list", "memory_links", "memory_daily", "memory_delete", "chat_history_search", "chat_history_read"}
+	nonHost := []string{"file_read", "file_write", "file_list", "files_get", "files_put", "batch_execute", "code_execute", "todo_read", "todo_write", "current_time", "whoami", "get_user_preferences", "set_user_preference", "guide_list", "guide_get", "agent_run", "agent_run_status", "agent_run_cancel", "decide", "generate_image", "generate_speech", "telegram_notify", "run_log", "memory_write", "memory_read", "memory_search", "memory_list", "memory_links", "memory_daily", "memory_delete", "chat_history_search", "chat_history_read"}
 	hostFiles := []string{"file_edit", "file_multiedit", "file_patch", "file_glob", "file_grep"}
 	workflowDefs := (&Server{}).builtinToolDefsForWorkflow()
 	for i, def := range builtinTools {

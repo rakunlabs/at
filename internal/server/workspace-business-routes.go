@@ -254,6 +254,7 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"POST", "/chat/completions", "models.use", "", ""},
 		{"GET", "/chats/conversations", "models.use", "", ""},
 		{"POST", "/chats/completions", "models.use", "", ""},
+		{"POST", "/chats/speech", "models.use", "", ""},
 		{"GET", "/chats/streams/{stream}", "models.use", "", ""},
 		{"DELETE", "/chats/streams/{stream}", "models.use", "", ""},
 		{"GET", "/chat/sessions/{id}/streams/{stream}", "agents.execute", "", ""},

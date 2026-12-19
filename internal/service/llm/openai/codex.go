@@ -23,7 +23,7 @@ const CodexDefaultResponsesURL = "https://chatgpt.com/backend-api/codex/response
 
 // The model catalog filters by Codex protocol client version, not AT's release
 // number. Keep this aligned with the supported upstream Codex contract.
-const CodexClientVersion = "0.178.0"
+const CodexClientVersion = "0.179.0"
 
 // Selecting ChatGPT auth on the ordinary OpenAI preset must not send Codex
 // credentials to the API-key /v1/chat/completions endpoint. Custom relays remain
@@ -775,7 +775,25 @@ func buildResponsesRequest(model string, messages []service.Message, tools []ser
 		if opts.ServiceTier != "" {
 			request["service_tier"] = opts.ServiceTier
 		}
+		if opts.Verbosity != "" {
+			text, _ := request["text"].(map[string]any)
+			if text == nil {
+				text = map[string]any{}
+				request["text"] = text
+			}
+			text["verbosity"] = opts.Verbosity
+		}
+		if opts.ReasoningSummary != "" && reasoningModel {
+			reasoning["summary"] = opts.ReasoningSummary
+		}
+		if style == responsesStyleCodex && opts.PromptCacheKey != "" {
+			// The API style gets it from applyRequestIdentity (host allowlist).
+			request["prompt_cache_key"] = opts.PromptCacheKey
+		}
 		if style == responsesStyleAPI {
+			if opts.MaxToolCalls != nil {
+				request["max_tool_calls"] = *opts.MaxToolCalls
+			}
 			// ChatGPT's Codex endpoint does not accept these; the public
 			// Responses API does.
 			if opts.MaxCompletionTokens != nil {

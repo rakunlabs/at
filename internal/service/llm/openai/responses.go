@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -39,8 +41,12 @@ func WithResponsesRoute(route ResponsesRoute) Option {
 
 var openAIResponsesLabel = responsesLabel{name: "OpenAI Responses", provider: "openai"}
 
-// usesResponses reports whether model is sent to the Responses API.
-func (p *Provider) usesResponses(ctx context.Context, model string) bool {
+// usesResponsesFor reports whether a request is sent to the Responses API. On
+// api.openai.com, GPT-5.6 and GPT-6 models refuse function tools on
+// /chat/completions unless the reasoning effort is "none" (GPT-6 Astra, 6.1
+// Sol and 6.2 not even then), so the automatic route also sends such requests
+// to /responses, where tools and reasoning combine.
+func (p *Provider) usesResponsesFor(ctx context.Context, model string, tools []service.Tool, opts *service.ChatOptions) bool {
 	if p.responsesRoute != nil {
 		return p.responsesRoute(ctx, model)
 	}
@@ -50,8 +56,47 @@ func (p *Provider) usesResponses(ctx context.Context, model string) bool {
 	case WireAPIChat:
 		return false
 	}
-	return openAIResponsesOnlyModel(p.BaseURL, model)
+	if openAIResponsesOnlyModel(p.BaseURL, model) {
+		return true
+	}
+	if len(tools) == 0 || !isOpenAIHost(p.BaseURL) {
+		return false
+	}
+	effort := ""
+	if opts != nil {
+		effort = opts.ReasoningEffort
+	}
+	return ChatToolsNeedResponses(model, effort)
 }
+
+// ChatToolsNeedResponses reports whether OpenAI refuses function tools for
+// this model and effort on /chat/completions (HTTP 400 "Function tools with
+// reasoning_effort are not supported … use /v1/responses"). From GPT-5.6 on,
+// tools work there only with reasoning_effort "none"; an omitted effort is
+// refused on GPT-6, and GPT-6 Astra, 6.1 Sol and 6.2+ have no "none" at all.
+func ChatToolsNeedResponses(model, effort string) bool {
+	id := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndex(id, "/"); i >= 0 {
+		id = id[i+1:]
+	}
+	m := gptVersionRe.FindStringSubmatch(id)
+	if m == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	switch {
+	case major < 5 || (major == 5 && minor < 6) || strings.Contains(id, "-chat"):
+		return false
+	case major == 5:
+		// GPT-5.6 still reasons and calls tools when the effort is omitted.
+		return effort != "" && effort != "none"
+	default:
+		return effort != "none"
+	}
+}
+
+var gptVersionRe = regexp.MustCompile(`^gpt-(\d+)(?:\.(\d+))?`)
 
 // openAIResponsesOnlyModel reports the models api.openai.com serves only
 // through /responses; /chat/completions answers them with a 400. Other hosts
@@ -112,7 +157,7 @@ func (p *Provider) chatStreamResponses(ctx context.Context, model string, messag
 
 	request := buildResponsesRequest(model, messages, tools, opts, responsesStyleAPI)
 	header := http.Header{}
-	applyPromptCacheKey(ctx, p.BaseURL, p.compat.PromptCacheKey, request, header)
+	p.applyRequestIdentity(ctx, opts, request, header)
 	body, err := json.Marshal(request)
 	if err != nil {
 		releaseOnce()

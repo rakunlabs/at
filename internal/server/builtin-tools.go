@@ -203,6 +203,18 @@ var builtinToolSchemas = []builtinToolDef{
 		"expires_in_seconds": map[string]any{"type": "integer", "minimum": 60, "maximum": 604800, "description": "Lifetime of each download_url when called through an external MCP client (default 86400 = 24 hours, maximum 7 days)"},
 	}, "required": []string{"prompt"}}},
 
+	// ─── Speech Tools ───
+	{Name: "generate_speech", Description: generateSpeechUsage, InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+		"text":               map[string]any{"type": "string", "description": "The exact words to speak (up to 20000 characters)"},
+		"provider":           map[string]any{"type": "string", "description": "Key of a speech-capable provider (OpenAI with an API key, or MiniMax), optionally provider/model. May be omitted when only one exists; an error then lists the valid keys"},
+		"model":              map[string]any{"type": "string", "description": "Speech model. OpenAI defaults to gpt-realtime-2.1-mini (Realtime API); gpt-4o-mini-tts and tts-1 work until OpenAI shuts them down on 2027-01-06. MiniMax defaults to speech-2.8-hd"},
+		"voice":              map[string]any{"type": "string", "description": "OpenAI: alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin (default) or cedar, or a custom voice ID voice_…; MiniMax: a voice ID"},
+		"instructions":       map[string]any{"type": "string", "description": "How to speak: tone, emotion, pace, accent (OpenAI)"},
+		"speed":              map[string]any{"type": "number", "minimum": 0.25, "maximum": 1.5, "description": "Playback speed multiplier, 0.25–1.5 (default 1)"},
+		"format":             map[string]any{"type": "string", "enum": []string{"mp3", "wav", "opus", "aac", "flac"}, "description": "Audio format (default mp3)"},
+		"expires_in_seconds": map[string]any{"type": "integer", "minimum": 60, "maximum": 604800, "description": "Lifetime of the download_url when called through an external MCP client (default 86400)"},
+	}, "required": []string{"text"}}},
+
 	// ─── User Preference Tools ───
 	{Name: "telegram_notify", Description: "Send a short progress notification to the Telegram chat that started the current task (for example 'Started', 'Topic selected: …', 'Uploaded privately: <url>'). The destination is the task's own chat and cannot be chosen; outside a Telegram-started task nothing is sent and the result says so. Keep messages short; at most 20 per task. The final result is delivered automatically, so do not repeat it here.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"message": map[string]any{"type": "string", "description": "Plain text, at most 1500 characters"}}, "required": []string{"message"}}},
 	{Name: "run_log", Description: "Record progress in the run log of the cron schedule that started this work, shown on the Cron schedules page. Call it at meaningful milestones (for example 'Topic selected: …', 'Video rendered', 'Uploaded: <url>') and once at the end with status completed, partial or failed plus a one-line summary of what was and was not done, so a person can tell from the log whether the run achieved its goal. The run is the current one and cannot be chosen; outside a scheduled run nothing is recorded and the result says so. At most 200 entries per run. telegram_notify messages are recorded here automatically, so do not repeat them.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"message": map[string]any{"type": "string", "description": "Plain text, at most 1500 characters"}, "status": map[string]any{"type": "string", "enum": []string{"completed", "partial", "failed"}, "description": "Only for the final report: the outcome of the whole run"}}, "required": []string{"message"}}},

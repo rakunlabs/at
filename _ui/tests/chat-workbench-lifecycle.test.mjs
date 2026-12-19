@@ -40,6 +40,7 @@ export function fixture() {
   const restoreContextTotals = () => {};
   // onDestroy also releases the navbar's panel controls and the scroll indicator.
   const storeNavbar = { chatPanels: {} };
+  const readAloud = { stop() {} };
   let scrollIndicatorTimer = null, searchTimer = null, searchGeneration = 0;
   const parseDeveloperMode = v => (v === 'auto' || v === 'all' ? v : 'ask');
   const isBackgroundConfig = config => config?.background === true, backgroundAvailable = false, detachBackgroundRun = () => {}, attachBackgroundRun = async () => {};

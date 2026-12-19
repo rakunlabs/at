@@ -14,9 +14,9 @@ import (
 // Config (node.Data):
 //
 //	"provider":        string — provider key (required)
-//	"model":           string — transcription model (optional, e.g. "whisper-1")
+//	"model":           string — transcription model (optional, e.g. "gpt-transcribe")
 //	"language":        string — ISO-639-1 language code (optional)
-//	"response_format": string — output format (optional, e.g. "json", "text", "srt")
+//	"response_format": string — output format (optional; gpt-transcribe takes only "json")
 //
 // Input ports:
 //
@@ -69,9 +69,9 @@ func (n *audioTranscribeNode) Meta() workflow.NodeMeta {
 		Fields: []workflow.FieldMeta{
 			{Name: "label", Type: "string", Required: true, Description: "Display name"},
 			{Name: "provider", Type: "string", Required: true, Description: "Provider key"},
-			{Name: "model", Type: "string", Default: "whisper-1", Description: "Transcription model"},
+			{Name: "model", Type: "string", Default: "gpt-transcribe", Description: "Transcription model"},
 			{Name: "language", Type: "string", Description: "ISO-639-1 language code"},
-			{Name: "response_format", Type: "string", Default: "json", Enum: []string{"json", "text", "srt", "verbose_json", "vtt"}, Description: "Output format"},
+			{Name: "response_format", Type: "string", Default: "json", Enum: []string{"json", "text", "srt", "verbose_json", "vtt", "diarized_json"}, Description: "Output format (gpt-transcribe: json only)"},
 		},
 		Color: "orange",
 	}

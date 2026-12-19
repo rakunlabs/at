@@ -28,10 +28,20 @@ type AnthropicMessagesRequest struct {
 	ToolChoice    *AnthropicToolChoice `json:"tool_choice,omitempty"`
 	Metadata      map[string]any       `json:"metadata,omitempty"`
 	Thinking      map[string]any       `json:"thinking,omitempty"`
+	// OutputConfig carries effort and structured-output format
+	// ({effort, format: {type: json_schema, schema}}).
+	OutputConfig *AnthropicOutputConfig `json:"output_config,omitempty"`
+	ServiceTier  string                 `json:"service_tier,omitempty"`
 
 	// AT extensions, mirroring the OpenAI-shape endpoint.
 	AtFallbacks []string `json:"at_fallbacks,omitempty"`
 	TimeoutMs   int      `json:"timeout_ms,omitempty"`
+}
+
+// AnthropicOutputConfig is the Messages API output_config object.
+type AnthropicOutputConfig struct {
+	Effort string         `json:"effort,omitempty"`
+	Format map[string]any `json:"format,omitempty"`
 }
 
 type AnthropicMessage struct {
@@ -512,6 +522,18 @@ func BuildAnthropicChatOptions(req *AnthropicMessagesRequest) *service.ChatOptio
 		// extra_body is the documented route for a provider-native field.
 		opts.ExtraBody["top_k"] = *req.TopK
 	}
+	if req.OutputConfig != nil {
+		// effort and format map onto the portable options, so a fallback to
+		// another provider family still gets reasoning effort and JSON output.
+		opts.ReasoningEffort = req.OutputConfig.Effort
+		if schema, _ := req.OutputConfig.Format["schema"].(map[string]any); schema != nil {
+			opts.ResponseFormat = map[string]any{
+				"type":        "json_schema",
+				"json_schema": map[string]any{"name": "response", "schema": schema},
+			}
+		}
+	}
+	opts.ServiceTier = req.ServiceTier
 
 	return opts
 }

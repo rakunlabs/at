@@ -385,3 +385,19 @@ func TestAnthropicToolChoiceMapping(t *testing.T) {
 }
 
 var _ = context.Background
+
+// output_config and service_tier from an Anthropic-native client used to be
+// dropped; they now map onto the portable options.
+func TestAnthropicOutputConfigMapping(t *testing.T) {
+	var req AnthropicMessagesRequest
+	if err := json.Unmarshal([]byte(`{"model":"m","max_tokens":10,"messages":[{"role":"user","content":"x"}],
+		"output_config":{"effort":"max","format":{"type":"json_schema","schema":{"type":"object"}}},
+		"service_tier":"standard_only"}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	opts := BuildAnthropicChatOptions(&req)
+	wrap, _ := opts.ResponseFormat["json_schema"].(map[string]any)
+	if opts.ReasoningEffort != "max" || opts.ResponseFormat["type"] != "json_schema" || wrap["schema"] == nil || opts.ServiceTier != "standard_only" {
+		t.Fatalf("options = %+v", opts)
+	}
+}

@@ -605,3 +605,75 @@ func TestBuildRequestBodyDynamicWebSearch(t *testing.T) {
 		t.Fatalf("without native search the tool stays a function tool: %+v", tool)
 	}
 }
+
+// json_schema used to become a system-prompt instruction on every model.
+// Claude models with structured outputs get output_config.format instead, so
+// the API guarantees valid JSON; effort and format share output_config.
+func TestBuildRequestBodyStructuredOutputs(t *testing.T) {
+	msgs := []service.Message{{Role: "user", Content: "extract"}}
+	schema := map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}}}
+	opts := &service.ChatOptions{
+		ReasoningEffort: "high",
+		ResponseFormat:  map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "contact", "schema": schema}},
+		ServiceTier:     "priority",
+	}
+
+	native := &Provider{MaxTokens: 1024}
+	body := native.buildRequestBody("claude-opus-5-5", msgs, nil, opts)
+	config, _ := body["output_config"].(map[string]any)
+	format, _ := config["format"].(map[string]any)
+	if config["effort"] != "high" || format["type"] != "json_schema" || format["schema"] == nil {
+		t.Fatalf("output_config = %#v", body["output_config"])
+	}
+	if system := systemText(body); strings.Contains(system, "JSON schema") {
+		t.Fatalf("schema also added to the prompt: %q", system)
+	}
+	if _, ok := body["service_tier"]; ok {
+		t.Fatalf("an OpenAI service tier must not reach Anthropic: %#v", body["service_tier"])
+	}
+
+	for _, tt := range []struct {
+		name  string
+		model string
+		p     *Provider
+	}{
+		{"legacy model", "claude-3-5-sonnet-20241022", &Provider{MaxTokens: 1024}},
+		{"host without structured outputs", "claude-opus-5-5", func() *Provider {
+			p := &Provider{MaxTokens: 1024}
+			WithoutNativeStructuredOutputs()(p)
+			return p
+		}()},
+	} {
+		body := tt.p.buildRequestBody(tt.model, msgs, nil, &service.ChatOptions{ResponseFormat: opts.ResponseFormat})
+		if config, _ := body["output_config"].(map[string]any); config["format"] != nil {
+			t.Errorf("%s: format sent: %#v", tt.name, config)
+		}
+		if system := systemText(body); !strings.Contains(system, "JSON schema") {
+			t.Errorf("%s: prompt fallback missing: %q", tt.name, system)
+		}
+	}
+
+	body = native.buildRequestBody("claude-opus-5-5", msgs, nil, &service.ChatOptions{ServiceTier: "standard_only"})
+	if body["service_tier"] != "standard_only" {
+		t.Fatalf("anthropic service tier = %#v", body["service_tier"])
+	}
+}
+
+// systemText reads the system prompt as a string or as the cache-marked block
+// array prompt caching turns it into.
+func systemText(body map[string]any) string {
+	switch system := body["system"].(type) {
+	case string:
+		return system
+	case []any:
+		var text strings.Builder
+		for _, block := range system {
+			if m, ok := block.(map[string]any); ok {
+				t, _ := m["text"].(string)
+				text.WriteString(t)
+			}
+		}
+		return text.String()
+	}
+	return ""
+}

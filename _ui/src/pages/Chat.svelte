@@ -10,6 +10,7 @@
   import { storeNavbar } from '@/lib/store/store.svelte';
   import { addToast } from '@/lib/store/toast.svelte';
   import { getInfo } from '@/lib/api/gateway';
+  import { ReadAloudPlayer, REALTIME_VOICES, browserSpeechSynthesisAvailable, effectiveSource, loadReadAloudPreference, saveReadAloudPreference, speakableText, speechSourceOptions, type ReadAloudState, type SpeechProviderInfo } from '@/lib/helper/read-aloud';
   import {
     type ContentPart,
     type ChatMessage,
@@ -142,6 +143,7 @@
     sortPlaygroundConversations,
     setPlaygroundWriter,
   } from '@/lib/api/playground';
+  import { synthesizeChatSpeech } from '@/lib/api/playground';
   import { formatMessageTime, formatUTCDateTime } from '@/lib/helper/format';
   import {
     dataUrlToBlob,
@@ -427,6 +429,15 @@
   let modelGroups = $state<Array<{ label: string; models: string[] }>>([]);
   /** Server-side providers from /info; local providers are merged in by rebuildModelOptions. */
   let serverModels: string[] = [];
+  // Read aloud: one playback at a time; the source (browser voice or a server
+  // speech model) and voice are a per-device preference.
+  const readAloud = new ReadAloudPlayer();
+  let speechProviders = $state<SpeechProviderInfo[]>([]);
+  let readAloudPref = $state(loadReadAloudPreference());
+  let readingIndex = $state(-1);
+  let readingState = $state<ReadAloudState>('idle');
+  let speechOptions = $derived(speechSourceOptions(speechProviders, browserSpeechSynthesisAvailable()));
+  let speechSource = $derived(effectiveSource(readAloudPref, speechOptions));
   let serverModelGroups: Array<{ label: string; models: string[] }> = [];
   let selectedModel = $state('');
   /** '' leaves the provider's default reasoning behaviour untouched. */
@@ -490,6 +501,41 @@
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function stopReading() {
+    readAloud.stop();
+    readingIndex = -1;
+    readingState = 'idle';
+  }
+
+  function readMessage(index: number) {
+    if (readingIndex === index) { stopReading(); return; }
+    if (!speechSource) {
+      addToast('No voice is available: this browser has no speech synthesis and no OpenAI (API key) or MiniMax provider is configured.', 'warn');
+      return;
+    }
+    const text = speakableText(messageText(messages[index]?.content ?? ''));
+    readingIndex = index;
+    void readAloud.play(text, {
+      source: speechSource,
+      voice: readAloudPref.voice,
+      fetchAudio: (body, signal) => synthesizeChatSpeech(body, signal),
+      onState: state => {
+        readingState = state;
+        if (state === 'idle' && readingIndex === index) readingIndex = -1;
+      },
+      onError: message => addToast(message, 'alert'),
+    });
+  }
+
+  // Leaving the conversation (resetBuffer bumps voiceContext) or the page
+  // stops playback.
+  $effect(() => { void voiceContext; untrack(stopReading); });
+
+  function setReadAloud(source: string, voice: string) {
+    readAloudPref = { source, voice };
+    saveReadAloudPreference(readAloudPref);
   }
 
   async function copyMessage(index: number) {
@@ -2380,6 +2426,7 @@
   onDestroy(() => {
     storeNavbar.chatPanels = null;
     clearTimeout(activityTimer);
+    readAloud.stop();
     detachBackgroundRun();
     if (scrollIndicatorTimer) clearTimeout(scrollIndicatorTimer);
     clearTimeout(searchTimer);
@@ -2431,6 +2478,7 @@
       serverModels = allModels;
       rebuildModelOptions();
       providerReasoning = reasoning;
+      speechProviders = (info.providers ?? []).map(p => ({ key: p.key, reference: p.reference, type: p.type, auth_type: p.auth_type }));
       if (models.length > 0 && !selectedModel) {
         selectedModel = models[0];
       }
@@ -5971,7 +6019,7 @@
 
   // ─── Terminal layout: command palette and session sidebar ───
 
-  let palette = $state<'' | 'commands' | 'models' | 'presets' | 'effort' | 'shell'>('');
+  let palette = $state<'' | 'commands' | 'models' | 'presets' | 'effort' | 'shell' | 'voice'>('');
   let showSessionPanel = $state(typeof window === 'undefined' || window.matchMedia('(min-width: 1280px)').matches);
   let composerInput: HTMLTextAreaElement | undefined = $state();
 
@@ -6028,7 +6076,7 @@
     showWorkbench = true;
   }
 
-  let paletteTitle = $derived(palette === 'models' ? 'Select model' : palette === 'presets' ? 'Apply preset' : palette === 'effort' ? 'Reasoning effort' : palette === 'shell' ? 'Shell commands in this chat' : 'Commands');
+  let paletteTitle = $derived(palette === 'models' ? 'Select model' : palette === 'presets' ? 'Apply preset' : palette === 'effort' ? 'Reasoning effort' : palette === 'shell' ? 'Shell commands in this chat' : palette === 'voice' ? 'Read aloud voice' : 'Commands');
 
   let paletteGroups = $derived.by((): PaletteGroup[] => {
     if (palette === 'models') {
@@ -6060,6 +6108,29 @@
         })),
       }];
     }
+    if (palette === 'voice') {
+      const groups: PaletteGroup[] = [{
+        label: 'Source',
+        items: speechOptions.map(option => ({
+          label: option.label,
+          hint: option.hint,
+          current: option.value === speechSource,
+          run: () => setReadAloud(option.value, option.value === 'browser' ? '' : REALTIME_VOICES.includes(readAloudPref.voice) ? readAloudPref.voice : ''),
+        })),
+      }];
+      if (speechSource === 'browser') {
+        const voices = browserSpeechSynthesisAvailable() ? window.speechSynthesis.getVoices() : [];
+        groups.push({ label: 'Browser voice', items: [
+          { label: 'System default', current: !readAloudPref.voice, run: () => setReadAloud('browser', '') },
+          ...voices.map(v => ({ label: `${v.name} (${v.lang})`, current: v.name === readAloudPref.voice, run: () => setReadAloud('browser', v.name) })),
+        ] });
+      } else if (speechSource.includes('/gpt-realtime')) {
+        groups.push({ label: 'Voice', items: REALTIME_VOICES.map(v => ({
+          label: v, hint: v === 'marin' ? 'default' : undefined, current: v === (readAloudPref.voice || 'marin'), run: () => setReadAloud(speechSource, v),
+        })) });
+      }
+      return groups;
+    }
     if (palette === 'shell') {
       return [{
         label: 'Developer Space',
@@ -6080,6 +6151,8 @@
           { label: 'Share snapshot', disabled: !(sharingAvailable && conversationId && shareBoundaries.length > 0), run: () => (showShareDialog = true) },
           { label: 'Compact conversation', hint: '/compact', disabled: !canCompact, run: () => void compactConversation('') },
           { label: 'Copy last answer', disabled: lastAssistant < 0, run: () => copyMessage(lastAssistant) },
+          { label: readingIndex >= 0 ? 'Stop reading aloud' : 'Read last answer aloud', disabled: readingIndex < 0 && (lastAssistant < 0 || !speechSource), run: () => (readingIndex >= 0 ? stopReading() : readMessage(lastAssistant)) },
+          { label: 'Read aloud voice…', disabled: speechOptions.length === 0, run: () => (palette = 'voice') },
           { label: 'Fork from last message', disabled: messages.length === 0 || meta[messages.length - 1]?.sequence == null, run: () => forkFrom(messages.length - 1) },
           { label: unsavedCount > 0 ? `Retry saving ${unsavedCount} message${unsavedCount === 1 ? '' : 's'}` : 'Retry saving', disabled: !(unsavedCount > 0 && conversationId), run: () => persistPending() },
           { label: 'Clear transcript…', disabled: streaming || saving || (messages.length === 0 && !systemPrompt && pendingImages.length === 0), run: () => { showSessionPanel = true; requestClear(); } },
@@ -6190,6 +6263,19 @@
       title="Copy message"
       class="oc-link opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 focus-visible:opacity-100 focus-visible:outline-1 focus-visible:outline-accent"
     >{#if copiedIndex === index}<span class="text-[var(--oc-green)]">copied</span>{:else}copy{/if}</button>
+  {/if}
+{/snippet}
+
+{#snippet readAction(index: number)}
+  {#if messageText(messages[index]?.content ?? '').trim()}
+    {@const active = readingIndex === index}
+    <button
+      onclick={() => readMessage(index)}
+      aria-pressed={active}
+      aria-label={active ? 'Stop reading aloud' : 'Read this answer aloud'}
+      title={active ? 'Stop' : `Read aloud (${speechSource === 'browser' ? 'browser voice' : speechSource || 'no voice available'}; change in ctrl+p → Read aloud voice)`}
+      class={['oc-link focus-visible:opacity-100 focus-visible:outline-1 focus-visible:outline-accent', active ? 'opacity-100 text-[var(--oc-peach)]' : 'opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100']}
+    >{#if active}{readingState === 'loading' ? 'loading…' : 'stop'}{:else}read{/if}</button>
   {/if}
 {/snippet}
 
@@ -7551,6 +7637,7 @@
                 {@render messageTime(i)}
                 <span class="ml-[1ch] flex gap-[2ch]">
                   {@render copyAction(i)}
+                  {@render readAction(i)}
                   {@render rawToggle(i)}
                   {@render forkAction(i)}
                 </span>

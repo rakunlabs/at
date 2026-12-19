@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -182,4 +183,151 @@ func TestResponsesRequestDropsReasoningForNonReasoningModels(t *testing.T) {
 	if request["input"].([]any)[0].(map[string]any)["type"] != "reasoning" {
 		t.Fatalf("reasoning item must replay for a reasoning model: %#v", request["input"])
 	}
+}
+
+// Newer OpenAI request fields reach both upstream APIs. prompt_cache_key and
+// safety_identifier follow the host rules (strict compatible servers refuse
+// unknown fields), verbosity is sent only when the caller set it.
+func TestNewOpenAIRequestFields(t *testing.T) {
+	maxCalls := 4
+	opts := &service.ChatOptions{
+		Verbosity: "low", PromptCacheKey: "explicit", SafetyIdentifier: "u1",
+		ReasoningSummary: "detailed", MaxToolCalls: &maxCalls, ReasoningEffort: "high",
+	}
+	ctx := service.ContextWithUpstreamSession(context.Background(), "derived")
+
+	t.Run("responses on api.openai.com", func(t *testing.T) {
+		p, err := New("sk", "gpt-6", "https://api.openai.com/v1/chat/completions", "", false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := buildResponsesRequest("gpt-6", []service.Message{{Role: "user", Content: "hi"}}, nil, opts, responsesStyleAPI)
+		p.applyRequestIdentity(ctx, opts, request, http.Header{})
+		text, _ := request["text"].(map[string]any)
+		reasoning, _ := request["reasoning"].(map[string]any)
+		if text["verbosity"] != "low" || reasoning["summary"] != "detailed" || request["max_tool_calls"] != 4 ||
+			request["prompt_cache_key"] != "explicit" || request["safety_identifier"] != "u1" {
+			t.Fatalf("request = %#v", request)
+		}
+	})
+
+	t.Run("chat completions on a strict compatible host", func(t *testing.T) {
+		capture := &responsesCapture{}
+		server := capture.server(t, "")
+		p, err := New("sk", "m", server.URL+"/v1/chat/completions", "", false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Chat(ctx, "m", []service.Message{{Role: "user", Content: "hi"}}, nil, opts); err != nil {
+			t.Fatal(err)
+		}
+		body := capture.bodies[0]
+		if body["verbosity"] != "low" {
+			t.Fatalf("verbosity missing: %#v", body)
+		}
+		for _, key := range []string{"prompt_cache_key", "safety_identifier", "max_tool_calls"} {
+			if _, ok := body[key]; ok {
+				t.Fatalf("%s sent to a host that may refuse it: %#v", key, body)
+			}
+		}
+	})
+
+	t.Run("an explicit cache key wins over the conversation key", func(t *testing.T) {
+		p, err := New("sk", "m", "https://api.openai.com/v1/chat/completions", "", false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := map[string]any{}
+		p.applyRequestIdentity(ctx, opts, body, http.Header{})
+		if body["prompt_cache_key"] != "explicit" || body["safety_identifier"] != "u1" {
+			t.Fatalf("body = %#v", body)
+		}
+		body = map[string]any{}
+		p.applyRequestIdentity(ctx, nil, body, http.Header{})
+		if body["prompt_cache_key"] != "derived" {
+			t.Fatalf("derived key = %#v", body)
+		}
+	})
+}
+
+// On api.openai.com, GPT-5.6 and GPT-6 refuse function tools on
+// /chat/completions unless reasoning_effort is "none" (400 "use /v1/responses
+// or set reasoning_effort to 'none'"). Agent loops always send tools, so such
+// requests are routed to /responses automatically.
+func TestChatToolsNeedResponses(t *testing.T) {
+	for _, tt := range []struct {
+		model, effort string
+		want          bool
+	}{
+		{"gpt-6-luna", "", true},
+		{"gpt-6-luna", "high", true},
+		{"gpt-6-luna", "none", false},
+		{"gpt-6.1-terra", "", true},
+		{"gpt-6-astra", "low", true},
+		{"openai/gpt-6.2-sol", "", true},
+		{"gpt-5.6-terra", "", false},
+		{"gpt-5.6-terra", "medium", true},
+		{"gpt-5.6-terra", "none", false},
+		{"gpt-5.5", "high", false},
+		{"gpt-4.1", "", false},
+		{"gpt-6-chat-latest", "", false},
+		{"o3", "high", false},
+	} {
+		if got := ChatToolsNeedResponses(tt.model, tt.effort); got != tt.want {
+			t.Errorf("ChatToolsNeedResponses(%q, %q) = %v, want %v", tt.model, tt.effort, got, tt.want)
+		}
+	}
+}
+
+func TestToolRequestsRouteToResponses(t *testing.T) {
+	tools := []service.Tool{{Name: "lookup", InputSchema: map[string]any{"type": "object"}}}
+	messages := []service.Message{{Role: "user", Content: "find"}}
+	run := func(t *testing.T, base string, compat Compatibility, model string, tools []service.Tool, opts *service.ChatOptions) string {
+		t.Helper()
+		capture := &responsesCapture{}
+		server := capture.server(t, responsesToolSSE)
+		if base == "" {
+			base = server.URL + "/v1/chat/completions"
+		}
+		// The route is decided on the configured host; the transport sends
+		// every request to the test server.
+		p, err := New("sk", model, base, "", false, nil, WithCompatibility(compat), WithTransport(rewriteTo(server.URL)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Chat(context.Background(), model, messages, tools, opts); err != nil {
+			t.Fatal(err)
+		}
+		return capture.paths[0]
+	}
+	openAI := "https://api.openai.com/v1/chat/completions"
+	if got := run(t, openAI, Compatibility{}, "gpt-6-luna", tools, nil); got != "/v1/responses" {
+		t.Fatalf("gpt-6 with tools went to %s", got)
+	}
+	if got := run(t, openAI, Compatibility{}, "gpt-6-luna", nil, nil); got != "/v1/chat/completions" {
+		t.Fatalf("gpt-6 without tools went to %s", got)
+	}
+	if got := run(t, openAI, Compatibility{}, "gpt-6-luna", tools, &service.ChatOptions{ReasoningEffort: "none"}); got != "/v1/chat/completions" {
+		t.Fatalf("effort none went to %s", got)
+	}
+	if got := run(t, openAI, Compatibility{WireAPI: WireAPIChat}, "gpt-6-luna", tools, nil); got != "/v1/chat/completions" {
+		t.Fatalf("explicit chat wire API went to %s", got)
+	}
+	// Other hosts serve their own catalogs; nothing is guessed there.
+	if got := run(t, "", Compatibility{}, "gpt-6-luna", tools, nil); got != "/v1/chat/completions" {
+		t.Fatalf("compatible host went to %s", got)
+	}
+}
+
+type rewriteTransport struct{ target *url.URL }
+
+func (rt rewriteTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.URL.Scheme, r.URL.Host, r.Host = rt.target.Scheme, rt.target.Host, rt.target.Host
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func rewriteTo(raw string) http.RoundTripper {
+	u, _ := url.Parse(raw)
+	return rewriteTransport{target: u}
 }

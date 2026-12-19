@@ -21,12 +21,13 @@ const embeddingRequestBodyMaxBytes = 16 << 20
 // `input` may be a single string OR an array of strings (per OpenAI spec);
 // we accept both via json.RawMessage and normalise.
 type embeddingsRequest struct {
-	Input          json.RawMessage `json:"input"`
-	Model          string          `json:"model"`
-	EncodingFormat string          `json:"encoding_format,omitempty"` // "float" | "base64"
-	Dimensions     *int            `json:"dimensions,omitempty"`      // accepted but only forwarded to providers that support it
-	User           string          `json:"user,omitempty"`
-	InputType      string          `json:"input_type,omitempty"` // AT extension: search_document | search_query | classification | clustering
+	Input            json.RawMessage `json:"input"`
+	Model            string          `json:"model"`
+	EncodingFormat   string          `json:"encoding_format,omitempty"` // "float" | "base64"
+	Dimensions       *int            `json:"dimensions,omitempty"`      // accepted but only forwarded to providers that support it
+	User             string          `json:"user,omitempty"`
+	SafetyIdentifier string          `json:"safety_identifier,omitempty"`
+	InputType        string          `json:"input_type,omitempty"` // AT extension: search_document | search_query | classification | clustering
 }
 
 // embeddingsResponse mirrors the OpenAI /v1/embeddings response body.
@@ -237,12 +238,13 @@ func (s *Server) Embeddings(w http.ResponseWriter, r *http.Request) {
 	traceID, sessionID := auditTraceInfo(r)
 	rawBody, _ := json.Marshal(req)
 	resp, err := embProvider.CreateEmbedding(r.Context(), service.EmbeddingRequest{
-		Input:          inputs,
-		Model:          actualModel,
-		EncodingFormat: req.EncodingFormat,
-		Dimensions:     dimensions,
-		User:           req.User,
-		InputType:      req.InputType,
+		Input:            inputs,
+		Model:            actualModel,
+		EncodingFormat:   req.EncodingFormat,
+		Dimensions:       dimensions,
+		User:             req.User,
+		SafetyIdentifier: req.SafetyIdentifier,
+		InputType:        req.InputType,
 	})
 	latencyMs := time.Since(callStart).Milliseconds()
 	if err != nil {

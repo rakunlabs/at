@@ -94,7 +94,7 @@ func New(cfg Config) (*Provider, error) {
 		return nil, err
 	}
 
-	anthropicOpts := []antropic.Option{antropic.WithTransport(transport), antropic.WithoutNativeWebSearch()}
+	anthropicOpts := []antropic.Option{antropic.WithTransport(transport), antropic.WithoutNativeWebSearch(), antropic.WithoutNativeStructuredOutputs()}
 	if cfg.Limiter != nil {
 		anthropicOpts = append(anthropicOpts, antropic.WithRateLimiter(cfg.Limiter))
 	}

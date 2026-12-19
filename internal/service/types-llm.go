@@ -154,6 +154,23 @@ type ChatOptions struct {
 	Metadata    map[string]any
 	ServiceTier string
 
+	// Verbosity ("low" | "medium" | "high") steers answer length on GPT-5+.
+	// Chat Completions `verbosity`, Responses `text.verbosity`.
+	Verbosity string
+
+	// PromptCacheKey routes requests sharing a prefix to the same cache. An
+	// explicit key wins over the conversation key AT derives itself.
+	PromptCacheKey string
+
+	// SafetyIdentifier is OpenAI's stable end-user ID for abuse detection,
+	// the successor of User.
+	SafetyIdentifier string
+
+	// ReasoningSummary ("auto" | "concise" | "detailed") and MaxToolCalls are
+	// Responses API options; Chat Completions has no equivalent.
+	ReasoningSummary string
+	MaxToolCalls     *int
+
 	// ExtraBody is merged into the upstream request body by every
 	// provider adapter AFTER its own field mapping. Keys collide-overwrite
 	// the adapter's own keys, so callers can use this to override what

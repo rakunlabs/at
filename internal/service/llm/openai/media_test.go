@@ -284,3 +284,98 @@ func TestTranscribeAudioPreservesOpenAIErrorFields(t *testing.T) {
 		t.Fatalf("UpstreamError = %#v", upstreamErr)
 	}
 }
+
+// GPT Image options were dropped and usage was not read, so image calls
+// were billed as free. DALL-E's style is no longer sent to GPT Image models.
+func TestGenerateImageForwardsGPTImageOptions(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = w.Write([]byte(`{"created":1,"data":[{"b64_json":"aW1n"}],"output_format":"webp","size":"1536x1024","quality":"high",
+			"usage":{"input_tokens":50,"output_tokens":4000,"total_tokens":4050}}`))
+	}))
+	defer server.Close()
+	p, err := New("sk", "m", server.URL+"/v1/chat/completions", "", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compression := 80
+	resp, err := p.GenerateImage(context.Background(), service.ImageGenerateRequest{
+		Prompt: "otter", Style: "vivid", OutputFormat: "webp", OutputCompression: &compression,
+		Moderation: "low", SafetyIdentifier: "u1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["output_format"] != "webp" || body["output_compression"] != float64(80) || body["moderation"] != "low" || body["safety_identifier"] != "u1" {
+		t.Fatalf("request = %#v", body)
+	}
+	if _, ok := body["style"]; ok {
+		t.Fatalf("style sent to a GPT Image model: %#v", body)
+	}
+	if resp.Usage.TotalTokens != 4050 || resp.Usage.CompletionTokens != 4000 || resp.OutputFormat != "webp" || resp.Size != "1536x1024" {
+		t.Fatalf("response = %+v", resp)
+	}
+}
+
+func TestGenerateAudioCurrentFields(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "audio/mpeg")
+		_, _ = w.Write([]byte("mp3"))
+	}))
+	defer server.Close()
+	p, err := New("sk", "m", server.URL+"/v1/chat/completions", "", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.GenerateAudio(context.Background(), service.AudioGenerateRequest{Input: "hi", Voice: "voice_123", Instructions: "calm"}); err != nil {
+		t.Fatal(err)
+	}
+	voice, _ := body["voice"].(map[string]any)
+	// A compatible host serves /audio/speech, not the Realtime API.
+	if body["model"] != CompatibleSpeechModel || voice["id"] != "voice_123" || body["instructions"] != "calm" {
+		t.Fatalf("request = %#v", body)
+	}
+	if _, err := p.GenerateAudio(context.Background(), service.AudioGenerateRequest{Input: "hi", Voice: "marin"}); err != nil {
+		t.Fatal(err)
+	}
+	if body["voice"] != "marin" {
+		t.Fatalf("named voice = %#v", body["voice"])
+	}
+}
+
+// response_format used to be forced to verbose_json, which gpt-transcribe
+// refuses; extra fields were dropped; the provider JSON was flattened.
+func TestTranscribeAudioCurrentModels(t *testing.T) {
+	var form map[string][]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Fatal(err)
+		}
+		form = r.MultipartForm.Value
+		_, _ = w.Write([]byte(`{"text":"selam","languages":[{"code":"tr"}],"usage":{"type":"tokens","input_tokens":14,"output_tokens":3,"total_tokens":17}}`))
+	}))
+	defer server.Close()
+	p, err := New("sk", "m", server.URL+"/v1/chat/completions", "", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := p.TranscribeAudio(context.Background(), service.AudioTranscribeRequest{
+		AudioBase64: base64.StdEncoding.EncodeToString([]byte("a")), ContentType: "audio/wav", Model: "gpt-transcribe",
+		Options: map[string][]string{"languages[]": {"tr", "en"}, "keywords[]": {"AT"}, "model": {"ignored"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := form["response_format"]; ok {
+		t.Fatalf("response_format sent although none was requested: %v", form)
+	}
+	if strings.Join(form["languages[]"], ",") != "tr,en" || strings.Join(form["keywords[]"], ",") != "AT" || strings.Join(form["model"], ",") != "gpt-transcribe" {
+		t.Fatalf("form = %v", form)
+	}
+	if resp.Text != "selam" || !strings.Contains(string(resp.Raw), `"languages"`) {
+		t.Fatalf("response = %+v", resp)
+	}
+}

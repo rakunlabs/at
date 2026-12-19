@@ -130,6 +130,7 @@ var builtinToolBindings = []builtinToolBinding{
 	{Name: "trigger_delete", Execute: (*Server).execTriggerDelete, Class: builtinHost},
 	{Name: "decide", Execute: (*Server).execDecide, Class: builtinNonHost},
 	{Name: "generate_image", Execute: (*Server).execGenerateImage, Class: builtinNonHost},
+	{Name: "generate_speech", Execute: (*Server).execGenerateSpeech, Class: builtinNonHost},
 	{Name: "telegram_notify", Execute: (*Server).execTelegramNotify, Class: builtinNonHost},
 	{Name: "run_log", Execute: (*Server).execRunLog, Class: builtinNonHost},
 	{Name: "current_time", Execute: (*Server).execCurrentTime, Class: builtinNonHost},

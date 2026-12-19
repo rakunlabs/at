@@ -63,6 +63,9 @@ func TestBuildChatOptions_NewFields(t *testing.T) {
 		Store:             &store,
 		Metadata:          map[string]any{"trace": "x"},
 		ServiceTier:       "default",
+		Verbosity:         "low",
+		PromptCacheKey:    "conv-1",
+		SafetyIdentifier:  "user-hash",
 	}
 	opts := BuildChatOptions(req)
 	if opts == nil {
@@ -100,6 +103,9 @@ func TestBuildChatOptions_NewFields(t *testing.T) {
 	}
 	if opts.ServiceTier != "default" {
 		t.Error("service_tier not forwarded")
+	}
+	if opts.Verbosity != "low" || opts.PromptCacheKey != "conv-1" || opts.SafetyIdentifier != "user-hash" {
+		t.Errorf("verbosity/prompt_cache_key/safety_identifier not forwarded: %+v", opts)
 	}
 }
 

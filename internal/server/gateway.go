@@ -745,6 +745,43 @@ func (s *Server) ListModels(w http.ResponseWriter, r *http.Request) {
 	httpResponseJSON(w, wire.ModelsResponse{Object: "list", Data: models}, http.StatusOK)
 }
 
+// GetModel handles GET /gateway/v1/models/{model}, where the model ID may
+// itself contain slashes. It answers only for models the token can list, so
+// it reveals nothing ListModels would not.
+func (s *Server) GetModel(w http.ResponseWriter, r *http.Request) {
+	auth, authErr := s.authenticateRequest(r)
+	if authErr != "" {
+		httpResponseJSON(w, map[string]any{
+			"error": map[string]any{
+				"message": authErr,
+				"type":    "invalid_request_error",
+				"code":    "invalid_api_key",
+			},
+		}, http.StatusUnauthorized)
+		return
+	}
+
+	id := strings.Trim(r.PathValue("*"), "/")
+	if id == "" {
+		s.GatewayNotFound(w, r)
+		return
+	}
+	for _, model := range s.gatewayModels(r.Context(), auth) {
+		if model.ID == id {
+			httpResponseJSON(w, model, http.StatusOK)
+			return
+		}
+	}
+	httpResponseJSON(w, map[string]any{
+		"error": map[string]any{
+			"message": fmt.Sprintf("the model %q does not exist or you do not have access to it", id),
+			"type":    "invalid_request_error",
+			"param":   "model",
+			"code":    "model_not_found",
+		},
+	}, http.StatusNotFound)
+}
+
 // gatewayModels returns the token-visible catalog shared by the OpenAI models
 // endpoint and richer metadata projections. It always returns a non-nil slice.
 func (s *Server) gatewayModels(ctx context.Context, auth *authResult) []wire.ModelData {

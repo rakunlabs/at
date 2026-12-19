@@ -360,7 +360,11 @@ func (p *budgetedProvider) GenerateAudio(ctx context.Context, req service.AudioG
 		return nil, err
 	}
 	resp, err := inner.GenerateAudio(ctx, req)
-	p.settle(ctx, reservation, req.Model, service.Usage{})
+	var usage service.Usage
+	if resp != nil {
+		usage = resp.Usage
+	}
+	p.settle(ctx, reservation, req.Model, usage)
 	return resp, err
 }
 

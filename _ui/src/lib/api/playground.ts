@@ -694,3 +694,22 @@ export function playgroundTitleFrom(text: string, max = 60): string {
   if (!flat) return 'Untitled conversation';
   return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`;
 }
+
+// ─── Read aloud ───
+
+/** Speech for Chats' read aloud; `model` is provider/model. */
+export async function synthesizeChatSpeech(body: { model: string; input: string; voice?: string }, signal?: AbortSignal): Promise<Blob> {
+  try {
+    const res = await api.post<Blob>('/chats/speech', body, { responseType: 'blob', signal });
+    return res.data;
+  } catch (e: any) {
+    // Error bodies arrive as a Blob too; surface the server's message.
+    const data = e?.response?.data;
+    if (data instanceof Blob) {
+      let message = '';
+      try { message = JSON.parse(await data.text())?.message || ''; } catch { /* not JSON */ }
+      if (message) throw new Error(message);
+    }
+    throw e;
+  }
+}

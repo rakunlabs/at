@@ -885,6 +885,9 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	// Kilo reach routing, fallback, budgets and tracing unmodified.
 	gatewayGroup.POST("/v1/messages", s.AnthropicMessages)
 	gatewayGroup.GET("/v1/models", s.ListModels)
+	// OpenAI SDKs' models.retrieve(). Gateway model IDs contain slashes
+	// (provider/model), hence the wildcard.
+	gatewayGroup.GET("/v1/models/*", s.GetModel)
 	gatewayGroup.GET("/v1/model/info", s.ListLiteLLMModelInfo)
 	gatewayGroup.POST("/v1/embeddings", s.Embeddings)
 	gatewayGroup.POST("/v1/responses", s.Responses)

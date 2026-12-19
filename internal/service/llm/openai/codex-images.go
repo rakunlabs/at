@@ -30,6 +30,8 @@ type codexImageRequest struct {
 	Size       string          `json:"size,omitempty"`
 	Quality    string          `json:"quality,omitempty"`
 	Background string          `json:"background,omitempty"`
+	// OutputFormat ("png", "jpeg", "webp") follows the public API.
+	OutputFormat string `json:"output_format,omitempty"`
 }
 
 // codexImageURL is one edit input; the Codex endpoint takes data: URLs in a
@@ -76,13 +78,14 @@ func (p *CodexProvider) GenerateImage(ctx context.Context, req service.ImageGene
 		return nil, err
 	}
 	body, err := json.Marshal(codexImageRequest{
-		Images:     images,
-		Prompt:     req.Prompt,
-		Model:      model,
-		N:          req.N,
-		Size:       req.Size,
-		Quality:    codexImageQuality(req.Quality),
-		Background: req.Background,
+		Images:       images,
+		Prompt:       req.Prompt,
+		Model:        model,
+		N:            req.N,
+		Size:         req.Size,
+		Quality:      codexImageQuality(req.Quality),
+		Background:   req.Background,
+		OutputFormat: req.OutputFormat,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal Codex image request: %w", err)
@@ -131,7 +134,7 @@ func (p *CodexProvider) GenerateImage(ctx context.Context, req service.ImageGene
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
 		return nil, fmt.Errorf("parse Codex image response: %w", err)
 	}
-	out := &service.ImageResponse{}
+	out := &service.ImageResponse{OutputFormat: parsed.OutputFormat}
 	for _, image := range parsed.Data {
 		if image.B64JSON == "" {
 			continue
