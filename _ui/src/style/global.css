@@ -359,12 +359,16 @@ html { scrollbar-color: #363030 transparent; scrollbar-width: thin; }
 .markdown-body pre.md-pre { padding: 2rem 16px 12px; }
 .markdown-body pre code { background: transparent !important; padding: 0 !important; border: 0 !important; font-size: inherit !important; font-family: inherit; }
 .markdown-body .md-pre-lang { position: absolute; top: 0.5rem; left: 16px; font-size: 11px; color: #5a5454; pointer-events: none; user-select: none; }
-/* Copy stays visible: hover does not exist on touch screens. */
-.markdown-body pre.md-pre-copyable { padding-right: 4.5rem; }
-.markdown-body .md-pre-copy { position: absolute; top: 0.35rem; right: 0.5rem; padding: 0.15rem 0.4rem; font: inherit; font-size: 11px; color: #948e8e; background: #181515; border: 0; cursor: pointer; }
+/* Icon-only copy button. Always visible but faint (hover does not exist on
+ * touch screens); it brightens on hover/focus. markdown.ts pins it to the
+ * visible corner while the block scrolls. */
+.markdown-body pre.md-pre-copyable { padding-right: 2.5rem; }
+.markdown-body .md-pre-copy { position: absolute; top: 0.35rem; right: 0.4rem; z-index: 1; display: inline-flex; align-items: center; justify-content: center; width: 1.6rem; height: 1.6rem; padding: 0; color: #948e8e; background: #181515; border: 0; cursor: pointer; opacity: 0.4; transition: opacity 0.15s, color 0.15s; }
+.markdown-body pre:hover > .md-pre-copy { opacity: 0.7; }
+.markdown-body .md-pre-copy:hover, .markdown-body .md-pre-copy:focus-visible { opacity: 1; color: #f1ecec; }
 .markdown-body .md-pre-copy:focus-visible { outline: 1px solid var(--color-accent); }
-.markdown-body .md-pre-copy:hover { color: #f1ecec; }
 .markdown-body .md-pre-copy.copied { opacity: 1; color: #7fd88f; }
+.markdown-body .md-pre-copy.failed { opacity: 1; color: #e06c75; }
 .markdown-body code:not(pre code) { background: transparent; color: #fab283; padding: 0; font-size: 1em; font-family: inherit; }
 .markdown-body hr { border: 0; border-top: 1px solid #2b2626; margin: 1em 0; }
 

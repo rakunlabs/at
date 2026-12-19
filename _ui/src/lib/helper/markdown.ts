@@ -356,23 +356,50 @@ export async function copyText(text: string): Promise<boolean> {
   try { return document.execCommand('copy'); } catch { return false; } finally { area.remove(); }
 }
 
-function codeCopyButton(code: HTMLElement): HTMLButtonElement {
+const svgAttrs = 'xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+const COPY_ICON = `<svg ${svgAttrs}><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+const CHECK_ICON = `<svg ${svgAttrs}><path d="M20 6 9 17l-5-5"/></svg>`;
+const FAIL_ICON = `<svg ${svgAttrs}><path d="M18 6 6 18M6 6l12 12"/></svg>`;
+
+/** Keeps the absolutely positioned overlays (copy button, language label)
+ * pinned to the visible corner while the <pre> scrolls: absolute children
+ * of a scroll container otherwise move with its content. */
+function pinOverlays(pre: HTMLElement) {
+  if (pre.dataset.overlayPinned === 'true') return;
+  pre.dataset.overlayPinned = 'true';
+  pre.addEventListener('scroll', () => {
+    const t = `translate(${pre.scrollLeft}px, ${pre.scrollTop}px)`;
+    for (const el of pre.querySelectorAll<HTMLElement>(':scope > .md-pre-copy, :scope > .md-pre-lang')) {
+      el.style.transform = t;
+    }
+  }, { passive: true });
+}
+
+function codeCopyButton(pre: HTMLElement, code: HTMLElement): HTMLButtonElement {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'md-pre-copy';
-  btn.textContent = 'Copy';
+  btn.innerHTML = COPY_ICON;
+  btn.title = 'Copy';
   btn.setAttribute('aria-label', 'Copy code');
+  let reset: ReturnType<typeof setTimeout> | null = null;
   btn.addEventListener('click', async (e) => {
     e.preventDefault();
     e.stopPropagation();
     const ok = await copyText(code.textContent ?? '');
-    btn.textContent = ok ? 'Copied' : 'Failed';
+    btn.innerHTML = ok ? CHECK_ICON : FAIL_ICON;
+    btn.setAttribute('aria-label', ok ? 'Copied' : 'Copy failed');
     btn.classList.toggle('copied', ok);
-    setTimeout(() => {
-      btn.textContent = 'Copy';
-      btn.classList.remove('copied');
+    btn.classList.toggle('failed', !ok);
+    if (reset) clearTimeout(reset);
+    reset = setTimeout(() => {
+      reset = null;
+      btn.innerHTML = COPY_ICON;
+      btn.setAttribute('aria-label', 'Copy code');
+      btn.classList.remove('copied', 'failed');
     }, 1500);
   });
+  pinOverlays(pre);
   return btn;
 }
 
@@ -390,7 +417,7 @@ export function codeCopyButtons(node: HTMLElement) {
       const code = pre.querySelector('code');
       if (!code) continue;
       pre.classList.add('md-pre-copyable');
-      pre.appendChild(codeCopyButton(code));
+      pre.appendChild(codeCopyButton(pre, code));
     }
   }
   run();
@@ -447,7 +474,7 @@ export function enhanceMarkdown(node: HTMLElement) {
       }
 
       // Copy button (top-right)
-      pre.appendChild(codeCopyButton(code));
+      pre.appendChild(codeCopyButton(pre, code));
     }
   }
 
