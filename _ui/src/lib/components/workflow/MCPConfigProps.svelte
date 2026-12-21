@@ -1,7 +1,9 @@
 <script lang="ts">
   import { listMCPSets, type MCPSet } from '@/lib/api/mcp-sets';
 
-  let { data }: { data: Record<string, any> } = $props();
+  import SpaceMcpPicker from '@/lib/components/SpaceMcpPicker.svelte';
+  import type { Workflow } from '@/lib/api/workflows';
+  let { data, workflow }: { data: Record<string, any>; workflow?: Workflow } = $props();
 
   let sets = $state<MCPSet[]>([]);
   let loading = $state(true);
@@ -69,6 +71,8 @@
     </div>
   {/each}
 </div>
+
+<SpaceMcpPicker personal={workflow?.scope === 'personal' || !!workflow?.owner_user_id} selected={data.developer_mcp ?? []} onchange={refs => data.developer_mcp = refs} />
 
 {#if legacyURLs.length > 0}
   <div class="mt-2 border border-amber-900/60 bg-amber-900/10 px-2 py-1.5 text-[10px] text-amber-300">

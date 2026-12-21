@@ -270,6 +270,8 @@ export interface PlaygroundDefaults {
   mcp_code_mode?: boolean;
   /** Offer the dev_* tools that work in the reader's Developer Space. */
   developer_tools?: boolean;
+  developer_mcp?: string[];
+  local_mcp?: string[];
   /**
    * How shell commands are approved: 'ask' (default), 'auto' or 'all'.
    * Named presets carry it; the account default never does, so a new chat
@@ -295,7 +297,7 @@ export async function getPlaygroundDefaults(): Promise<PlaygroundDefaults> {
   return res.data || {};
 }
 
-const DEFAULTS_FIELDS = ['model', 'reasoning_effort', 'system_prompt', 'mcp_sets', 'skills', 'builtin_tools', 'frontend_tools', 'mcp_code_mode', 'developer_tools', 'developer_space', 'developer_spaces', 'background', 'max_iterations'] as const;
+const DEFAULTS_FIELDS = ['model', 'reasoning_effort', 'system_prompt', 'mcp_sets', 'skills', 'builtin_tools', 'frontend_tools', 'mcp_code_mode', 'developer_tools', 'developer_mcp', 'local_mcp', 'developer_space', 'developer_spaces', 'background', 'max_iterations'] as const;
 
 /** Bodies are rebuilt from the allowlist: the endpoint rejects unknown fields. */
 export async function savePlaygroundDefaults(input: PlaygroundDefaults): Promise<PlaygroundDefaults> {

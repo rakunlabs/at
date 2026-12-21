@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,7 +118,7 @@ func developerMCPRoute(name string) (string, string) {
 }
 
 func isDeveloperMCPTool(name string) bool {
-	return strings.HasPrefix(name, developerMCPToolPrefix) || strings.HasPrefix(name, developerMCPAttachedPrefix)
+	return strings.HasPrefix(name, developerMCPToolPrefix) || strings.HasPrefix(name, developerMCPAttachedPrefix) || strings.HasPrefix(name, sharedSpacePrefix)
 }
 
 // developerMCPPool keeps one live client per space and server.
@@ -436,8 +437,47 @@ type developerMCPServerTools struct {
 	Error  string
 }
 
+type developerMCPSelectionKey struct{}
+
+func withDeveloperMCPSelection(ctx context.Context, refs []string) context.Context {
+	if refs == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, developerMCPSelectionKey{}, refs)
+}
+
+// Apply extra spaces only inside MCP discovery/dispatch. An MCP selection
+// must never make that space reachable by dev_bash or file tools.
+func developerMCPContext(ctx context.Context) context.Context {
+	refs, ok := ctx.Value(developerMCPSelectionKey{}).([]string)
+	if !ok {
+		return ctx
+	}
+	var ids []string
+	for _, ref := range refs {
+		if id, _, found := strings.Cut(ref, "/"); found {
+			ids = append(ids, id)
+		}
+	}
+	return context.WithValue(ctx, developerSpaceSetKey{}, ids)
+}
+
+func selectedDeveloperServers(ctx context.Context, space *service.DeveloperSpace) []service.DeveloperMCPServer {
+	refs, ok := ctx.Value(developerMCPSelectionKey{}).([]string)
+	if !ok {
+		return space.Config.MCPServers
+	}
+	var out []service.DeveloperMCPServer
+	for _, m := range space.Config.MCPServers {
+		if slices.Contains(refs, space.ID+"/"+m.Name) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func (s *Server) developerMCPTools(ctx context.Context, h *developerRuntimeHandle) []developerMCPServerTools {
-	servers := h.space.Config.MCPServers
+	servers := selectedDeveloperServers(ctx, h.space)
 	out := make([]developerMCPServerTools, len(servers))
 	var wg sync.WaitGroup
 	for i, m := range servers {
@@ -491,7 +531,11 @@ func (s *Server) callDeveloperMCPTool(ctx context.Context, name string, args map
 	} else if !enabled {
 		return "", errors.New("the Developer Spaces feature is disabled in this installation")
 	}
+	if strings.HasPrefix(name, sharedSpacePrefix) {
+		return s.callSharedSpaceTool(ctx, name, args)
+	}
 	tag, serverName := developerMCPRoute(name)
+	ctx = developerMCPContext(ctx)
 	if tag != "" {
 		// A server of an attached space: find which one carries the tag.
 		attached, _, err := s.developerAttachedSpaces(ctx)
@@ -519,7 +563,7 @@ func (s *Server) callDeveloperMCPTool(ctx context.Context, name string, args map
 	if !h.space.IsMachine() && h.space.Status != service.DeveloperSpaceReady {
 		return "", errors.New("the Developer Space is not running; ask the user to start it")
 	}
-	for _, m := range h.space.Config.MCPServers {
+	for _, m := range selectedDeveloperServers(ctx, h.space) {
 		if m.Name != serverName {
 			continue
 		}
@@ -763,7 +807,9 @@ func (p *developerMCPPool) closeOne(key string) {
 // yields no tools and a reason rather than an error: the other dev_* tools
 // still work.
 func (s *Server) developerMCPToolsFor(ctx context.Context) ([]service.Tool, []developerMCPServerInfo) {
+	ctx = developerMCPContext(ctx)
 	tools, info := s.developerMCPToolsOf(ctx, nil)
+	tools = append(tools, s.sharedSpaceTools(ctx)...)
 	if len(developerSpaceSetFromContext(ctx)) == 0 {
 		return tools, info
 	}
@@ -813,7 +859,7 @@ func (s *Server) developerMCPToolsOf(ctx context.Context, attached *service.Deve
 		return nil, nil
 	}
 	if err := s.developerMCPUsable(h); err != nil {
-		plain := developerMCPPlain(h.space.Config.MCPServers)
+		plain := developerMCPPlain(selectedDeveloperServers(ctx, h.space))
 		for i := range plain {
 			plain[i].Error = err.Error()
 		}

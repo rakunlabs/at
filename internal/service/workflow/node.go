@@ -277,6 +277,7 @@ type Dependencies struct {
 	// agent_call nodes without coupling the workflow package to the server.
 	MCPSetToolLister MCPSetToolListerFunc
 	MCPSetToolCaller MCPSetToolCallerFunc
+	SpaceMCPTools    SpaceMCPToolsFunc
 
 	// VarLookup resolves a variable key to its plaintext value.
 	// Used by getVar() in the Goja JS VM.
@@ -415,6 +416,8 @@ type ProviderLookup func(key string) (service.LLMProvider, string, error)
 type SkillLookup func(nameOrID string) (*service.Skill, error)
 
 type MCPSetToolListerFunc func(context.Context, string) ([]service.Tool, error)
+
+type SpaceMCPToolsFunc func(context.Context, []string) *service.CodeModeToolset
 
 type MCPSetToolCallerFunc func(context.Context, string, string, map[string]any) (string, error)
 

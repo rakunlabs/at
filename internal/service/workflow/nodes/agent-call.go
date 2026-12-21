@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,15 +44,37 @@ import (
 //	"response" — the final LLM response text
 //	"text"     — alias for response
 type agentCallNode struct {
-	agentID       string
-	providerKey   string
-	model         string
-	systemPrompt  string
-	maxIterations int
-	toolTimeout   time.Duration
-	mcpURLs       []string
-	skillNames    []string
-	inlineTools   []service.Tool
+	agentID         string
+	providerKey     string
+	model           string
+	systemPrompt    string
+	maxIterations   int
+	toolTimeout     time.Duration
+	mcpURLs         []string
+	allowedSpaceMCP []string
+	skillNames      []string
+	inlineTools     []service.Tool
+}
+
+func (n *agentCallNode) AllowSpaceMCP(raw any) {
+	n.allowedSpaceMCP = append(n.allowedSpaceMCP, inputStrings(raw)...)
+}
+
+func (n *agentCallNode) spaceMCPInput(raw any) []string {
+	var refs []string
+	switch v := raw.(type) {
+	case []any:
+		for _, item := range v {
+			refs = append(refs, n.spaceMCPInput(item)...)
+		}
+	case map[string]any:
+		for _, ref := range inputStrings(v["developer_mcp"]) {
+			if slices.Contains(n.allowedSpaceMCP, ref) {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	return refs
 }
 
 func runIsolatedSubagent(ctx context.Context, reg *workflow.Registry, agentID, task, taskContext, skillID string) (string, error) {
@@ -437,6 +460,23 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 	if len(inputMCPSets) > 0 && (reg.MCPSetToolLister == nil || reg.MCPSetToolCaller == nil) {
 		logi.Ctx(ctx).Warn("agent_call: MCP sets connected but MCP set runtime is unavailable",
 			"sets", inputMCPSets)
+	}
+	spaceTools := map[string]*service.CodeModeToolset{}
+	refs := n.spaceMCPInput(inputs["mcp"])
+	if preset != nil {
+		refs = append(refs, preset.Config.DeveloperMCP...)
+	}
+	if len(refs) > 0 && reg.SpaceMCPTools != nil {
+		if set := reg.SpaceMCPTools(ctx, uniqueStrings(refs)); set != nil {
+			for _, t := range set.Tools {
+				if mcpToolNames[t.Name] || mcpSetToolMap[t.Name] != "" || spaceTools[t.Name] != nil {
+					continue
+				}
+				spaceTools[t.Name] = set
+				allTools = append(allTools, t)
+				mcpTools = append(mcpTools, t)
+			}
+		}
 	}
 
 	// 3. Builtin tools (from agent preset config).
@@ -959,6 +999,10 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 				toolCtx, cancel := context.WithTimeout(ctx, toolTimeout)
 				result, callErr = reg.MCPSetToolCaller(toolCtx, setName, tc.Name, tc.Arguments)
 				cancel()
+			} else if set := spaceTools[tc.Name]; set != nil {
+				toolCtx, cancel := context.WithTimeout(ctx, toolTimeout)
+				result, callErr = set.Call(toolCtx, tc.Name, tc.Arguments)
+				cancel()
 			} else if mcpToolNames[tc.Name] {
 				// Dispatch to MCP client.
 				result, callErr = agentloop.CallMCPTool(ctx, mcpClients, tc.Name, tc.Arguments)
@@ -991,6 +1035,7 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 								return ""
 							},
 							mcpSetToolMap: mcpSetToolMap, mcpToolNames: mcpToolNames, mcpClients: mcpClients,
+							spaceTools:  spaceTools,
 							toolTimeout: toolTimeout,
 						}))
 					}

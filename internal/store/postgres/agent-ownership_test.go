@@ -7,12 +7,56 @@ import (
 	"github.com/rakunlabs/at/internal/service"
 )
 
-// Agents come in three tiers: workspace (owner_user_id = ”), personal
-// (owned, visible and writable only for the owner and platform
-// administrators) and global (Default-workspace rows carrying
-// config.shared_with_all_workspaces, readable from every workspace). Chat
-// sessions are per-account: a member lists only sessions they own, while a
-// platform administrator additionally sees ownerless bot/legacy rows.
+func TestSpaceMCPOwnership(t *testing.T) {
+	p, ctx, w, _ := workspaceFixture(t)
+	a := workspaceUser(t, p, "space-alice")
+	b := workspaceUser(t, p, "space-bob")
+	ac := workspaceMember(t, p, ctx, w.ID, a, "member")
+	bc := workspaceMember(t, p, ctx, w.ID, b, "member")
+	space, err := p.EnsureDeveloperSpace(ac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	space.Config.MCPServers = []service.DeveloperMCPServer{{Name: "docs", Transport: "http", Port: 8888}}
+	if _, err = p.UpdateDeveloperSpace(ac, *space); err != nil {
+		t.Fatal(err)
+	}
+	refs := []string{space.ID + "/docs"}
+	agent := service.Agent{Name: "space-user", OwnerUserID: a.ID, Config: service.AgentConfig{DeveloperMCP: refs}}
+	created, err := p.CreateAgent(ac, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created.Config.DeveloperMCP = []string{}
+	created.Config.DeveloperTools = true
+	updated, err := p.UpdateAgent(ac, created.ID, *created)
+	if err != nil || updated.Config.DeveloperMCP == nil {
+		t.Fatalf("explicitly disabled servers reverted to all: %v", err)
+	}
+	agent.OwnerUserID = b.ID
+	if _, err = p.CreateAgent(bc, agent); !errors.Is(err, service.ErrAccessResourceNotFound) {
+		t.Fatalf("foreign reference: %v", err)
+	}
+	agent.OwnerUserID = ""
+	if _, err = p.CreateAgent(ac, agent); !errors.Is(err, service.ErrAccessDenied) {
+		t.Fatalf("published private reference: %v", err)
+	}
+	if err = p.PublishDeveloperMCP(ac, service.DeveloperMCPPublication{Space: space.ID, Name: "docs", Kind: "live"}); err != nil {
+		t.Fatal(err)
+	}
+	pubs, err := p.ListDeveloperMCPPublications(bc, "")
+	if err != nil || len(pubs) != 1 {
+		t.Fatalf("list: %v %v", pubs, err)
+	}
+	agent.Config.DeveloperMCP = []string{"shared:" + pubs[0].ID}
+	if _, err = p.CreateAgent(bc, agent); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Agents come in three tiers: workspace, personal and global. Chat sessions
+// are per-account: a member lists only sessions they own, while a platform
+// administrator additionally sees ownerless bot/legacy rows.
 func TestAgentOwnershipTiersPostgres(t *testing.T) {
 	p, ctx, w, admin := workspaceFixture(t)
 	alice := workspaceUser(t, p, "agent-owner-alice")

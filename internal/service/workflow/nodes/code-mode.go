@@ -42,6 +42,7 @@ type codeModeSources struct {
 	isBuiltin     func(string) bool
 	workflowID    func(string) string
 	mcpSetToolMap map[string]string
+	spaceTools    map[string]*service.CodeModeToolset
 	mcpToolNames  map[string]bool
 	mcpClients    []service.MCPClient
 	toolTimeout   time.Duration
@@ -100,6 +101,8 @@ func codeModeProvider(src codeModeSources) service.CodeModeProvider {
 				return reg.WorkflowExecutor(ctx, wf, args)
 			case src.mcpSetToolMap[name] != "":
 				return reg.MCPSetToolCaller(ctx, src.mcpSetToolMap[name], name, args)
+			case src.spaceTools[name] != nil:
+				return src.spaceTools[name].Call(ctx, name, args)
 			case src.mcpToolNames[name]:
 				return agentloop.CallMCPTool(ctx, src.mcpClients, name, args)
 			}

@@ -61,6 +61,7 @@ type agentMCPTools struct {
 	tools       []service.Tool
 	setTools    map[string]string // tool name -> MCP set name
 	clientTools map[string]bool
+	spaceTools  map[string]*service.CodeModeToolset
 	clients     []service.MCPClient
 	// features carries the connected servers' instructions and resources.
 	features mcpFeatureSet
@@ -224,13 +225,21 @@ func (m *agentMCPTools) Owns(name string) bool {
 	if m == nil {
 		return false
 	}
-	return m.setTools[name] != "" || m.clientTools[name] || m.features.Owns(name)
+	return m.spaceTools[name] != nil || m.setTools[name] != "" || m.clientTools[name] || m.features.Owns(name)
 }
 
 // Call dispatches an owned tool. MCP-set tools are bounded by timeout (zero
 // leaves ctx as is) and re-check set/tool admission; client tools use ctx
 // directly, since the MCP client applies its own transport limits.
 func (m *agentMCPTools) Call(ctx context.Context, name string, args map[string]any, timeout time.Duration) (string, error) {
+	if set := m.spaceTools[name]; set != nil {
+		if timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+		return set.Call(ctx, name, args)
+	}
 	if setName := m.setTools[name]; setName != "" {
 		if timeout > 0 {
 			var cancel context.CancelFunc

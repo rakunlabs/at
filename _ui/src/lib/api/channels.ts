@@ -361,7 +361,7 @@ export async function getChannelDirectory(): Promise<{ self: string; entries: Ch
 }
 
 /** Your own Developer Spaces for agent runs in a channel ('' = your default space). */
-export interface ChannelDeveloperSpaces { space: string; spaces: string[] }
+export interface ChannelDeveloperSpaces { space: string; spaces: string[]; developer_mcp?: string[] | null; mcp_sets?: string[] | null }
 
 export async function getChannelDeveloperSpaces(id: string): Promise<ChannelDeveloperSpaces> {
   return (await api.get<ChannelDeveloperSpaces>(`/channels/${id}/developer-spaces`)).data;

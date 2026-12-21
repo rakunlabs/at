@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/doug-martin/goqu/v9"
 	"github.com/doug-martin/goqu/v9/exp"
@@ -235,6 +236,9 @@ func (p *Postgres) agentBusinessNamedReference(ctx context.Context, w *businessW
 }
 
 func (p *Postgres) agentReferences(ctx context.Context, w *businessWrite, c service.AgentConfig, personal bool) error {
+	if err := p.spaceMCPReferences(ctx, w, c.DeveloperMCP, personal); err != nil {
+		return err
+	}
 	if len(c.MCPs) > 0 && !w.actor.PlatformAdmin {
 		return service.ErrAccessDenied
 	}
@@ -366,6 +370,15 @@ func (p *Postgres) workflowReferences(ctx context.Context, w *businessWrite, g s
 		}
 	}
 	for _, node := range g.Nodes {
+		if raw, ok := node.Data["developer_mcp"]; ok {
+			refs, err := businessStringList(raw)
+			if err != nil {
+				return err
+			}
+			if err := p.spaceMCPReferences(ctx, w, refs, personal); err != nil {
+				return err
+			}
+		}
 		if node.ParentID != "" && !nodes[node.ParentID] {
 			return service.ErrWorkspaceConflict
 		}
@@ -437,6 +450,35 @@ func (p *Postgres) workflowReferences(ctx context.Context, w *businessWrite, g s
 	}
 	return nil
 }
+
+// Publishing a personal graph or agent cannot grant access to its author's
+// machine. Shared configurations can reference only live publications.
+func (p *Postgres) spaceMCPReferences(ctx context.Context, w *businessWrite, refs []string, personal bool) error {
+	if len(refs) > 128 {
+		return service.ErrAccessDenied
+	}
+	for _, ref := range refs {
+		var found bool
+		var err error
+		if id, shared := strings.CutPrefix(ref, "shared:"); shared {
+			found, err = w.tx.From(p.workspaceTable("developer_mcp_publications")).Where(goqu.Ex{"workspace_id": w.actor.WorkspaceID, "kind": "live", "id": id}).Select(goqu.L("TRUE")).ScanValContext(ctx, &found)
+		} else {
+			id, name, ok := strings.Cut(ref, "/")
+			if !personal || !ok || name == "" {
+				return service.ErrAccessDenied
+			}
+			found, err = w.tx.From(p.tableDeveloperSpaces).Where(goqu.Ex{"workspace_id": w.actor.WorkspaceID, "owner_user_id": w.actor.UserID, "id": id}, goqu.L("EXISTS (SELECT 1 FROM jsonb_array_elements(config->'mcp_servers') srv WHERE srv->>'name' = ?)", name)).Select(goqu.L("TRUE")).ScanValContext(ctx, &found)
+		}
+		if err != nil {
+			return fmt.Errorf("validate space MCP reference: %w", err)
+		}
+		if !found {
+			return service.ErrAccessResourceNotFound
+		}
+	}
+	return nil
+}
+
 func businessStringList(value any) ([]string, error) {
 	switch values := value.(type) {
 	case []string:

@@ -37,6 +37,7 @@ export function fixture() {
   let messages = [], meta = [], conversations = [], rawMessages = {}, pendingImages = [], pendingRefusals = [];
   let turnSkillRuns = [], skillRunProgress = {}, turnArtifacts = [], skillSystemPrompts = [], turnTraceId = '';
   let discoveredTools = [{ type: 'function', function: { name: 'test', parameters: {} } }], toolSourceMap = { test: { type: 'frontend' } };
+  let developerTools = false, selectedDeveloperMCP;
   let activeTool = null, contextTokens = 0, completionTokens = 0, totalTokens = 0, confirmClear = false;
   let chatRecording = false, chatTranscribing = false, voiceContext = 0, todos = [], pendingQuestion = null, pendingDeveloperApproval = null, developerProject = "", developerSpace = "", developerExtraSpaces = [], developerApprovals = [], developerMode = "ask";
   let pendingArtifactEdits = [], openArtifactId = '', branches = [], editingIndex = -1;

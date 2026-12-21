@@ -236,7 +236,7 @@ export class LocalMCPClient {
 function signInError(e: unknown): LocalMCPError {
   if (e instanceof LocalMCPError) return e;
   const err = e as { message?: string; hint?: string } | null;
-  return new LocalMCPError('protocol', err?.message || 'Sign-in failed', err?.hint || 'Sign in to this server under Chat tools → On this machine.');
+  return new LocalMCPError('protocol', err?.message || 'Sign-in failed', err?.hint || 'Sign in to this server under Tools → Browser · Local MCPs.');
 }
 
 interface RPCMessage {

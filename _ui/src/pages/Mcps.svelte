@@ -21,6 +21,7 @@
   import { checkMarketplaceMCPUpdates, applyMarketplaceMCPUpdates, type MarketplaceMCPUpdate } from '@/lib/api/marketplace';
   import { toggleSort, buildSortParam } from '@/lib/helper/sort';
   import DataTable from '@/lib/components/DataTable.svelte';
+  import McpRuntimes from '@/lib/components/McpRuntimes.svelte';
   import SortableHeader, { type SortEntry } from '@/lib/components/SortableHeader.svelte';
   import FormBuilderPanel from '@/lib/components/FormBuilderPanel.svelte';
   import { applyMCPSetBuilderPatch, changedFields, mcpSetBuilder, type MCPSetBuilderCatalog, type MCPSetBuilderDraft } from '@/lib/helper/resource-builders';
@@ -102,7 +103,6 @@
   // Pagination
   let offset = $state(0);
   let limit = $state(25);
-  let total = $state(0);
 
   // ─── My MCPs Category Filter ───
 
@@ -215,7 +215,6 @@
 
       const sResult = await listMCPSets(params);
       sets = sResult.data || [];
-      total = (sResult.data || []).length;
       openRequestedSet();
     } catch (e: any) {
       addToast(e?.message || 'Failed to load data', 'alert');
@@ -759,14 +758,13 @@
   <div class="flex-1 overflow-y-auto">
     <div class="p-4 sm:p-6 max-w-6xl mx-auto">
       <!-- Tab Bar -->
-      <div class="flex items-center gap-4 mb-4 border-b border-dark-border">
+      <div class="flex flex-wrap items-center gap-4 mb-4 border-b border-dark-border">
         <button
           onclick={() => (tabRoute.value = 'my-mcps')}
           class="flex items-center gap-1.5 px-1 pb-2 text-sm font-medium border-b-2 {activeTab === 'my-mcps' ? 'border-accent text-dark-text' : 'border-transparent text-dark-text-muted hover:text-dark-text-secondary'}"
         >
           <Layers size={14} />
           My MCPs
-          <span class="text-xs text-dark-text-muted">({sets.filter((set) => Boolean(set.owner_user_id)).length})</span>
         </button>
         <button
           onclick={() => { tabRoute.value = 'workspace-mcps'; offset = 0; mySelectedCategory = ''; resetForm(); }}
@@ -774,7 +772,6 @@
         >
           <Users size={14} />
           Workspace MCPs
-          <span class="text-xs text-dark-text-muted">({sets.filter((set) => !set.owner_user_id).length})</span>
         </button>
         <button
           onclick={() => (tabRoute.value = 'store')}
@@ -795,12 +792,15 @@
       </div>
 
       {#if activeTab === 'my-mcps' || activeTab === 'workspace-mcps'}
+      {#if !showForm}
+        {#key activeTab}<McpRuntimes workspace={activeTab === 'workspace-mcps'} />{/key}
+      {/if}
       <!-- Header -->
-      <div class="flex items-center justify-between mb-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div class="flex items-center gap-2">
           <Layers size={16} class="text-dark-text-muted" />
-          <h2 class="text-sm font-medium text-dark-text">MCP</h2>
-          <span class="text-xs text-dark-text-muted">({total})</span>
+          <h2 class="text-sm font-medium text-dark-text">AT server · MCP sets</h2>
+          <span class="text-xs text-dark-text-muted">({scopedSets.length})</span>
         </div>
         <div class="flex items-center gap-2">
           {#if activeTab === 'workspace-mcps' && !mayWrite}
@@ -836,7 +836,7 @@
               class="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-accent text-dark-base hover:bg-accent-hover"
             >
               <Plus size={12} />
-              New MCP
+              New server set
             </button>
           {/if}
         </div>
@@ -1529,7 +1529,7 @@
           onsearch={handleSearch}
           searchPlaceholder="Search by name..."
           emptyIcon={Layers}
-          emptyTitle="No MCPs configured"
+          emptyTitle="No AT server MCP sets configured"
           emptyDescription="MCPs bundle tools and custom URLs for agents"
         >
           {#snippet header()}

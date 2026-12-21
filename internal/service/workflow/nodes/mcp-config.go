@@ -25,8 +25,9 @@ import (
 // Output ports: "mcp_urls" — {mcp_sets: []string, urls: []string}. The port
 // keeps its historical name so edges in saved graphs stay connected.
 type mcpConfigNode struct {
-	mcpSets []string
-	mcpURLs []string
+	mcpSets  []string
+	mcpURLs  []string
+	spaceMCP []string
 }
 
 func init() {
@@ -35,8 +36,9 @@ func init() {
 
 func newMCPConfigNode(node service.WorkflowNode) (workflow.Noder, error) {
 	return &mcpConfigNode{
-		mcpSets: uniqueStrings(inputStrings(node.Data["mcp_sets"])),
-		mcpURLs: uniqueStrings(inputStrings(node.Data["mcp_urls"])),
+		mcpSets:  uniqueStrings(inputStrings(node.Data["mcp_sets"])),
+		mcpURLs:  uniqueStrings(inputStrings(node.Data["mcp_urls"])),
+		spaceMCP: uniqueStrings(inputStrings(node.Data["developer_mcp"])),
 	}, nil
 }
 
@@ -54,7 +56,8 @@ func (n *mcpConfigNode) Meta() workflow.NodeMeta {
 		},
 		Fields: []workflow.FieldMeta{
 			{Name: "label", Type: "string", Required: true, Description: "Display name"},
-			{Name: "mcp_sets", Type: "array", Required: true, Description: "Names of registered MCP sets (from the MCP page) to provide to agent_call. Raw MCP URLs are not accepted."},
+			{Name: "mcp_sets", Type: "array", Description: "Names of registered MCP sets (from the MCP page) to provide to agent_call. Raw MCP URLs are not accepted."},
+			{Name: "developer_mcp", Type: "array", Description: "Selected personal space servers or live workspace publications"},
 		},
 		Color: "green",
 	}
@@ -74,10 +77,9 @@ func (n *mcpConfigNode) Run(_ context.Context, _ *workflow.Registry, _ map[strin
 		urls = []string{}
 	}
 
-	return workflow.NewResult(map[string]any{
-		"mcp_urls": map[string]any{
-			"mcp_sets": sets,
-			"urls":     urls,
-		},
-	}), nil
+	config := map[string]any{"mcp_sets": sets, "urls": urls}
+	if len(n.spaceMCP) > 0 {
+		config["developer_mcp"] = n.spaceMCP
+	}
+	return workflow.NewResult(map[string]any{"mcp_urls": config}), nil
 }

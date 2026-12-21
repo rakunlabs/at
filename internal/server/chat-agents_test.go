@@ -75,6 +75,15 @@ func TestDeveloperCodeMode(t *testing.T) {
 		t.Fatalf("project not passed: %s", last)
 	}
 
+	// An MCP-only setup cannot discover or call file tools, even in allow-all mode.
+	set, _, _ = withDeveloperCodeMode(inner, &codeModeDeveloper{MCPOnly: true, Mode: "all"}, exec, func(context.Context) []service.Tool { return []service.Tool{{Name: "dev_mcp_echo__echo"}} })(t.Context())
+	if got := names(set); got != "web_url_read,dev_mcp_echo__echo" {
+		t.Fatalf("MCP only: %s", got)
+	}
+	if _, err := set.Call(t.Context(), "dev_read_file", nil); err == nil {
+		t.Fatal("MCP-only script reached files")
+	}
+
 	// No developer setup: the provider is unchanged.
 	set, _, _ = withDeveloperCodeMode(inner, nil, exec)(t.Context())
 	if got := names(set); got != "web_url_read" {

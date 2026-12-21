@@ -13,7 +13,10 @@ export function normalizeChatToolSelections(builtin: string[], frontend: string[
   };
 }
 
-export interface WorkbenchSetup extends Required<PlaygroundDefaults> {}
+export interface WorkbenchSetup extends Required<Omit<PlaygroundDefaults, 'developer_mcp' | 'local_mcp'>> {
+  developer_mcp?: string[];
+  local_mcp?: string[];
+}
 
 /** Step budget of a turn without a setting; the server uses the same values. */
 export const CHAT_DEFAULT_MAX_ITERATIONS = 60;
@@ -87,6 +90,8 @@ export function normalizeWorkbenchSetup(input: PlaygroundDefaults | Record<strin
     // On unless explicitly turned off.
     mcp_code_mode: input.mcp_code_mode !== false,
     developer_tools: developerTools,
+    ...(Array.isArray(input.developer_mcp) ? { developer_mcp: names(input.developer_mcp) } : {}),
+    ...(Array.isArray(input.local_mcp) ? { local_mcp: names(input.local_mcp) } : {}),
     developer_mode: developerTools ? developerMode(input.developer_mode) : 'ask',
     developer_space: developerSpace,
     developer_spaces: developerTools ? names(input.developer_spaces).map(id => id.trim()).filter(id => id && id !== developerSpace) : [],
@@ -141,6 +146,8 @@ export function workbenchSetupsEqual(left: WorkbenchSetup, right: WorkbenchSetup
     && sameSelection(left.frontend_tools, right.frontend_tools)
     && left.mcp_code_mode === right.mcp_code_mode
     && left.developer_tools === right.developer_tools
+    && (left.developer_mcp === right.developer_mcp || !!left.developer_mcp && !!right.developer_mcp && sameSelection(left.developer_mcp, right.developer_mcp))
+    && (left.local_mcp === right.local_mcp || !!left.local_mcp && !!right.local_mcp && sameSelection(left.local_mcp, right.local_mcp))
     && left.developer_mode === right.developer_mode
     && left.developer_space === right.developer_space
     && sameSelection(left.developer_spaces, right.developer_spaces)

@@ -25,6 +25,7 @@ func Generate(a *AgentMD) ([]byte, error) {
 		ReasoningEffort           string   `yaml:"reasoning_effort,omitempty"`
 		Skills                    []string `yaml:"skills,omitempty"`
 		MCPSets                   []string `yaml:"mcp_sets,omitempty"`
+		DeveloperMCP              []string `yaml:"developer_mcp,omitempty"`
 		MCPs                      []string `yaml:"mcp_urls,omitempty"`
 		Workflows                 []string `yaml:"workflows,omitempty"`
 		BuiltinTools              []string `yaml:"builtin_tools,omitempty"`
@@ -43,6 +44,7 @@ func Generate(a *AgentMD) ([]byte, error) {
 		ReasoningEffort:           a.ReasoningEffort,
 		Skills:                    a.Skills,
 		MCPSets:                   a.MCPSets,
+		DeveloperMCP:              a.DeveloperMCP,
 		MCPs:                      a.MCPs,
 		Workflows:                 a.Workflows,
 		BuiltinTools:              a.BuiltinTools,

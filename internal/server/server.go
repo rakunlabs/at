@@ -816,6 +816,7 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 
 		s.scheduler = workflow.NewScheduler(store, providerLookup, schedulerSkillLookup, schedulerVarLookup, schedulerVarLister, schedulerNodeConfigLookup, s.varSaveFunc(), s.dispatchBuiltinTool, s.builtinToolDefsForWorkflow(), s.chatMessageCreatorFunc(), s.chatSessionLookupFunc(), s.recordUsageFunc(), s.checkBudgetFunc(), s.recordObservationFunc(), s.goalAncestryFunc(), cl)
 		s.scheduler.SetMCPSetTools(s.listExecutionMCPSetTools, s.callExecutionMCPSetTool)
+		s.scheduler.SetSpaceMCPTools(s.spaceMCPToolset)
 		s.scheduler.SetRunRegistrar(s.registerRun)
 		s.scheduler.SetRunRecorder(func(ctx context.Context, runID, workflowID, source, triggerID string) func(*workflow.RunResult, error) {
 			return s.startRunHistory(ctx, runID, workflowID, source, triggerID).finish
@@ -1296,6 +1297,9 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	// The coding agent runs in Chats; these are its Developer Space tools.
 	// MCP servers inside the space, reached through the space itself.
 	apiGroup.GET("/v1/developer-space/mcp-servers", s.DeveloperMCPServersAPI)
+	apiGroup.GET("/v1/developer-space/publications", s.DeveloperMCPPublicationsAPI)
+	apiGroup.POST("/v1/developer-space/publications", s.DeveloperMCPPublicationsAPI)
+	apiGroup.DELETE("/v1/developer-space/publications/{id}", s.DeveloperMCPPublicationsAPI)
 	apiGroup.PUT("/v1/developer-space/mcp-servers", s.SaveDeveloperMCPServerAPI)
 	apiGroup.DELETE("/v1/developer-space/mcp-servers", s.DeleteDeveloperMCPServerAPI)
 	apiGroup.POST("/v1/developer-space/mcp-servers/oauth/start", s.DeveloperMCPOAuthStartAPI)

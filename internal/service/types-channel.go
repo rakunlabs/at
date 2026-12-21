@@ -542,8 +542,10 @@ type ChannelDeveloperState struct {
 	// Space and Spaces come from the person's channel-level row: the
 	// Developer Space the tools default to ('' = their default space) and
 	// further spaces the model may address with the space argument.
-	Space  string   `json:"space"`
-	Spaces []string `json:"spaces"`
+	Space        string   `json:"space"`
+	Spaces       []string `json:"spaces"`
+	DeveloperMCP []string `json:"developer_mcp,omitzero"`
+	MCPSets      []string `json:"mcp_sets,omitempty"`
 }
 
 // ChannelDeveloperMaxSpaces bounds the attached spaces of one channel.
@@ -562,7 +564,7 @@ type ChannelDeveloperStorer interface {
 	AddChannelDeveloperApproval(ctx context.Context, channelID, threadRootID, grant string) error
 	// SetChannelDeveloperSpaces records the caller's spaces for the channel.
 	// The server checks that they are the caller's own.
-	SetChannelDeveloperSpaces(ctx context.Context, channelID, space string, spaces []string) error
+	SetChannelDeveloperSpaces(ctx context.Context, channelID, space string, spaces, mcp, sets []string) error
 }
 
 // ChannelInboxItem is something waiting for the caller: an approval, a

@@ -606,13 +606,26 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 	ctx = workflow.ContextWithAgentConnections(ctx, agent.Config.Connections, skillRuntime.ConnectionOverrides(agent.Config.Skills))
 	// Connect after the bindings are installed: an OAuth MCP upstream whose
 	// account source is "agent" reads them while connecting.
-	mcpTools.Connect(ctx, agent.Config.MCPSets, agent.Config.MCPs)
+	setNames := slices.Clone(agent.Config.MCPSets)
+	if d := channelDeveloperFromContext(ctx); d != nil {
+		for _, name := range d.sets {
+			if !slices.Contains(setNames, name) {
+				setNames = append(setNames, name)
+			}
+		}
+	}
+	mcpTools.Connect(ctx, setNames, agent.Config.MCPs)
 	// Legacy handlers live in paired MCP sets after the documentation-only
 	// migration. Attach those executable resources automatically so existing
 	// agent skill references continue to work without restoring skill execution.
 	if s.mcpSetStore != nil {
 		mcpTools.AddSetTools(ctx, skillRuntime.ToolSetNames())
 	}
+	spaceRefs := agent.Config.DeveloperMCP
+	if d := channelDeveloperFromContext(ctx); d != nil && d.mcp != nil {
+		spaceRefs = d.mcp
+	}
+	mcpTools.addSpaceTools(ctx, spaceRefs)
 	// In MCP code mode the MCP tools stay out of the tool list; the model
 	// reaches them through code_execute (added with the built-ins below).
 	mcpCodeMode := false
@@ -892,7 +905,7 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 	// Developer Space tools in a channel run; a name another source already
 	// uses keeps that source.
 	channelDeveloper := channelDeveloperFromContext(ctx)
-	if channelDeveloper != nil {
+	if channelDeveloper != nil && agent.Config.DeveloperTools {
 		taken := make(map[string]bool, len(baseLLMTools))
 		for _, t := range baseLLMTools {
 			taken[t.Name] = true
@@ -903,10 +916,11 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 			}
 		}
 		// Tools of MCP servers inside the person's space.
-		mcpTools, _ := s.developerMCPToolsFor(ctx)
-		for _, t := range mcpTools {
-			if !taken[t.Name] {
-				baseLLMTools = append(baseLLMTools, t)
+		if spaceRefs == nil {
+			for _, t := range s.developerMCPToolList(ctx) {
+				if !taken[t.Name] && !mcpTools.Owns(t.Name) {
+					baseLLMTools = append(baseLLMTools, t)
+				}
 			}
 		}
 	}
@@ -1363,7 +1377,7 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 			// Check if this tool requires human confirmation. A channel run
 			// asks the person it acts for with a card in the channel.
 			approve := channelApproverFromContext(ctx)
-			developerCall := channelDeveloper != nil && (isDeveloperTool(tc.Name) || isDeveloperMCPTool(tc.Name))
+			developerCall := channelDeveloper != nil && agent.Config.DeveloperTools && !mcpTools.Owns(tc.Name) && (isDeveloperTool(tc.Name) || (spaceRefs == nil && isDeveloperMCPTool(tc.Name)))
 			if developerCall && channelDeveloper.needsApproval(tc.Name, tc.Arguments) {
 				// Developer Space commands always ask in a channel, whatever
 				// the agent's confirmation list says.
@@ -1500,7 +1514,7 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 					result, callErr = mcpTools.Call(ctx, tc.Name, tc.Arguments, toolTimeout)
 				}
 			} else if mcpTools.Owns(tc.Name) {
-				result, callErr = mcpTools.Call(ctx, tc.Name, tc.Arguments, 0)
+				result, callErr = mcpTools.Call(ctx, tc.Name, tc.Arguments, toolTimeout)
 			} else if hi, ok := toolHandlers[tc.Name]; ok {
 				if err := workflow.AuthorizeToolHandler(ctx, tc.Name, hi.handlerType, "", hi.handler); err != nil {
 					_, block := agentloop.ToolResult(resultGovernor, loopRunID, tc, "Error: execution authority denied")

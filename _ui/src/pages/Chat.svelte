@@ -40,15 +40,16 @@
   import { PastedText } from '@/lib/helper/paste-collapse';
   import { createTranscriptWriter } from '@/lib/helper/chat-persistence';
   import { isFeatureEnabled } from '@/lib/store/features.svelte';
+  import { routeAllowed } from '@/lib/helper/navigation';
+  import { routeFeatureEnabled } from '@/lib/helper/feature-routes';
+  import McpRuntimes from '@/lib/components/McpRuntimes.svelte';
   import { workspaceTransport } from '@/lib/api/transport';
   import { listSkills, type Skill } from '@/lib/api/skills';
   import { listMCPSets, listMCPSetTools, callMCPSetTool, getMCPSetPrompt, type MCPSet, type MCPSetToolsResult } from '@/lib/api/mcp-sets';
   import {
     listLocalMCPServers,
     listWorkspaceLocalMCPServers,
-    deleteWorkspaceLocalMCPServer,
     isWorkspaceLocalMCP,
-    saveLocalMCPServers,
     revealLocalMCPHeaders,
     reportLocalToolObservation,
     listLocalMCPOAuth,
@@ -68,7 +69,6 @@
     toolsAddedSinceApproval,
   } from '@/lib/helper/local-mcp';
   import { LocalMCPClient, type LocalMCPTool } from '@/lib/helper/local-mcp-client';
-  import LocalMCPServerEditor from '@/lib/components/playground/LocalMCPServerEditor.svelte';
   import LocalProviderEditor from '@/lib/components/playground/LocalProviderEditor.svelte';
   import {
     listLocalChatProviders,
@@ -158,10 +158,10 @@
   import { onDestroy, untrack, tick } from 'svelte';
   import { push, router } from 'svelte-spa-router';
   import { callDeveloperTool, listDeveloperSpaces, listDeveloperTools, type DeveloperInstructions, type DeveloperMCPServerStatus, type DeveloperSpace, type DeveloperToolDef, type DeveloperToolsInfo } from '@/lib/api/developer-spaces';
-  import MCPServersPanel from '@/lib/components/developer/MCPServersPanel.svelte';
   import { DEVELOPER_MODES, attachedDeveloperSpaces, developerApprovalFor, developerCallNeedsApproval, developerCommandRisk, developerInstructionsPrompt, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperMode, parseDeveloperResult, type DeveloperMode } from '@/lib/helper/chat-developer';
   import { developerFileLink } from '@/lib/helper/developer-space';
   import { FEATURE_DEVELOPER_SPACES } from '@/lib/api/features';
+  import { listSpacePublications, type SpacePublication } from '@/lib/api/developer-spaces';
   import VoiceInput from '@/lib/components/VoiceInput.svelte';
   import MessageContent from '@/lib/components/playground/MessageContent.svelte';
   import ArtifactPanel from '@/lib/components/playground/ArtifactPanel.svelte';
@@ -217,6 +217,7 @@
     systemPrompt: string;
     tools: ToolDefinition[];
     sources: Record<string, ToolSource>;
+    developer: { mcp_only: boolean; mcp?: string[]; space: string; spaces: string[] };
     sessionId: string;
     /** Step budget snapshotted at turn start (0 = default). */
     maxIterations: number;
@@ -254,7 +255,7 @@
     resolve: (answer: 'once' | 'always' | 'deny') => void;
   }
 
-  type WorkbenchTab = 'prompt' | 'skills' | 'tools' | 'chat' | 'developer' | 'providers' | 'commands';
+  type WorkbenchTab = 'prompt' | 'skills' | 'tools' | 'providers' | 'commands';
 
   /**
    * Durable-history bookkeeping kept strictly parallel to `messages`: index `i`
@@ -837,19 +838,19 @@
    * are one subject: what this conversation runs with.
    */
   let showWorkbench = $state(false);
+  const mcpPageAvailable = $derived(routeAllowed('/mcps') && routeFeatureEnabled('/mcps'));
+  let manageWorkspace = $state(false);
   let workbenchPanel: HTMLDivElement | undefined = $state();
   let workbenchTab = $state<WorkbenchTab>('prompt');
   let workbenchBackdropPressStarted = false;
   const allWorkbenchTabs: Array<{ id: WorkbenchTab; label: string }> = [
     { id: 'prompt', label: 'System prompt' },
     { id: 'skills', label: 'Skills' },
-    { id: 'tools', label: 'Server tools' },
-    { id: 'chat', label: 'Assistant tools' },
-    { id: 'developer', label: 'Developer Space' },
+    { id: 'tools', label: 'Tools' },
     { id: 'providers', label: 'Local providers' },
     { id: 'commands', label: 'Commands' },
   ];
-  let workbenchTabs = $derived(allWorkbenchTabs.filter(tab => (tab.id !== 'providers' || localProvidersAvailable) && (tab.id !== 'developer' || developerAvailable)));
+  let workbenchTabs = $derived(allWorkbenchTabs.filter(tab => (tab.id !== 'providers' || localProvidersAvailable)));
 
   function handleWorkbenchBackdropPointerDown(e: PointerEvent) {
     workbenchBackdropPressStarted = e.target === e.currentTarget;
@@ -882,6 +883,29 @@
   // they address and the commands the reader allowed are per conversation.
   const developerAvailable = $derived(isFeatureEnabled(FEATURE_DEVELOPER_SPACES));
   let developerTools = $state(false);
+  let developerSpaces = $state<DeveloperSpace[]>([]);
+  let sharedServers = $state<SpacePublication[]>([]);
+  let spaceCatalogError = $state('');
+  let selectedDeveloperMCP = $state<string[] | undefined>();
+  let selectedLocalMCP = $state<string[] | undefined>();
+  const spaceServers = $derived(developerSpaces.flatMap(space => (space.config.mcp_servers ?? []).map(server => ({
+    ref: `${space.id}/${server.name}`, space, server,
+  }))));
+  const activeDeveloperMCP = $derived(selectedDeveloperMCP ?? spaceServers.filter(({ space }) => developerTools && (
+    (developerSpace ? space.id === developerSpace : space.is_default) || developerExtraSpaces.includes(space.id)
+  )).map(s => s.ref));
+
+  function toggleRuntimeServer(runtime: 'developer' | 'browser', ref: string, checked: boolean) {
+    const current = runtime === 'developer' ? activeDeveloperMCP : selectedLocalMCP ?? localApprovedIds;
+    const next = checked ? [...new Set([...current, ref])] : current.filter(id => id !== ref);
+    if (runtime === 'developer') selectedDeveloperMCP = next;
+    else selectedLocalMCP = next;
+    refreshTools();
+  }
+
+  $effect(() => {
+    if (showWorkbench && workbenchTab === 'tools' && developerAvailable) untrack(() => void loadDeveloperSpaces());
+  });
   /** Model/tool steps per turn; 0 = default. Part of the setup (presets, defaults). */
   let maxIterations = $state(0);
   let developerProject = $state('');
@@ -889,7 +913,6 @@
   let developerSpace = $state('');
   /** Further spaces (IDs) the model may address with the tools' space argument. */
   let developerExtraSpaces = $state<string[]>([]);
-  let developerSpaces = $state<DeveloperSpace[]>([]);
   let developerApprovals = $state<string[]>([]);
   /**
    * How shell commands are approved in this conversation. Named presets carry
@@ -973,19 +996,9 @@
   const localOAuthTokens = new Map<string, Promise<LocalMCPOAuthCredential | null>>();
   let localMCPAvailable = $derived(isFeatureEnabled(FEATURE_CHAT_LOCAL_MCP));
   let activeLocalServers = $derived(
-    localServers.filter(s => localApprovedIds.includes(s.id)),
+    localServers.filter(s => localApprovedIds.includes(s.id) && (!selectedLocalMCP || selectedLocalMCP.includes(s.id))),
   );
 
-  /**
-   * Editor for the registry, which lives in the tools panel.
-   *
-   * `localEditorOpen` is explicit rather than derived from whether a record is
-   * selected: a new record has none, so inferring it left the Add action with
-   * no visible effect. `localEditorKey` remounts the editor per record.
-   */
-  let localEditorOpen = $state(false);
-  let localEditing = $state<LocalMCPServer | undefined>(undefined);
-  let localEditorKey = $state(0);
   /** Approval dialog: the tools are shown before the server may be used. */
   let localApprovalFor = $state<LocalMCPServer | null>(null);
   let localApprovalTools = $state<LocalMCPTool[]>([]);
@@ -1061,7 +1074,7 @@
       let cred = await pending;
       if (!cred || cred.needs_reauth || !sameResource(cred.mcp_url, server.url)) {
         localOAuthTokens.delete(server.id);
-        throw Object.assign(new Error(`Not signed in to ${server.name}`), { hint: 'Press Sign in next to this server under Chat tools → On this machine.' });
+        throw Object.assign(new Error(`Not signed in to ${server.name}`), { hint: 'Press Sign in next to this server under Tools → Browser · Local MCPs.' });
       }
       if (credentialFresh(cred) && (!rejected || cred.access_token !== rejected)) return cred.access_token!;
       // One refresh at a time per server: concurrent calls share it.
@@ -1869,6 +1882,8 @@
     selectedMCPSetNames = [...setup.mcp_sets];
     mcpCodeMode = setup.mcp_code_mode;
     developerTools = setup.developer_tools;
+    selectedDeveloperMCP = setup.developer_mcp;
+    selectedLocalMCP = setup.local_mcp;
     developerMode = setup.developer_mode;
     if (setup.developer_tools) {
       // A setup names spaces; keep only the reader's own (a workspace preset
@@ -2596,6 +2611,8 @@
       frontend_tools: [...enabledFrontendTools],
       mcp_code_mode: mcpCodeMode,
       developer_tools: developerTools,
+      developer_mcp: selectedDeveloperMCP,
+      local_mcp: selectedLocalMCP,
       developer_mode: developerMode,
       developer_space: developerSpace,
       developer_spaces: [...developerExtraSpaces],
@@ -3080,6 +3097,8 @@
     selectedMCPSetNames = [];
     mcpCodeMode = false;
     developerTools = false;
+    selectedDeveloperMCP = [];
+    selectedLocalMCP = [];
     selectedSkillNames = [];
     enabledBuiltinTools = [];
     enabledFrontendTools = [];
@@ -3207,7 +3226,8 @@
     if (refreshingCatalogs) return;
     refreshingCatalogs = true;
     try {
-      await Promise.all([loadSkills(), loadBuiltinTools(), loadMCPSets(), loadLocalServers()]);
+      for (const server of localServers) forgetLocalClient(server);
+      await Promise.all([loadSkills(), loadBuiltinTools(), loadMCPSets(), loadLocalServers(), developerAvailable && loadDeveloperSpaces()]);
       if (disposed) return;
       mcpSetToolCache.clear();
       localToolCache.clear();
@@ -3386,31 +3406,35 @@
 
       // 5b. Developer Space tools. Their names carry a dev_ prefix, so they
       // never take a name from the sources above.
-      if (developerTools && developerAvailable) {
+      developerMCPServers = [];
+      developerToolsError = '';
+      if ((developerTools || selectedDeveloperMCP?.length) && developerAvailable) {
         if (!developerSpaces.length) void loadDeveloperSpaces();
         try {
-          const info = await listDeveloperTools(developerProject, undefined, developerSpace, developerExtraSpaces);
+          const info = await listDeveloperTools(developerTools ? developerProject : '', undefined, developerSpace, developerExtraSpaces, selectedDeveloperMCP, !developerTools);
           if (version !== toolDiscoveryVersion) return;
-          developerToolDefs = info.tools;
+          developerToolDefs = info.tools.filter(t => developerTools || t.mcp);
           developerSpaceStatus = info.space;
           developerMCPServers = info.mcp_servers ?? [];
           developerInstructions = info.instructions ?? null;
           developerToolsError = '';
-          for (const tool of info.tools) {
+          for (const tool of developerToolDefs) {
             if (newSourceMap[tool.name]) continue;
             newTools.push({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.input_schema } });
             newSourceMap[tool.name] = { type: 'developer' };
           }
-          newSkillPrompts.push(developerSystemPrompt(developerProject, info.environment));
-          const instructionsPrompt = developerInstructionsPrompt(info.instructions);
-          if (instructionsPrompt) newSkillPrompts.push(instructionsPrompt);
-          // Chats on the same project can message each other.
-          for (const def of chatAgentToolDefinitions) {
-            if (newSourceMap[def.function.name]) continue;
-            newTools.push(def);
-            newSourceMap[def.function.name] = { type: 'agent' };
+          if (developerTools) {
+            newSkillPrompts.push(developerSystemPrompt(developerProject, info.environment));
+            const instructionsPrompt = developerInstructionsPrompt(info.instructions);
+            if (instructionsPrompt) newSkillPrompts.push(instructionsPrompt);
+            // Chats on the same project can message each other.
+            for (const def of chatAgentToolDefinitions) {
+              if (newSourceMap[def.function.name]) continue;
+              newTools.push(def);
+              newSourceMap[def.function.name] = { type: 'agent' };
+            }
+            newSkillPrompts.push(CHAT_AGENTS_PROMPT);
           }
-          newSkillPrompts.push(CHAT_AGENTS_PROMPT);
         } catch (e: any) {
           if (version !== toolDiscoveryVersion) return;
           developerInstructions = null;
@@ -3424,8 +3448,7 @@
       // able to take over the name of a built-in or MCP-set tool the
       // conversation already relies on, so it yields the name on collision.
       if (localMCPAvailable) {
-        for (const server of localServers) {
-          if (!localApprovedIds.includes(server.id)) continue;
+        for (const server of activeLocalServers) {
           try {
             const tools = await discoverLocalTools(server);
             if (version !== toolDiscoveryVersion) return;
@@ -3529,7 +3552,7 @@
         // dev_* tools are reachable from the script under this conversation's
         // approval mode; commands that would ask are refused there.
         if (codeMode && Object.values(turn.sources).some(s => s.type === 'developer')) {
-          codeMode = { ...codeMode, developer: { project: developerProject, ...(developerSpace ? { space: developerSpace } : {}), ...(developerExtraSpaces.length ? { spaces: [...developerExtraSpaces] } : {}), mode: developerMode, approvals: [...developerApprovals] } };
+          codeMode = { ...codeMode, developer: { ...turn.developer, project: developerProject, mode: developerMode, approvals: [...developerApprovals] } };
         }
         // Browser tools the script calls are served by this page while it runs.
         const serving = new AbortController();
@@ -3605,7 +3628,7 @@
         scheduleSettingsSave();
       }
     }
-    const result = await callDeveloperTool({ name, arguments: args, project: developerProject, space: developerSpace, spaces: developerExtraSpaces, trace_id: turn.traceId, session_id: turn.sessionId }, turn.controller.signal);
+    const result = await callDeveloperTool({ name, arguments: args, project: developerProject, ...turn.developer, trace_id: turn.traceId, session_id: turn.sessionId }, turn.controller.signal);
     turnLifecycle.assert(turn);
     // A clone makes that project the conversation's, so later calls need no argument.
     if (name === 'dev_clone' && !result.error && !result.space && result.project && result.project !== developerProject) {
@@ -3617,6 +3640,7 @@
   }
 
   function setDeveloperTools(on: boolean) {
+    if (on && !developerTools && !selectedDeveloperMCP) selectedDeveloperMCP = [];
     developerTools = on;
     refreshTools();
   }
@@ -3645,7 +3669,12 @@
   }
 
   async function loadDeveloperSpaces() {
-    try { developerSpaces = await listDeveloperSpaces(); } catch { return; /* the picker stays hidden */ }
+    const [spaces, publications] = await Promise.allSettled([listDeveloperSpaces(), listSpacePublications()]);
+    if (disposed) return;
+    spaceCatalogError = spaces.status === 'rejected' || publications.status === 'rejected' ? 'Some Developer Space servers could not be loaded.' : '';
+    if (publications.status === 'fulfilled') sharedServers = publications.value.filter(p => p.kind === 'live');
+    if (spaces.status !== 'fulfilled') return;
+    developerSpaces = spaces.value;
     if (disposed || !developerTools) return;
     // A preset or an old conversation may name a space that is gone (or,
     // for a workspace preset, someone else's): fall back to the default one.
@@ -4182,47 +4211,6 @@
     }
   }
 
-  /** Opens the editor on an existing record, or empty for a new one. */
-  function editLocalServer(server?: LocalMCPServer) {
-    localEditing = server;
-    localEditorKey++;
-    localEditorOpen = true;
-  }
-
-  function closeLocalEditor() {
-    localEditing = undefined;
-    localEditorOpen = false;
-  }
-
-  function localServerSaved(stored: LocalMCPServer[], edited?: LocalMCPServer) {
-    localServers = stored;
-    if (stored.some(s => s.auth)) void loadLocalOAuth();
-    // The address may have changed; the old session must not be reused.
-    if (edited) forgetLocalClient(edited);
-    refreshLocalApprovals();
-    closeLocalEditor();
-    void discoverTools();
-  }
-
-  async function removeLocalServer(server: LocalMCPServer) {
-    try {
-      if (isWorkspaceLocalMCP(server)) {
-        await deleteWorkspaceLocalMCPServer(server.id);
-        localServers = localServers.filter(s => s.id !== server.id);
-      } else {
-        const personal = await saveLocalMCPServers(localServers.filter(s => s.id !== server.id));
-        localServers = [...personal, ...localServers.filter(isWorkspaceLocalMCP)];
-      }
-      revokeLocalMCP(server.id, localStorageSafe());
-      forgetLocalClient(server);
-      refreshLocalApprovals();
-      if (localEditing?.id === server.id) closeLocalEditor();
-      void discoverTools();
-    } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Failed to remove', 'alert');
-    }
-  }
-
   /**
    * Opening the approval dialog connects first, so the person decides against
    * the tools the server actually offers rather than a name and a URL.
@@ -4244,7 +4232,7 @@
     approveLocalMCP(server.id, localApprovalTools.map(t => t.name), localStorageSafe(), server.url);
     refreshLocalApprovals();
     localApprovalFor = null;
-    void discoverTools();
+    toggleRuntimeServer('browser', server.id, true);
   }
 
   /** One action, effective immediately: the next turn offers nothing from it. */
@@ -4964,6 +4952,7 @@
       systemPrompt: [systemPrompt.trim(), ...skillSystemPrompts].filter(Boolean).join('\n\n'),
       tools: JSON.parse(JSON.stringify(discoveredTools)) as ToolDefinition[],
       sources: { ...toolSourceMap },
+      developer: { mcp_only: !developerTools, mcp: selectedDeveloperMCP?.slice(), space: developerSpace, spaces: [...developerExtraSpaces] },
       sessionId: conversationId || scratchSessionId,
       maxIterations,
     });
@@ -6071,6 +6060,16 @@
     else restoreCustomSetup();
   }
 
+  async function openToolGroup(id: string) {
+    openWorkbench('tools');
+    await tick();
+    const group = workbenchPanel?.querySelector<HTMLDetailsElement>(`#${id}`);
+    if (!group) return;
+    group.open = true;
+    group.querySelector('summary')?.focus();
+    group.scrollIntoView({ block: 'nearest' });
+  }
+
   function openWorkbench(tab: WorkbenchTab = 'prompt') {
     workbenchTab = tab;
     showWorkbench = true;
@@ -6172,9 +6171,10 @@
         items: [
           { label: 'System prompt', run: () => openWorkbench('prompt') },
           { label: 'Skills', run: () => openWorkbench('skills') },
-          { label: 'Server tools & MCP sets', hint: 'ctrl+,', run: () => openWorkbench('tools') },
-          ...(developerAvailable ? [{ label: 'Developer Space & MCP servers', run: () => openWorkbench('developer') }] : []),
-          { label: 'Assistant tools, local MCP & extensions', run: () => openWorkbench('chat') },
+          { label: 'Tools & MCP servers', hint: 'ctrl+,', run: () => openWorkbench('tools') },
+          ...(localMCPAvailable ? [{ label: 'Browser · Local MCP servers', run: () => openToolGroup('browser-mcp') }] : []),
+          ...(developerAvailable ? [{ label: 'Developer Space MCP servers', run: () => openToolGroup('space-mcp') }, { label: 'Developer Space tools', run: () => openToolGroup('space-tools') }] : []),
+          { label: 'Assistant tools & background runs', run: () => openToolGroup('assistant-tools') },
           ...(localProvidersAvailable ? [{ label: 'Local providers', run: () => openWorkbench('providers') }] : []),
         ],
       },
@@ -6853,17 +6853,28 @@
           {/if}
 
           {#if workbenchTab === 'tools'}
-          {#if developerAvailable}
-            <button type="button" class="text-xs text-accent underline-offset-2 hover:underline" onclick={() => openWorkbench('developer')}>
-              {developerTools ? 'Manage' : 'Connect'} Developer Space MCP servers →
-            </button>
+          <div class="flex items-center justify-between text-xs">
+            <span class="text-dark-text-muted">Select tools for this chat</span>
+            {#if mcpPageAvailable}<a href="#/mcps" class="text-accent hover:underline">Manage MCPs →</a>{/if}
+          </div>
+          {#if !mcpPageAvailable && (localMCPAvailable || developerAvailable)}
+            <details class="text-xs">
+              <summary class="cursor-pointer text-accent">Manage MCPs</summary>
+              <label class="my-2 flex gap-2"><input type="checkbox" bind:checked={manageWorkspace} />Workspace MCPs</label>
+              {#key manageWorkspace}<McpRuntimes workspace={manageWorkspace} />{/key}
+              <button onclick={refreshCatalogs} class="text-accent">Refresh chat tools</button>
+            </details>
           {/if}
           <!-- MCP Sets (Internal MCPs) -->
           {#if availableMCPSets.length > 0}
             <div role="group" aria-label="MCP" class="block">
-              <span class="text-xs font-medium text-dark-text-muted mb-1 block">MCP</span>
+              {#each [false, true] as workspace}
+              {@const sets = availableMCPSets.filter(set => !set.owner_user_id === workspace)}
+              {#if sets.length}
+              <details open class="mb-2 text-xs">
+              <summary class="cursor-pointer py-1 text-dark-text">{workspace ? 'Workspace MCPs' : 'My MCPs'} · AT server</summary>
               <div class="flex flex-wrap gap-1.5">
-                {#each availableMCPSets as mcpSet}
+                {#each sets as mcpSet}
                   {@const status = mcpSetStatus[mcpSet.name]}
                   <button
                     onclick={() => toggleMCPSet(mcpSet.name)}
@@ -6891,6 +6902,9 @@
                   {/if}
                 {/each}
               </div>
+              </details>
+              {/if}
+              {/each}
               {#if selectedMCPSetNames.length > 0}
                 <label class="mt-2 flex items-start gap-2 text-xs text-dark-text-secondary">
                   <input type="checkbox" class="mt-0.5" checked={mcpCodeMode} onchange={e => { mcpCodeMode = (e.currentTarget as HTMLInputElement).checked; refreshTools(); }} />
@@ -6953,11 +6967,47 @@
           {/if}
           {/if}
 
-          {#if workbenchTab === 'developer'}
+          {#if workbenchTab === 'tools' && developerAvailable}
+          <details id="space-mcp" class="text-xs" open={!!activeDeveloperMCP.length}>
+            <summary class="cursor-pointer py-1">Developer Space MCPs · {activeDeveloperMCP.length} selected</summary>
+            {#if spaceCatalogError}<p class="text-oc-peach">{spaceCatalogError} <button class="underline" onclick={loadDeveloperSpaces}>Retry</button></p>{/if}
+            {#if sharedServers.length}
+              <p class="mt-2 text-dark-text-muted">Workspace MCPs · Run in the publisher’s space</p>
+              {#each sharedServers as pub (pub.id)}
+                {@const ref = `shared:${pub.id}`}
+                <label class="flex flex-wrap items-center gap-2 py-1">
+                  <input type="checkbox" checked={activeDeveloperMCP.includes(ref)} onchange={e => toggleRuntimeServer('developer', ref, e.currentTarget.checked)} />
+                  {pub.name} <span class="text-dark-text-muted">{pub.mine ? 'You' : pub.owner} · {pub.tools?.map(t => t.name).join(', ')}</span>
+                </label>
+              {/each}
+            {/if}
+            <p class="my-2 text-dark-text-muted">These servers run in your spaces. Selecting a server alone gives no file or terminal tools.</p>
+            {#each spaceServers as item (item.ref)}
+              {@const status = developerMCPServers.find(s => s.name === item.server.name && (s.space || activeDeveloperSpace?.id) === item.space.id)}
+              <label class="flex flex-wrap items-center gap-2 py-1">
+                <input type="checkbox" checked={activeDeveloperMCP.includes(item.ref)} onchange={e => toggleRuntimeServer('developer', item.ref, e.currentTarget.checked)} />
+                {item.server.name} <span class="text-dark-text-muted">{item.space.name} · {item.server.transport}</span>
+                {#if status?.error}<span class="text-oc-peach">{status.error}</span>{:else if status}{status.tools.length} tools{/if}
+              </label>
+            {:else}
+              <p class="text-dark-text-muted">Add a server in MCP → My MCPs → Developer Space MCPs, then refresh here.</p>
+            {/each}
+            {#each activeDeveloperMCP.filter(ref => !spaceServers.some(s => s.ref === ref) && !sharedServers.some(p => `shared:${p.id}` === ref)) as ref}
+              <p class="break-all text-oc-peach">Unavailable: {ref} <button class="underline" onclick={() => toggleRuntimeServer('developer', ref, false)}>Remove</button></p>
+            {/each}
+            {#if selectedDeveloperMCP === undefined && developerTools}
+              <p class="text-dark-text-muted">Following all servers in attached spaces. Select individual servers to override.</p>
+            {:else if selectedDeveloperMCP && developerTools}
+              <button class="text-accent" onclick={() => { selectedDeveloperMCP = undefined; refreshTools(); }}>Follow all attached spaces</button>
+            {/if}
+            {#if !developerTools && developerToolsError}<p class="text-oc-red">{developerToolsError}</p>{/if}
+          </details>
+          <details id="space-tools" class="text-xs">
+          <summary class="cursor-pointer py-1">Developer Space tools · {developerTools ? 'on' : 'off'}</summary>
           <div role="group" aria-label="Developer Space tools" class="block space-y-3">
             <label class="flex items-start gap-2 text-xs text-dark-text">
               <input type="checkbox" class="mt-0.5" checked={developerTools} onchange={e => setDeveloperTools(e.currentTarget.checked)} />
-              <span>Work in my Developer Space <span class="text-dark-text-muted">— this chat automatically gets the MCP tools from each selected space. The model can also clone repositories, read, search, edit and commit files. File edits run directly and show a diff; shell commands follow the approval mode below.</span></span>
+              <span>Work in my Developer Space <span class="text-dark-text-muted">— the model can also clone repositories, read, search, edit and commit files. File edits run directly and show a diff; shell commands follow the approval mode below.</span></span>
             </label>
             {#if developerTools}
               <section aria-label="Space for this chat" class="border border-dark-border">
@@ -7022,24 +7072,6 @@
                   The model reads <a href={developerFileLink(developerInstructions.project, developerInstructions.path)} class="text-accent underline-offset-2 hover:underline">{developerInstructions.path}</a> of {developerInstructions.project}{developerInstructions.truncated ? ` (the first ${formatTokens(estimateTokens(developerInstructions.content))} tokens of a longer file)` : ''} with every message.
                 </p>
               {/if}
-              {#key developerSpace}
-                <MCPServersPanel space={developerSpace} spaceLabel={developerSpaceTitle(activeDeveloperSpace)} machine={(activeDeveloperSpace?.kind ?? developerSpaceStatus?.kind) === 'machine'} reported={developerMCPServers.filter(s => !s.space)} onchange={() => void discoverTools()} />
-              {/key}
-              {#if developerMCPServers.some(s => s.space)}
-                <div class="border-t border-dark-border pt-3 text-xs">
-                  <p class="font-medium text-dark-text">MCP servers in attached spaces</p>
-                  <ul class="mt-1 space-y-0.5 text-dark-text-muted" aria-label="MCP servers of attached spaces">
-                    {#each developerMCPServers.filter(s => s.space) as srv (srv.space + srv.name)}
-                      <li class="flex min-w-0 gap-[1ch]">
-                        <span class={srv.error ? 'text-[var(--oc-red)]' : 'text-[var(--oc-green)]'}>■</span>
-                        <span class="min-w-0 truncate"><span class="font-mono text-dark-text-secondary">{srv.name}</span> in {srv.space_name}: {#if srv.error}<span class="text-[var(--oc-peach)]">{srv.error}</span>{:else}{srv.tools.length} tool{srv.tools.length === 1 ? '' : 's'}{/if}</span>
-                        {#if srv.space}<a href={`#/developer-spaces?space=${encodeURIComponent(srv.space)}`} class="ml-auto shrink-0 underline-offset-2 hover:text-dark-text hover:underline">edit</a>{/if}
-                      </li>
-                    {/each}
-                  </ul>
-                  <p class="mt-1 text-dark-text-faint">Edit them by picking that space above, or from Developer Spaces.</p>
-                </div>
-              {/if}
               <div role="radiogroup" aria-label="Shell command approval" class="text-xs">
                 <p class="text-dark-text-muted">Shell commands in this chat</p>
                 <div class="mt-1 flex flex-wrap gap-1.5">
@@ -7077,10 +7109,14 @@
               <p class="text-xs text-dark-text-muted">Background runs offer every Developer Space tool. A command that needs your approval pauses the run; it continues when you answer, from this or any other device. <a href="#/developer-spaces" class="underline underline-offset-2 hover:text-dark-text">Open Developer Spaces</a> to browse files, run a terminal or push.</p>
             {/if}
           </div>
+          </details>
           {/if}
 
           <!-- Assistant tools: built into Chats, offered in the page and in background runs -->
-          {#if workbenchTab === 'chat'}
+          {#if workbenchTab === 'tools'}
+          <details id="assistant-tools" class="text-xs">
+          <summary class="cursor-pointer py-1">Assistant tools · {enabledFrontendTools.length} selected · Background runs</summary>
+          <div class="space-y-3">
           <div role="group" aria-label="Assistant tools" class="block">
             <span class="text-xs font-medium text-dark-text-muted mb-1 block">Assistant tools</span>
             <div class="flex flex-wrap gap-1.5">
@@ -7156,23 +7192,21 @@
             </div>
           {/if}
 
+          </div>
+          </details>
           <!-- Local MCP servers.
                Unlike every other source here these are dialled by this browser:
                the server stores the address and never connects to it, which is
                what makes a loopback URL mean this machine. -->
           {#if localMCPAvailable}
+            <details class="text-xs" id="browser-mcp">
+            <summary class="cursor-pointer py-1">Browser · Local MCPs · {activeLocalServers.length} active</summary>
             <div role="group" aria-label="Local MCP servers" class="block">
               <div class="flex items-center gap-2 mb-1">
-                <span class="text-xs font-medium text-dark-text-muted">On this machine</span>
-                <button
-                  onclick={() => editLocalServer()}
-                  class="ml-auto px-2 py-0.5 border border-dark-border-subtle text-dark-text-muted hover:bg-dark-elevated"
-                >
-                  Add server
-                </button>
+                <span class="text-xs text-dark-text-muted">Approve on this device, then select which servers this chat can use.</span>
               </div>
 
-              {#if localServers.length === 0 && !localEditorOpen}
+              {#if localServers.length === 0}
                 <p class="text-dark-text-muted">
                   An MCP server running on your own computer. Your browser connects to it directly, so it must allow this page (CORS) — and it is reachable only from this device.
                 </p>
@@ -7192,6 +7226,7 @@
                   {@const added = toolsAddedSinceApproval(approvalFor(server.id, localStorageSafe(), localApprovalURL(server)), status?.tools ?? [])}
                   <div class="border border-dark-border-subtle px-2.5 py-1.5">
                     <div class="flex items-center gap-2 flex-wrap">
+                      <input type="checkbox" aria-label={`Use ${server.name} in this chat`} disabled={!approved} checked={approved && (!selectedLocalMCP || selectedLocalMCP.includes(server.id))} onchange={e => toggleRuntimeServer('browser', server.id, e.currentTarget.checked)} />
                       <span class="text-xs font-medium text-dark-text">{server.name}</span>
                       {#if isWorkspaceLocalMCP(server)}
                         <span class="px-1.5 py-0.5 border border-dark-border-subtle text-oc-violet" title="Shared with this workspace">Workspace</span>
@@ -7230,10 +7265,6 @@
                         {:else}
                           <button onclick={() => beginLocalApproval(server)} class="px-2 py-0.5 text-[10px] border border-accent bg-accent text-dark-base">Enable…</button>
                         {/if}
-                        {#if !isWorkspaceLocalMCP(server) || server.can_edit}
-                          <button onclick={() => editLocalServer(server)} class="px-2 py-0.5 border border-dark-border-subtle text-dark-text-muted hover:bg-dark-elevated">Edit</button>
-                          <button onclick={() => removeLocalServer(server)} class="p-0.5 text-dark-text-muted hover:text-red-500" aria-label={`Remove ${server.name}`}><X size={12} /></button>
-                        {/if}
                       </div>
                     </div>
                     {#if added.length > 0}
@@ -7253,19 +7284,8 @@
                 {/each}
               </div>
 
-              {#if localEditorOpen}
-                {#key localEditorKey}
-                  <LocalMCPServerEditor
-                    server={localEditing}
-                    servers={localServers}
-                    onsaved={localServerSaved}
-                    oncancel={closeLocalEditor}
-                  />
-                {/key}
-              {/if}
             </div>
-          {:else}
-            <p class="text-xs text-dark-text-muted">Tools on this machine are not available in this installation.</p>
+            </details>
           {/if}
 
           <!-- Browser extensions.
@@ -7275,6 +7295,7 @@
                stays silent by design, which is why "none found" is phrased as
                an instruction rather than as a verdict. -->
           {#if extensionsAvailable}
+            <details class="text-xs"><summary class="cursor-pointer py-1">Browser extensions · {webConnectionEnabled ? 'on' : 'off'}</summary>
             <div role="group" aria-label="Browser extensions" class="block">
               <div class="flex items-center gap-2 mb-1">
                 <span class="text-xs font-medium text-dark-text-muted">Browser extensions</span>
@@ -7358,8 +7379,7 @@
                 {/each}
               </div>
             </div>
-          {:else}
-            <p class="text-xs text-dark-text-muted">Browser extensions are not available in this installation.</p>
+            </details>
           {/if}
           {/if}
         </div>
@@ -7379,13 +7399,13 @@
               <span class={['shrink-0 tabular-nums', toolContextTokens >= 20000 ? 'text-[var(--oc-peach)]' : '']} title="Estimated tokens of tool schemas and skill/MCP instructions sent with every model call">– ~{formatTokens(toolContextTokens)} tokens</span>
               <span class="text-dark-border">|</span>
               <span class="truncate" title={discoveredTools.map(t => t.function.name).join(', ')}>{discoveredTools.map(t => t.function.name).join(', ')}</span>
-            {:else if selectedMCPSetNames.length > 0 || selectedSkillNames.length > 0 || enabledBuiltinTools.length > 0 || enabledFrontendTools.length > 0 || developerTools}
+            {:else if selectedMCPSetNames.length > 0 || selectedSkillNames.length > 0 || enabledBuiltinTools.length > 0 || enabledFrontendTools.length > 0 || developerTools || activeDeveloperMCP.length || activeLocalServers.length}
               <span>No tools discovered</span>
             {:else}
               <span>Select skills, MCP sets, or tools above</span>
             {/if}
           </div>
-          {#if toolCount > 0 || selectedMCPSetNames.length > 0 || selectedSkillNames.length > 0 || enabledBuiltinTools.length > 0 || enabledFrontendTools.length > 0 || developerTools}
+          {#if toolCount > 0 || selectedMCPSetNames.length > 0 || selectedSkillNames.length > 0 || enabledBuiltinTools.length > 0 || enabledFrontendTools.length > 0 || developerTools || activeDeveloperMCP.length || activeLocalServers.length}
             <button
               onclick={() => { if (confirm('Clear all selected skills, MCP sets and tools for this conversation?')) clearAllToolSelections(); }}
               class="shrink-0 px-2 py-1 border border-dark-border-subtle text-dark-text-muted hover:text-red-400 hover:border-red-800 focus-visible:outline-2 focus-visible:outline-accent"
@@ -7928,7 +7948,7 @@
         {/if}
         {#if backgroundRunsOn}
           <button
-            onclick={() => openWorkbench('chat')}
+            onclick={() => openToolGroup('assistant-tools')}
             title="This conversation runs on the server and keeps going after you leave. Change it in the workbench."
             class="shrink-0 text-[var(--oc-violet)] hover:underline underline-offset-4 focus-visible:outline-1 focus-visible:outline-accent"
           >background</button>
@@ -8236,7 +8256,7 @@
         <section class="mb-6" aria-label="Developer Space">
           <div class="mb-1.5 flex items-baseline justify-between">
             <h2 class="font-bold text-dark-text">Developer Space</h2>
-            <button onclick={() => openWorkbench('developer')} class="oc-link focus-visible:outline-1 focus-visible:outline-accent">edit</button>
+            <button onclick={() => openToolGroup('space-tools')} class="oc-link focus-visible:outline-1 focus-visible:outline-accent">edit</button>
           </div>
           <ul class="space-y-0.5 text-dark-text-muted">
             <li class="flex min-w-0 gap-[1ch]">

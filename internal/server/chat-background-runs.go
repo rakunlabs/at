@@ -57,8 +57,9 @@ type chatRunSetup struct {
 	// DeveloperTools offers the dev_* tools; DeveloperProject is the
 	// conversation's project. DeveloperMode and DeveloperApprovals decide
 	// which shell commands wait for the reader, as in the browser loop.
-	DeveloperTools   bool   `json:"developer_tools"`
-	DeveloperProject string `json:"developer_project"`
+	DeveloperTools   bool     `json:"developer_tools"`
+	DeveloperMCP     []string `json:"developer_mcp"`
+	DeveloperProject string   `json:"developer_project"`
 	// DeveloperSpace is the conversation's space; empty is the default one.
 	DeveloperSpace string `json:"developer_space"`
 	// DeveloperSpaces are further spaces the conversation attached.
@@ -387,6 +388,7 @@ func (c *chatRun) execute(ctx context.Context) error {
 	ctx = contextWithChatMediaRefs(contextWithChatTraceID(contextWithSessionID(ctx, c.conversationID), c.traceID))
 	// Every dev_* call of this run works in the conversation's space.
 	ctx = contextWithDeveloperSpaceSet(contextWithDeveloperSpace(ctx, setup.DeveloperSpace), setup.DeveloperSpaces)
+	ctx = withDeveloperMCPSelection(ctx, setup.DeveloperMCP)
 
 	if _, _, err := c.resolveProvider(ctx); err != nil {
 		return err
@@ -1105,26 +1107,25 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 	c.developerSpace = setup.DeveloperSpace
 	c.developerMode = parseDeveloperMode(setup.DeveloperMode)
 	c.developerApprovals = setup.DeveloperApprovals
-	if setup.DeveloperTools {
+	if setup.DeveloperTools || len(setup.DeveloperMCP) > 0 {
 		if enabled, _ := s.isFeatureEnabled(ctx, service.FeatureDeveloperSpaces); enabled {
-			for _, tool := range developerToolDefs {
+			for _, tool := range s.developerMCPToolList(ctx) {
 				add(tool, chatRunTool{kind: "developer"})
 			}
-			// Tools of MCP servers inside the space run through the same
-			// executor (dev_mcp_<server>__<tool>).
-			mcpTools, _ := s.developerMCPToolsFor(ctx)
-			for _, tool := range mcpTools {
-				add(tool, chatRunTool{kind: "developer"})
-			}
-			prompts = append(prompts, developerToolsPromptFor(setup.DeveloperProject, s.developerSpaceLabel(ctx), true))
-			if in := s.readDeveloperInstructions(ctx, setup.DeveloperProject); in != nil {
-				prompts = append(prompts, developerInstructionsPrompt(in))
-			}
-			if _, ok := s.chatAgentStore(); ok {
-				for _, tool := range chatAgentToolDefs {
-					add(tool, chatRunTool{kind: "agent"})
+			if setup.DeveloperTools {
+				for _, tool := range developerToolDefs {
+					add(tool, chatRunTool{kind: "developer"})
 				}
-				prompts = append(prompts, chatAgentsPrompt())
+				prompts = append(prompts, developerToolsPromptFor(setup.DeveloperProject, s.developerSpaceLabel(ctx), true))
+				if in := s.readDeveloperInstructions(ctx, setup.DeveloperProject); in != nil {
+					prompts = append(prompts, developerInstructionsPrompt(in))
+				}
+				if _, ok := s.chatAgentStore(); ok {
+					for _, tool := range chatAgentToolDefs {
+						add(tool, chatRunTool{kind: "agent"})
+					}
+					prompts = append(prompts, chatAgentsPrompt())
+				}
 			}
 		}
 	}
@@ -1320,12 +1321,12 @@ func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, 
 		defer cancel()
 		if call.Name == codeModeToolName {
 			provider := s.codeModeProvider(c.mcp, codeModeBuiltins(c.tools, func(name string) bool { return c.sources[name].kind == "builtin" }), codeModeExcludedByName(), chatRunToolTimeout)
-			if c.sources["dev_read_file"].kind == "developer" {
+			if c.sources["dev_read_file"].kind == "developer" || slices.ContainsFunc(c.tools, func(t service.Tool) bool { return isDeveloperMCPTool(t.Name) && c.sources[t.Name].kind == "developer" }) {
 				exec := s.executeDeveloperTool
 				if s.channelDeveloperExec != nil {
 					exec = s.channelDeveloperExec
 				}
-				provider = withDeveloperCodeMode(provider, &codeModeDeveloper{Project: c.developerProject, Space: c.developerSpace, Spaces: c.setup.DeveloperSpaces, Mode: c.developerMode, Approvals: c.developerApprovals}, exec, s.developerMCPToolList)
+				provider = withDeveloperCodeMode(provider, &codeModeDeveloper{MCPOnly: !c.setup.DeveloperTools, MCP: c.setup.DeveloperMCP, Project: c.developerProject, Space: c.developerSpace, Spaces: c.setup.DeveloperSpaces, Mode: c.developerMode, Approvals: c.developerApprovals}, exec, s.developerMCPToolList)
 			}
 			toolCtx = service.ContextWithCodeModeTools(toolCtx, provider)
 		}

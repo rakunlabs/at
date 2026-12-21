@@ -29,6 +29,7 @@
     return [
       { label: 'Skills', count: c.skills?.length ?? 0 },
       { label: 'MCP sets', count: c.mcp_sets?.length ?? 0 },
+      { label: 'Space MCPs', count: c.developer_mcp?.length ?? 0 },
       { label: 'MCP URLs', count: c.mcp_urls?.length ?? 0 },
       { label: 'Built-in tools', count: c.builtin_tools?.length ?? 0 },
       { label: 'Workflows', count: c.workflows?.length ?? 0 },

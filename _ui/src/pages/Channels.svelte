@@ -1105,7 +1105,7 @@
         </button>
         {#if current.is_member && isFeatureEnabled(FEATURE_DEVELOPER_SPACES)}
           <button onclick={() => { showSpaces = !showSpaces; showNotes = false; showPins = false; showMembers = false; threadRoot = null; }} aria-pressed={showSpaces} class={['inline-flex h-9 items-center gap-1.5 px-2 text-xs hover:bg-dark-elevated hover:text-dark-text', showSpaces ? 'text-dark-text' : 'text-dark-text-secondary']} title="My Developer Spaces for agents in this channel">
-            <TerminalSquare size={14} /><span class="hidden lg:inline">Spaces</span>
+            <TerminalSquare size={14} /><span class="hidden lg:inline">Spaces & MCP</span>
           </button>
         {/if}
         <button onclick={() => { showMembers = !showMembers; showNotes = false; showPins = false; showSpaces = false; threadRoot = null; }} aria-pressed={showMembers} class="inline-flex h-9 items-center gap-1.5 px-2 text-xs text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text" title="Members">

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import PublishSpaceServer from './PublishSpaceServer.svelte';
   import { Copy, LoaderCircle, LogIn, LogOut, Monitor, Pencil, Plug, Plus, RefreshCw, Trash2 } from 'lucide-svelte';
   import { addToast } from '@/lib/store/toast.svelte';
   import {
@@ -15,6 +16,7 @@
   interface Props {
     /** The space ('' = the default one). */
     space: string;
+    template?: DeveloperMCPServerStatus;
     /** How the space is shown, e.g. "Laptop · my computer (offline)". */
     spaceLabel?: string;
     /** The space runs on a connected computer, which can open sign-ins itself. */
@@ -25,7 +27,7 @@
     onchange?: () => void;
   }
 
-  let { space, spaceLabel = '', machine = false, reported, onchange }: Props = $props();
+  let { space, spaceLabel = '', machine = false, reported, onchange, template }: Props = $props();
 
   let servers = $state<DeveloperMCPServerStatus[]>([]);
   let loading = $state(true);
@@ -42,13 +44,16 @@
     try {
       servers = await listDeveloperMCPServers(space, check);
     } catch (e: any) {
-      if (check) addToast(e?.response?.data?.message || 'Could not reach the servers', 'alert');
+      addToast(e?.response?.data?.message || 'Could not reach the servers', 'alert');
     } finally {
       loading = false;
     }
   }
 
-  onMount(() => { void load(); });
+  onMount(() => {
+    if (template) editing = developerMCPToForm(template);
+    void load();
+  });
 
   async function check() {
     checking = true;
@@ -88,7 +93,7 @@
       if (saved?.error) {
         formError = `Saved, but it did not answer: ${saved.error}`;
       } else {
-        addToast(`${body.name}: ${saved?.tools.length ?? 0} tools available in this chat.`, 'info');
+        addToast(`${body.name}: ${saved?.tools.length ?? 0} tools available in this space.`, 'info');
         editing = null;
       }
       onchange?.();
@@ -275,6 +280,7 @@
           {:else if s.tools.length}
             <p class="mt-0.5 text-dark-text-muted">{s.tools.length} tools: {s.tools.slice(0, 8).join(', ')}{s.tools.length > 8 ? '…' : ''}</p>
           {/if}
+          <PublishSpaceServer {space} server={s} />
         </li>
       {/each}
     </ul>

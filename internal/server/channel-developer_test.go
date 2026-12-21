@@ -257,6 +257,16 @@ func TestChannelDeveloperSpaces(t *testing.T) {
 	if w := put(map[string]any{"space": "nope", "spaces": []string{}}); w.Code != http.StatusBadRequest {
 		t.Fatalf("foreign main space accepted: %d %s", w.Code, w.Body)
 	}
+	if w := put(map[string]any{"developer_mcp": []string{"foreign/echo"}}); w.Code != 400 {
+		t.Fatalf("foreign MCP accepted: %s", w.Body)
+	}
+	if w := put(map[string]any{"developer_mcp": []string{}}); w.Code != 200 || !strings.Contains(w.Body.String(), `"developer_mcp":[]`) {
+		t.Fatalf("empty selection lost: %s", w.Body)
+	}
+	plain := sc.f.s.newChannelDeveloper(sc.browser, sc.agents["plain"], sc.ch.ID, "")
+	if plain == nil || plain.mcp == nil {
+		t.Fatal("MCP-only selection reverted to inheritance")
+	}
 	if w := put(map[string]any{"space": build.ID, "spaces": []string{"nope"}}); w.Code != http.StatusBadRequest {
 		t.Fatalf("foreign attached space accepted: %d %s", w.Code, w.Body)
 	}

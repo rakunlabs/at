@@ -26,6 +26,7 @@ export interface AgentConfig {
   /** Accepts either plain skill names/IDs (legacy) or SkillRef objects. */
   skills: Array<string | SkillRef>;
   mcp_sets: string[];
+  developer_mcp?: string[];
   /** Offer MCP tools through code_execute instead of listing each one. */
   mcp_code_mode?: boolean;
   /** Offer the dev_* Developer Space tools when the agent answers in a channel. */

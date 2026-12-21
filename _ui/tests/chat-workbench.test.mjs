@@ -58,9 +58,17 @@ test('preset equality ignores selection order but detects every setup field', ()
   }
 });
 
+test('MCP-only setups preserve an explicit empty selection across new chats', () => {
+  const setup = normalizeWorkbenchSetup({ developer_mcp: ['box/echo', 'box/echo'], local_mcp: [] });
+  assert.equal(setup.developer_tools, false);
+  assert.deepEqual(setup.developer_mcp, ['box/echo']);
+  assert.deepEqual(newWorkbenchSetup(setup, []).local_mcp, []);
+  assert.equal(workbenchSetupsEqual(setup, normalizeWorkbenchSetup({ developer_mcp: ['box/echo'] })), false);
+});
+
 test('Chats configures documentation skills directly without an agent binding', () => {
   assert.doesNotMatch(source, /agent_id|boundAgent|Choose an agent/);
-  assert.match(source, /type WorkbenchTab = 'prompt' \| 'skills' \| 'tools' \| 'chat'/);
+  assert.match(source, /type WorkbenchTab = 'prompt' \| 'skills' \| 'tools' \| 'providers' \| 'commands'/);
   assert.match(source, /\{ id: 'skills', label: 'Skills' \}/);
   assert.match(source, /Add reusable Markdown instructions and reference resources\. Skills do not grant tools\./);
   assert.match(source, /skills: \[\.\.\.selectedSkillNames\]/);

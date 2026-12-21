@@ -17,7 +17,9 @@ import (
 // codeModeDeveloper is the conversation's Developer Space setup as the
 // code_execute call sees it.
 type codeModeDeveloper struct {
-	Project string `json:"project"`
+	MCPOnly bool     `json:"mcp_only,omitempty"`
+	MCP     []string `json:"mcp,omitzero"`
+	Project string   `json:"project"`
 	// Space is the conversation's Developer Space; empty is the default.
 	Space string `json:"space,omitempty"`
 	// Spaces are the other spaces attached to the conversation.
@@ -53,14 +55,17 @@ func withDeveloperCodeMode(inner service.CodeModeProvider, developer *codeModeDe
 		}
 		out := &service.CodeModeToolset{Tools: append([]service.Tool(nil), toolset.Tools...)}
 		for _, tool := range developerToolDefs {
-			if seen[tool.Name] || (developerToolShell[tool.Name] && mode == developerModeAsk) {
+			if developer.MCPOnly || seen[tool.Name] || (developerToolShell[tool.Name] && mode == developerModeAsk) {
 				continue
 			}
 			out.Tools = append(out.Tools, tool)
 		}
 		// The space's own MCP servers are callable from scripts too.
+		spaceContext := func(ctx context.Context) context.Context {
+			return withDeveloperMCPSelection(contextWithDeveloperSpaceSet(contextWithDeveloperSpace(ctx, developer.Space), developer.Spaces), developer.MCP)
+		}
 		if listMCP != nil {
-			for _, tool := range listMCP(contextWithDeveloperSpaceSet(contextWithDeveloperSpace(ctx, developer.Space), developer.Spaces)) {
+			for _, tool := range listMCP(spaceContext(ctx)) {
 				if !seen[tool.Name] {
 					out.Tools = append(out.Tools, tool)
 				}
@@ -74,13 +79,16 @@ func withDeveloperCodeMode(inner service.CodeModeProvider, developer *codeModeDe
 				}
 				return next(ctx, name, args)
 			}
+			if developer.MCPOnly && !isDeveloperMCPTool(name) {
+				return "", fmt.Errorf("unknown tool %q", name)
+			}
 			if args == nil {
 				args = map[string]any{}
 			}
 			if developerCallNeedsApproval(name, args, developer.Approvals, mode) {
 				return "", fmt.Errorf("%s needs the user's approval in this conversation's mode; call it directly instead of from code_execute", name)
 			}
-			result, err := exec(contextWithDeveloperSpaceSet(contextWithDeveloperSpace(ctx, developer.Space), developer.Spaces), name, args, developer.Project)
+			result, err := exec(spaceContext(ctx), name, args, developer.Project)
 			if err != nil {
 				return "", err
 			}

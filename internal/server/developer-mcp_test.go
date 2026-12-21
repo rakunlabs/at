@@ -50,9 +50,12 @@ func mcpFreePort(t *testing.T) int {
 // developerMachineSpaceFixture pairs and connects a computer (a real agent
 // against a live listener) and creates a space on it. It returns the server,
 // the caller's token, the space and the computer's shared folder.
-func developerMachineSpaceFixture(t *testing.T) (*Server, string, service.DeveloperSpace, string) {
+func developerMachineSpaceFixture(t *testing.T, subscriber ...*string) (*Server, string, service.DeveloperSpace, string) {
 	t.Helper()
 	s, _, tokens := playgroundFixtureKey(t, []byte("0123456789abcdef0123456789abcdef"))
+	if len(subscriber) > 0 {
+		*subscriber[0] = tokens[1]
+	}
 	if _, ok := s.store.(service.DeveloperMachineStorer); !ok {
 		t.Skip("needs the postgres store")
 	}
@@ -102,7 +105,8 @@ func TestDeveloperSpaceMCPServers(t *testing.T) {
 		t.Skip("sh not available")
 	}
 	echo := buildMCPEcho(t)
-	s, token, space, shared := developerMachineSpaceFixture(t)
+	var subscriber string
+	s, token, space, shared := developerMachineSpaceFixture(t, &subscriber)
 	header := map[string]string{"X-AT-Developer-Space": space.ID}
 
 	// An http MCP server already listening on the space's loopback.
@@ -154,6 +158,79 @@ func TestDeveloperSpaceMCPServers(t *testing.T) {
 	// Chats sees the tools next to the dev_* ones.
 	w := developerAPIRequest(s, token, "GET", "/api/v1/developer-space/tools", "", header)
 	stdioTool, httpTool := developerMCPToolName("echo", "echo"), developerMCPToolName("web", "echo")
+	t.Run("agent MCP-only dispatch", func(t *testing.T) {
+		actor, _, err := s.store.(service.WorkspaceStorer).ResolveWorkspaceAccess(t.Context(), space.WorkspaceID, space.OwnerUserID, "admin-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, err := s.bindRuntimePrincipal(service.WithAccessPrincipal(t.Context(), actor), "sessions")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tools := s.newAgentMCPTools("test", nil)
+		defer tools.Close()
+		tools.addSpaceTools(ctx, []string{space.ID + "/echo"})
+		if len(tools.Tools()) != 1 || tools.Owns("dev_bash") || tools.Owns(httpTool) {
+			t.Fatalf("unexpected tools %v", tools.Tools())
+		}
+		name := tools.Tools()[0].Name
+		if !tools.Owns(name) {
+			t.Fatalf("missing route %q", name)
+		}
+		out, err := tools.Call(ctx, name, map[string]any{"text": "agent"}, 10*time.Second)
+		if err != nil || !strings.Contains(out, "echo:agent") {
+			t.Fatalf("agent call: %s %v", out, err)
+		}
+	})
+	t.Run("explicit selection and live publication", func(t *testing.T) {
+		list := developerAPIRequest(s, token, "GET", "/api/v1/developer-space/tools?mcp_only=true&mcp="+space.ID+"/web", "", header)
+		if !strings.Contains(list.Body.String(), httpTool) || strings.Contains(list.Body.String(), stdioTool) || strings.Contains(list.Body.String(), "dev_read_file") {
+			t.Fatalf("filtered discovery: %s", list.Body)
+		}
+		path := "/api/v1/developer-space/publications"
+		published := developerAPIRequest(s, token, "POST", path, `{"name":"web","kind":"live","tools":["echo"]}`, header)
+		if published.Code != 201 {
+			t.Fatalf("publish: %d %s", published.Code, published.Body)
+		}
+		list = developerAPIRequest(s, subscriber, "GET", path, "", nil)
+		var pubs []service.DeveloperMCPPublication
+		if json.Unmarshal(list.Body.Bytes(), &pubs) != nil || len(pubs) != 1 || strings.Contains(list.Body.String(), "secret") {
+			t.Fatalf("publications: %s", list.Body)
+		}
+		id := pubs[0].ID
+		if pubs[0].Mine || developerAPIRequest(s, subscriber, "DELETE", path+"/"+id, "", nil).Code != 404 {
+			t.Fatal("subscriber can delete owner's publication")
+		}
+		list = developerAPIRequest(s, subscriber, "GET", "/api/v1/developer-space/tools?mcp=shared:"+id, "", nil)
+		if !strings.Contains(list.Body.String(), sharedSpaceToolName(id, "echo")) || strings.Contains(list.Body.String(), stdioTool) {
+			t.Fatalf("shared discovery: %s", list.Body)
+		}
+		invoke := func(tool string) int {
+			body := `{"name":"` + sharedSpaceToolName(id, tool) + `","mcp":["shared:` + id + `"],"arguments":{"text":"workspace"}}`
+			res := developerAPIRequest(s, subscriber, "POST", "/api/v1/developer-space/tools/call", body, nil)
+			if res.Code == 200 && !strings.Contains(res.Body.String(), "echo:workspace") {
+				t.Fatalf("tool result: %s", res.Body)
+			}
+			return res.Code
+		}
+		if got := invoke("echo"); got != 200 {
+			t.Fatalf("shared tool: %d", got)
+		}
+		if invoke("other") != 403 {
+			t.Fatal("unpublished tool allowed")
+		}
+		if developerAPIRequest(s, token, "DELETE", path+"/"+id, "", header).Code != 204 || invoke("echo") != 403 {
+			t.Fatal("revoked tool still callable")
+		}
+		template := fmt.Sprintf(`{"name":"web","kind":"template","template":{"name":"web","transport":"http","port":%d,"path":"/mcp"}}`, port)
+		if res := developerAPIRequest(s, token, "POST", path, template, header); res.Code != 201 {
+			t.Fatalf("template: %s", res.Body)
+		}
+		list = developerAPIRequest(s, subscriber, "GET", path, "", nil)
+		if !strings.Contains(list.Body.String(), `"template":{`) || strings.Contains(list.Body.String(), "Authorization") || strings.Contains(list.Body.String(), "secret") {
+			t.Fatalf("template exposed credentials: %s", list.Body)
+		}
+	})
 	if !strings.Contains(w.Body.String(), `"`+stdioTool+`"`) || !strings.Contains(w.Body.String(), `"`+httpTool+`"`) {
 		t.Fatalf("tool list: %s", w.Body)
 	}
@@ -194,11 +271,17 @@ func TestDeveloperSpaceMCPServers(t *testing.T) {
 	}
 
 	// Removing a server ends it and its tools go away.
+	if res := developerAPIRequest(s, token, "POST", "/api/v1/developer-space/publications", `{"name":"echo","kind":"live","tools":["echo"]}`, header); res.Code != 201 {
+		t.Fatalf("publish stdio: %s", res.Body)
+	}
 	if w := developerAPIRequest(s, token, "DELETE", "/api/v1/developer-space/mcp-servers?name=echo", "", header); w.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", w.Code, w.Body)
 	}
 	if r := call(stdioTool, `{"text":"gone"}`); !strings.Contains(r.Error, "no MCP server") {
 		t.Fatalf("removed server still answers: %+v", r)
+	}
+	if res := developerAPIRequest(s, subscriber, "GET", "/api/v1/developer-space/publications", "", nil); res.Code != 200 || strings.Contains(res.Body.String(), `"kind":"live"`) {
+		t.Fatalf("removing server did not revoke publication: %s", res.Body)
 	}
 	// A server that is not running reports why instead of failing the list.
 	if w := developerAPIRequest(s, token, "PUT", "/api/v1/developer-space/mcp-servers?check=true", `{"name":"dead","transport":"http","port":`+fmt.Sprint(mcpFreePort(t))+`}`, header); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "nothing answered") {

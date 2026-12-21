@@ -285,6 +285,13 @@ func (e *Engine) parseGraph(ctx context.Context, graph service.WorkflowGraph, re
 		if tgtPort == "" {
 			tgtPort = "input"
 		}
+		// Only a directly wired config node can authorize a space MCP.
+		// Runtime JSON (including webhook input or a pin) cannot add servers.
+		if srcPort == "mcp_urls" && tgtPort == "mcp" && srcState.node.Type == "mcp_config" {
+			if dst, ok := tgtState.noder.(interface{ AllowSpaceMCP(any) }); ok {
+				dst.AllowSpaceMCP(srcState.node.Data["developer_mcp"])
+			}
+		}
 
 		srcState.outputs[srcPort] = append(srcState.outputs[srcPort], connection{
 			nodeID: edge.Target,

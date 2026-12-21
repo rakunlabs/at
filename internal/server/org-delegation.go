@@ -375,6 +375,7 @@ func (s *Server) runOrgDelegation(ctx context.Context, org *service.Organization
 	if s.mcpSetStore != nil && len(mcpSetNames) > 0 {
 		mcpTools.Connect(ctx, mcpSetNames, agent.Config.MCPs)
 	}
+	mcpTools.addSpaceTools(ctx, agent.Config.DeveloperMCP)
 
 	mcpCodeMode := false
 	if agent.Config.MCPCodeMode && len(mcpTools.Tools()) > 0 {

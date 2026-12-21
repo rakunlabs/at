@@ -5128,8 +5128,52 @@ Regressions: `internal/devmachine/devmachine_test.go` (real agent over
 httptest: exec, stdin, mapping, helper containment, PTY), store
 `TestDeveloperSpacesSeveralAndMachines`, `_ui/tests/developer-machines.test.mjs`.
 
+**MCP management and selection.** MCP → My MCPs / Workspace MCPs keeps
+ownership separate from runtime (`McpRuntimes.svelte`). Browser servers use
+the existing local MCP APIs, OAuth and per-device approval in Chats. Copying
+a browser template starts a new record without headers, query or sign-in;
+the existing Share with workspace action still shares static headers.
+Chats → Tools (`/tools`) groups server sets, built-ins, Developer Space MCPs,
+Developer Space tools, assistant tools, browser MCP and extensions. When the
+MCP page is unavailable, the management panels open within Tools.
+
+`local_mcp` (browser record IDs) and `developer_mcp` (`spaceID/name` or
+`shared:publicationID`) are optional selections on chats, presets and defaults.
+An absent field follows the legacy device approvals or attached spaces; []
+means none. Explicit selection filters before starting servers and on calls,
+independently of `developer_tools`. MCP-only spaces are never attached for file
+or shell access. Code mode, browser turns and background runs share the selection;
+browser-local servers still need a live tab.
+
+Migration 140: `developer_mcp_publications`, `/developer-space/publications`.
+Templates omit env, headers, OAuth and URL queries; command arguments and paths
+are explicitly previewed. Review & install opens the recipient's own editor.
+Live publications allow selected tools only (no personal OAuth), run with the
+publisher's server credentials in a fresh client, and check workspace, caller,
+publisher access and server definition on each call. Removal or a config change
+revokes the live publication. See `TestDeveloperSpaceMCPServers`,
+`TestDeveloperCodeMode`, `_ui/tests/chat-workbench.test.mjs`.
+
+**Space MCPs outside Chats.** The Agents editor, Channels → Spaces & MCP and
+Workflows → MCP Config share `SpaceMcpPicker`. An agent's `developer_mcp`
+references follow it into Sessions, organization runs and workflow Agent Call.
+Personal agents and workflows may name their owner's space servers; workspace
+ones may only name live publications (`spaceMCPReferences`). Runtime lookup is
+always under the run identity. `spaceMCPToolset` supplies only selected MCP
+tools, including to code mode. A workflow accepts `developer_mcp` from a
+direct MCP Config edge, intersected with its static configuration so JSON
+input cannot add servers. Browser-local MCPs require Chats.
+
+Migration 141 adds `mcp_sets` and `developer_mcp` to the per-person channel
+state. The former extends the responding agent's sets; the latter overrides
+its space servers (null inherits, [] disables). An override never adds shell
+or file tools. Legacy channel agents with Developer Space tools and no MCP
+selection still discover the person's attached spaces. Tests:
+`TestChannelDeveloperSpaces`, `TestSpaceMCPOwnership`,
+`TestAgentCallSpaceMCPWiring`, `TestDeveloperSpaceMCPServers`.
+
 **MCP servers inside a space** (`config.mcp_servers`, `developer-mcp.go`,
-UI: Chats → Developer Space tab → *MCP servers in the space*). A server is
+UI: MCP → My MCPs → Developer Space MCPs). A server is
 `stdio` (AT starts `command args…` in the space through `sh -c 'PATH… exec
 "$@"'`, in `project`, with `env`, via `container.Manager.StartProcess`, and
 speaks MCP over its stdin/stdout with `service.NewStreamMCPClient`) or
@@ -5156,7 +5200,7 @@ A third transport, `remote` (`url` + `headers`), reaches any http(s) MCP
 server **from inside the space** (devfs `http-url`, proxy variables of the
 space apply, ≤5 redirects), so a computer space uses that computer's LAN/VPN
 and a container its own network — never the AT server's. https needs CA
-certificates in the image. The Chats Developer Space tab shows the space the
+certificates in the image. Chats → Tools → Developer Space tools shows the space the
 chat works in (server/computer and state) with its servers, attached spaces'
 servers labelled by space, and the session sidebar has a *Developer Space*
 section. `developer_space` / `developer_spaces` are part of

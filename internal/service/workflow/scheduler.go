@@ -96,6 +96,7 @@ type Scheduler struct {
 	skillLookup           SkillLookup
 	mcpSetToolLister      MCPSetToolListerFunc
 	mcpSetToolCaller      MCPSetToolCallerFunc
+	spaceMCPTools         SpaceMCPToolsFunc
 	varLookup             VarLookup
 	varLister             VarLister
 	scopedVarLister       func(context.Context) (map[string]string, error)
@@ -158,6 +159,8 @@ func (s *Scheduler) ScheduleOf(triggerID string) TriggerSchedule {
 	}
 	return state
 }
+
+func (s *Scheduler) SetSpaceMCPTools(f SpaceMCPToolsFunc) { s.spaceMCPTools = f }
 
 func (s *Scheduler) SetMCPSetTools(lister MCPSetToolListerFunc, caller MCPSetToolCallerFunc) {
 	s.mcpSetToolLister = lister
@@ -695,6 +698,7 @@ func (s *Scheduler) fire(ctx context.Context, trigger service.Trigger, source, t
 		ScopedProviderLookup:  s.scopedProviderLookup,
 		SkillLookup:           s.skillLookup,
 		MCPSetToolLister:      s.mcpSetToolLister,
+		SpaceMCPTools:         s.spaceMCPTools,
 		MCPSetToolCaller:      s.mcpSetToolCaller,
 		VarLookup:             s.varLookup,
 		VarLister:             s.varLister,

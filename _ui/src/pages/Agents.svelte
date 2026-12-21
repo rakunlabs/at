@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SpaceMcpPicker from '@/lib/components/SpaceMcpPicker.svelte';
   import { formatDateTime, formatUTCDateTime } from '@/lib/helper/format';
   import BuiltinToolPicker from '@/lib/components/BuiltinToolPicker.svelte';
   import { builtinDisabledBy } from '@/lib/helper/builtin-tools';
@@ -103,6 +104,8 @@
   let formSystemPrompt = $state('');
   let formSkills = $state<string[]>([]);
   let formMCPSets = $state<string[]>([]);
+  let formSpaceMCP = $state<string[]>([]);
+  let followChannelSpaces = $state(false);
   let formMCPCodeMode = $state(false);
   let formDeveloperTools = $state(false);
   let formWorkflows = $state<string[]>([]);
@@ -179,6 +182,9 @@
         system_prompt: agent.config.system_prompt,
         skills: agent.config.skills || [],
         mcp_sets: agent.config.mcp_sets || [],
+        developer_mcp: agent.config.developer_mcp,
+        mcp_code_mode: agent.config.mcp_code_mode,
+        developer_tools: agent.config.developer_tools,
         workflows: agent.config.workflows || [],
         builtin_tools: agent.config.builtin_tools || [],
         subagents: agent.config.subagents || [],
@@ -218,6 +224,8 @@
       formSystemPrompt = cfg.system_prompt || '';
       formSkills = (cfg.skills || []).map((s: any) => (typeof s === 'string' ? s : s?.id ?? ''));
       formMCPSets = cfg.mcp_sets || [];
+      formSpaceMCP = Array.isArray(cfg.developer_mcp) ? cfg.developer_mcp : [];
+      followChannelSpaces = cfg.developer_tools === true && cfg.developer_mcp == null;
       formMCPCodeMode = cfg.mcp_code_mode === true;
       formDeveloperTools = cfg.developer_tools === true;
       formWorkflows = cfg.workflows || [];
@@ -386,6 +394,8 @@
     formSystemPrompt = '';
     formSkills = [];
     formMCPSets = [];
+    formSpaceMCP = [];
+    followChannelSpaces = false;
     formMCPCodeMode = false;
     formDeveloperTools = false;
     formWorkflows = [];
@@ -426,6 +436,8 @@
     formSystemPrompt = agent.config.system_prompt;
     formSkills = (agent.config.skills || []).map((s) => (typeof s === 'string' ? s : s.id));
     formMCPSets = [...(agent.config.mcp_sets || [])];
+    formSpaceMCP = [...(agent.config.developer_mcp ?? [])];
+    followChannelSpaces = agent.config.developer_tools === true && agent.config.developer_mcp == null;
     formMCPCodeMode = agent.config.mcp_code_mode === true;
     formDeveloperTools = agent.config.developer_tools === true;
     formWorkflows = [...(agent.config.workflows || [])];
@@ -486,6 +498,7 @@
           system_prompt: formSystemPrompt,
           skills: formSkills,
           mcp_sets: formMCPSets,
+          developer_mcp: formSpaceMCP.length || (formDeveloperTools && !followChannelSpaces) ? formSpaceMCP : undefined,
           mcp_code_mode: formMCPCodeMode || undefined,
           developer_tools: formDeveloperTools || undefined,
           workflows: formWorkflows,
@@ -978,7 +991,8 @@
                   <div class="col-span-full text-xs text-dark-text-muted italic text-center">No MCP servers available</div>
                 {/if}
               </div>
-              {#if formMCPSets.length > 0 || formMCPCodeMode}
+              <SpaceMcpPicker personal={formScope === 'personal'} selected={formSpaceMCP} onchange={refs => { formSpaceMCP = refs; followChannelSpaces = false; }} />
+              {#if formMCPSets.length > 0 || formSpaceMCP.length > 0 || formMCPCodeMode}
                 <label class="mt-2 flex items-start gap-2 text-xs text-dark-text-secondary">
                   <input type="checkbox" bind:checked={formMCPCodeMode} class="mt-0.5 text-accent focus:ring-accent/20 bg-dark-elevated border-dark-border-subtle" />
                   <span>Use MCP tools through code <span class="text-dark-text-muted">— the agent gets <code>code_execute</code> and a list of MCP tool names instead of every tool schema. Saves context with large MCP servers; needs the <code>code_execute</code> tool to be allowed.</span></span>
@@ -992,6 +1006,12 @@
                 <input type="checkbox" bind:checked={formDeveloperTools} class="mt-0.5 text-accent focus:ring-accent/20 bg-dark-elevated border-dark-border-subtle" />
                 <span>Developer Space tools in channels <span class="text-dark-text-muted">— when mentioned in a channel, the agent can clone, read, edit and commit in the Developer Space of the person who asked, with their Git keys. Every shell command shows that person an approval card; pushing stays with them.</span></span>
               </label>
+              {#if formDeveloperTools && !formSpaceMCP.length}
+                <label class="mt-2 flex items-start gap-2 text-xs text-dark-text-secondary">
+                  <input type="checkbox" bind:checked={followChannelSpaces} />
+                  Use all MCP servers in the poster’s attached spaces unless they choose their own list
+                </label>
+              {/if}
             </div>
 
             <!-- Workflows -->

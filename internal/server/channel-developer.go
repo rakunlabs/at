@@ -38,6 +38,8 @@ type channelDeveloper struct {
 	// (space '' is their default one).
 	space  string
 	spaces []string
+	mcp    []string
+	sets   []string
 }
 
 // withSpaces puts the person's spaces for this channel on ctx.
@@ -57,7 +59,7 @@ func channelDeveloperFromContext(ctx context.Context) *channelDeveloper {
 // newChannelDeveloper loads the thread's state for an agent that has the
 // Developer Space tools. nil means the run offers none.
 func (s *Server) newChannelDeveloper(ctx context.Context, agent *service.Agent, channelID, threadID string) *channelDeveloper {
-	if agent == nil || !agent.Config.DeveloperTools {
+	if agent == nil {
 		return nil
 	}
 	if enabled, err := s.isFeatureEnabled(ctx, service.FeatureDeveloperSpaces); err != nil || !enabled {
@@ -69,10 +71,16 @@ func (s *Server) newChannelDeveloper(ctx context.Context, agent *service.Agent, 
 	}
 	d := &channelDeveloper{channelID: channelID, threadID: threadID, store: store}
 	if state, err := store.GetChannelDeveloperState(ctx, channelID, threadID); err == nil {
+		d.mcp = state.DeveloperMCP
+		d.sets = state.MCPSets
+		if !agent.Config.DeveloperTools && d.mcp == nil && len(d.sets) == 0 {
+			return nil
+		}
 		d.project, d.grants = state.Project, state.Approvals
 		d.space, d.spaces = s.liveDeveloperSpaces(ctx, state.Space, state.Spaces)
 	} else {
 		slog.Warn("channel developer: load state", "channel_id", channelID, "error", err)
+		d.mcp = []string{}
 	}
 	return d
 }
@@ -253,6 +261,8 @@ func (s *Server) ChannelDeveloperSpacesAPI(w http.ResponseWriter, r *http.Reques
 		var req struct {
 			Space  string   `json:"space"`
 			Spaces []string `json:"spaces"`
+			MCP    []string `json:"developer_mcp"`
+			Sets   []string `json:"mcp_sets"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 			nativeError(w, http.StatusBadRequest, "invalid request body")
@@ -277,7 +287,52 @@ func (s *Server) ChannelDeveloperSpacesAPI(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
-		if err := store.SetChannelDeveloperSpaces(r.Context(), channelID, req.Space, req.Spaces); err != nil {
+		if len(req.MCP) > 128 {
+			nativeError(w, 400, "too many MCP servers")
+			return
+		}
+		available := map[string]bool{}
+		for _, sp := range own {
+			for _, srv := range sp.Config.MCPServers {
+				available[sp.ID+"/"+srv.Name] = true
+			}
+		}
+		if slices.ContainsFunc(req.MCP, func(ref string) bool { return strings.HasPrefix(ref, "shared:") }) {
+			if pubs, ok := s.store.(service.DeveloperMCPPublisher); ok {
+				items, err := pubs.ListDeveloperMCPPublications(r.Context(), "")
+				if err != nil {
+					developerSpaceError(w, err)
+					return
+				}
+				for _, item := range items {
+					if item.Kind == "live" {
+						available["shared:"+item.ID] = true
+					}
+				}
+			}
+		}
+		for _, ref := range req.MCP {
+			if !available[ref] {
+				nativeError(w, 400, "unknown Developer Space MCP server")
+				return
+			}
+		}
+		if len(req.Sets) > 64 {
+			nativeError(w, 400, "too many MCP sets")
+			return
+		}
+		for _, name := range req.Sets {
+			if s.mcpSetStore == nil {
+				nativeError(w, 503, "MCP sets unavailable")
+				return
+			}
+			set, err := s.mcpSetStore.GetMCPSetByName(r.Context(), name)
+			if err != nil || set == nil {
+				nativeError(w, 400, "unknown MCP set")
+				return
+			}
+		}
+		if err := store.SetChannelDeveloperSpaces(r.Context(), channelID, req.Space, req.Spaces, req.MCP, req.Sets); err != nil {
 			channelError(w, r, err)
 			return
 		}
@@ -287,7 +342,7 @@ func (s *Server) ChannelDeveloperSpacesAPI(w http.ResponseWriter, r *http.Reques
 		channelError(w, r, err)
 		return
 	}
-	httpResponseJSON(w, map[string]any{"space": state.Space, "spaces": state.Spaces}, http.StatusOK)
+	httpResponseJSON(w, map[string]any{"space": state.Space, "spaces": state.Spaces, "developer_mcp": state.DeveloperMCP, "mcp_sets": state.MCPSets}, http.StatusOK)
 }
 
 // liveDeveloperSpaces drops spaces the person has deleted since choosing

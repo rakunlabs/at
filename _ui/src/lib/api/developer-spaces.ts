@@ -217,6 +217,23 @@ export async function pushDeveloperGit(project: string, branch: string) { return
 // ─── MCP servers inside the space ───
 
 /** With check, every server is started (or reached) and reports its tools. */
+export interface SpacePublication {
+  id: string; name: string; kind: 'template' | 'live'; owner: string; mine: boolean;
+  tools?: { name: string; description: string }[];
+  template?: DeveloperMCPServer;
+}
+
+const publicationsPath = '/developer-space/publications';
+export async function listSpacePublications() {
+  return (await api.get<SpacePublication[]>(publicationsPath)).data;
+}
+export async function publishSpaceServer(space: string, name: string, kind: SpacePublication['kind'], tools: string[], template?: DeveloperMCPServer) {
+  await api.post(publicationsPath, { name, kind, tools, template }, { headers: { 'X-AT-Developer-Space': space } });
+}
+export async function unpublishSpaceServer(id: string) {
+  await api.delete(`${publicationsPath}/${encodeURIComponent(id)}`);
+}
+
 export async function listDeveloperMCPServers(space = '', check = false) {
   return (await api.get<{ servers: DeveloperMCPServerStatus[] }>('/developer-space/mcp-servers', { params: check ? { check: true } : undefined, headers: { 'X-AT-Developer-Space': space } })).data.servers;
 }
@@ -284,15 +301,17 @@ export interface DeveloperToolResult {
 }
 
 /** Chats passes its conversation's space; empty is the default space. */
-export async function listDeveloperTools(project = '', signal?: AbortSignal, space = '', spaces: string[] = []) {
+export async function listDeveloperTools(project = '', signal?: AbortSignal, space = '', spaces: string[] = [], mcp?: string[], mcpOnly = false) {
   const params: Record<string, string> = {};
+  if (mcpOnly) params.mcp_only = 'true';
+  if (mcp) params.mcp = mcp.join(',');
   if (project) params.project = project;
   // The chat's attached spaces: their MCP servers' tools are listed too.
   if (spaces.length) params.spaces = spaces.join(',');
   return (await api.get<DeveloperToolsInfo>('/developer-space/tools', { params, signal, headers: { 'X-AT-Developer-Space': space } })).data;
 }
 
-export async function callDeveloperTool(body: { name: string; arguments: Record<string, unknown>; project: string; space?: string; spaces?: string[]; trace_id?: string; session_id?: string }, signal?: AbortSignal) {
+export async function callDeveloperTool(body: { name: string; arguments: Record<string, unknown>; project: string; space?: string; spaces?: string[]; mcp?: string[]; trace_id?: string; session_id?: string }, signal?: AbortSignal) {
   return (await api.post<DeveloperToolResult>('/developer-space/tools/call', body, { signal, headers: { 'X-AT-Developer-Space': body.space ?? '' } })).data;
 }
 

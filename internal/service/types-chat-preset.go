@@ -39,6 +39,9 @@ type ChatWorkbenchSetup struct {
 	// Developer Space container. Which project they address is per
 	// conversation and not part of a setup.
 	DeveloperTools bool `json:"developer_tools,omitempty"`
+	// nil preserves legacy automatic selection. An explicit [] selects none.
+	DeveloperMCP []string `json:"developer_mcp,omitzero"`
+	LocalMCP     []string `json:"local_mcp,omitzero"`
 	// DeveloperMode is how shell commands are approved: "" or "ask", "auto",
 	// "all" (see ValidateChatDeveloperMode). Named presets carry it so a setup
 	// for unattended work keeps its mode; the account default never does, so a
@@ -297,6 +300,16 @@ const ChatDeveloperSpacesMax = 32
 // setups never differ by it alone. Ownership is checked where a space is
 // used, not here: a setup only names spaces.
 func NormalizeChatDeveloperSpaces(setup *ChatWorkbenchSetup) error {
+	for _, refs := range [][]string{setup.DeveloperMCP, setup.LocalMCP} {
+		if len(refs) > 128 {
+			return errors.New("at most 128 MCP servers per runtime")
+		}
+		for _, ref := range refs {
+			if ref == "" || len(ref) > ChatPresetMaxSelectionLen {
+				return errors.New("invalid MCP server reference")
+			}
+		}
+	}
 	setup.DeveloperSpace = strings.TrimSpace(setup.DeveloperSpace)
 	if !setup.DeveloperTools {
 		setup.DeveloperSpace, setup.DeveloperSpaces = "", nil

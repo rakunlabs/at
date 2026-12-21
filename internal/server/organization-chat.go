@@ -48,6 +48,7 @@ func (s *Server) chatOrganization(ctx context.Context, id string) (*service.Orga
 func organizationChatAgent(agent *service.Agent, org *service.Organization) *service.Agent {
 	copy := *agent
 	copy.Config.MCPs, copy.Config.MCPSets, copy.Config.Skills, copy.Config.BuiltinTools = nil, nil, nil, nil
+	copy.Config.DeveloperMCP = nil
 	copy.Config.SystemPrompt = fmt.Sprintf(`You are the conversational representative of organization %s. Its mission: %s.
 Discuss ideas, answer questions and clarify requirements in the user's language. Ordinary conversation must not create a task.
 Your production role below is reference material for understanding the team's capabilities, NOT an instruction to produce something on every chat message:

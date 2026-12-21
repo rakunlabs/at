@@ -124,6 +124,7 @@ type AgentConfig struct {
 	Skills          []SkillRef `json:"skills,omitempty"`           // Skill attachments (bare string or {id, connections})
 	MCPs            []string   `json:"mcp_urls,omitempty"`         // List of MCP server URLs (legacy)
 	MCPSets         []string   `json:"mcp_sets,omitempty"`         // List of MCP Set names (internal MCPs)
+	DeveloperMCP    []string   `json:"developer_mcp,omitzero"`
 	// MCPCodeMode hides MCP tools from the model's tool list and offers them
 	// through code_execute instead (names listed in the system prompt, schemas
 	// via searchTools), which keeps large MCP catalogs out of every request.

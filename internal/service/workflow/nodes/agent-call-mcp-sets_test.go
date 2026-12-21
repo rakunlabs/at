@@ -6,7 +6,46 @@ import (
 
 	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/at/internal/service/executiontest"
+	"github.com/rakunlabs/at/internal/service/workflow"
 )
+
+func TestAgentCallSpaceMCPWiring(t *testing.T) {
+	ctx := executiontest.Context(t)
+	var invoked bool
+	mp := &mockProvider{chatFunc: func(_ context.Context, _ string, _ []service.Message, tools []service.Tool, _ *service.ChatOptions) (*service.LLMResponse, error) {
+		if invoked {
+			return &service.LLMResponse{Content: "done", Finished: true}, nil
+		}
+		if len(tools) != 1 || tools[0].Name != "dev_mcp_docs__lookup" {
+			t.Fatalf("unexpected tools: %v", tools)
+		}
+		return &service.LLMResponse{ToolCalls: []service.ToolCall{{ID: "id", Name: tools[0].Name}}}, nil
+	}}
+	reg := newTestRegistryWithProvider(mp)
+	reg.SpaceMCPTools = func(_ context.Context, refs []string) *service.CodeModeToolset {
+		if len(refs) != 1 || refs[0] != "mine/docs" {
+			t.Fatalf("unexpected refs %v", refs)
+		}
+		return &service.CodeModeToolset{Tools: []service.Tool{{Name: "dev_mcp_docs__lookup"}}, Call: func(context.Context, string, map[string]any) (string, error) { invoked = true; return "found", nil }}
+	}
+	graph := service.WorkflowGraph{Nodes: []service.WorkflowNode{
+		{ID: "input", Type: "input"},
+		{ID: "cfg", Type: "mcp_config", Data: map[string]any{"developer_mcp": []any{"mine/docs"}}},
+		{ID: "model", Type: "agent_call", Data: map[string]any{"provider": "test-provider"}},
+	}, Edges: []service.WorkflowEdge{
+		{Source: "input", SourceHandle: "data", Target: "model", TargetHandle: "prompt"},
+		{Source: "cfg", SourceHandle: "mcp_urls", Target: "model", TargetHandle: "mcp"},
+	}}
+	_, err := workflow.NewEngineWithDependencies(*reg.Dependencies).Run(ctx, graph, map[string]any{"text": "hello"}, []string{"input"}, nil)
+	if err != nil || !invoked {
+		t.Fatalf("invoked=%v err=%v", invoked, err)
+	}
+	// An unwired port receiving JSON may not inject a different space.
+	node := makeNode(t, "agent_call", map[string]any{"provider": "test-provider"})
+	if _, err = node.Run(ctx, reg, map[string]any{"prompt": "hello", "mcp": map[string]any{"developer_mcp": []string{"other/docs"}}}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // TestAgentCall_UsesAgentMCPSets verifies that a stored agent's MCP sets are
 // offered to the model and dispatched through the MCP-set caller, together

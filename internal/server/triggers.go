@@ -748,6 +748,7 @@ func (s *Server) serveWebhook(w http.ResponseWriter, r *http.Request, match *ser
 		ScopedProviderLookup:  s.runtimeProviderLookup,
 		SkillLookup:           skillLookup,
 		MCPSetToolLister:      s.listExecutionMCPSetTools,
+		SpaceMCPTools:         s.spaceMCPToolset,
 		MCPSetToolCaller:      s.callExecutionMCPSetTool,
 		VarLookup:             varLookup,
 		VarLister:             varLister,

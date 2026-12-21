@@ -15,19 +15,21 @@
   interface Props {
     /** Record being edited; absent for a new server. */
     server?: LocalMCPServer;
+    workspace?: boolean;
+    template?: LocalMCPServer;
     servers: LocalMCPServer[];
     /** Receives the stored list after a successful save. */
     onsaved: (servers: LocalMCPServer[], edited?: LocalMCPServer) => void;
     oncancel: () => void;
   }
 
-  let { server, servers, onsaved, oncancel }: Props = $props();
+  let { server, workspace = false, template, servers, onsaved, oncancel }: Props = $props();
 
   // The draft is seeded once: the parent remounts this editor per record.
   // svelte-ignore state_referenced_locally
-  let name = $state(server?.name ?? '');
+  let name = $state(server?.name ?? template?.name ?? '');
   // svelte-ignore state_referenced_locally
-  let url = $state(server?.url ?? '');
+  let url = $state(server?.url ?? template?.url.split(/[?#]/)[0] ?? '');
   // Values arrive redacted; replaying the sentinel preserves the stored one.
   // svelte-ignore state_referenced_locally
   let headers = $state<Record<string, string>>({ ...(server?.headers ?? {}) });
@@ -49,7 +51,8 @@
   const redirectURI = localMCPRedirectURI();
   // svelte-ignore state_referenced_locally
   const wasShared = server ? isWorkspaceLocalMCP(server) : false;
-  let shared = $state(wasShared);
+  // svelte-ignore state_referenced_locally
+  let shared = $state(wasShared || (!server && (template ? !workspace : workspace)));
   // A workspace server stays shared; a personal one may be moved to the workspace.
   const scopeFixed = wasShared;
   const moving = $derived(!!server && !wasShared && shared);
