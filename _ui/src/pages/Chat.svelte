@@ -6173,6 +6173,7 @@
           { label: 'System prompt', run: () => openWorkbench('prompt') },
           { label: 'Skills', run: () => openWorkbench('skills') },
           { label: 'Server tools & MCP sets', hint: 'ctrl+,', run: () => openWorkbench('tools') },
+          ...(developerAvailable ? [{ label: 'Developer Space & MCP servers', run: () => openWorkbench('developer') }] : []),
           { label: 'Assistant tools, local MCP & extensions', run: () => openWorkbench('chat') },
           ...(localProvidersAvailable ? [{ label: 'Local providers', run: () => openWorkbench('providers') }] : []),
         ],
@@ -6852,6 +6853,11 @@
           {/if}
 
           {#if workbenchTab === 'tools'}
+          {#if developerAvailable}
+            <button type="button" class="text-xs text-accent underline-offset-2 hover:underline" onclick={() => openWorkbench('developer')}>
+              {developerTools ? 'Manage' : 'Connect'} Developer Space MCP servers →
+            </button>
+          {/if}
           <!-- MCP Sets (Internal MCPs) -->
           {#if availableMCPSets.length > 0}
             <div role="group" aria-label="MCP" class="block">
@@ -6951,7 +6957,7 @@
           <div role="group" aria-label="Developer Space tools" class="block space-y-3">
             <label class="flex items-start gap-2 text-xs text-dark-text">
               <input type="checkbox" class="mt-0.5" checked={developerTools} onchange={e => setDeveloperTools(e.currentTarget.checked)} />
-              <span>Work in my Developer Space <span class="text-dark-text-muted">— the model gets dev_* tools that clone, read, search, edit and commit files in your own persistent container. File edits run directly and show a diff; shell commands follow the approval mode below. Pushing has no tool of its own.</span></span>
+              <span>Work in my Developer Space <span class="text-dark-text-muted">— this chat automatically gets the MCP tools from each selected space. The model can also clone repositories, read, search, edit and commit files. File edits run directly and show a diff; shell commands follow the approval mode below.</span></span>
             </label>
             {#if developerTools}
               <section aria-label="Space for this chat" class="border border-dark-border">
@@ -7016,6 +7022,24 @@
                   The model reads <a href={developerFileLink(developerInstructions.project, developerInstructions.path)} class="text-accent underline-offset-2 hover:underline">{developerInstructions.path}</a> of {developerInstructions.project}{developerInstructions.truncated ? ` (the first ${formatTokens(estimateTokens(developerInstructions.content))} tokens of a longer file)` : ''} with every message.
                 </p>
               {/if}
+              {#key developerSpace}
+                <MCPServersPanel space={developerSpace} spaceLabel={developerSpaceTitle(activeDeveloperSpace)} machine={(activeDeveloperSpace?.kind ?? developerSpaceStatus?.kind) === 'machine'} reported={developerMCPServers.filter(s => !s.space)} onchange={() => void discoverTools()} />
+              {/key}
+              {#if developerMCPServers.some(s => s.space)}
+                <div class="border-t border-dark-border pt-3 text-xs">
+                  <p class="font-medium text-dark-text">MCP servers in attached spaces</p>
+                  <ul class="mt-1 space-y-0.5 text-dark-text-muted" aria-label="MCP servers of attached spaces">
+                    {#each developerMCPServers.filter(s => s.space) as srv (srv.space + srv.name)}
+                      <li class="flex min-w-0 gap-[1ch]">
+                        <span class={srv.error ? 'text-[var(--oc-red)]' : 'text-[var(--oc-green)]'}>■</span>
+                        <span class="min-w-0 truncate"><span class="font-mono text-dark-text-secondary">{srv.name}</span> in {srv.space_name}: {#if srv.error}<span class="text-[var(--oc-peach)]">{srv.error}</span>{:else}{srv.tools.length} tool{srv.tools.length === 1 ? '' : 's'}{/if}</span>
+                        {#if srv.space}<a href={`#/developer-spaces?space=${encodeURIComponent(srv.space)}`} class="ml-auto shrink-0 underline-offset-2 hover:text-dark-text hover:underline">edit</a>{/if}
+                      </li>
+                    {/each}
+                  </ul>
+                  <p class="mt-1 text-dark-text-faint">Edit them by picking that space above, or from Developer Spaces.</p>
+                </div>
+              {/if}
               <div role="radiogroup" aria-label="Shell command approval" class="text-xs">
                 <p class="text-dark-text-muted">Shell commands in this chat</p>
                 <div class="mt-1 flex flex-wrap gap-1.5">
@@ -7051,24 +7075,6 @@
                 </div>
               {/if}
               <p class="text-xs text-dark-text-muted">Background runs offer every Developer Space tool. A command that needs your approval pauses the run; it continues when you answer, from this or any other device. <a href="#/developer-spaces" class="underline underline-offset-2 hover:text-dark-text">Open Developer Spaces</a> to browse files, run a terminal or push.</p>
-              {#key developerSpace}
-                <MCPServersPanel space={developerSpace} spaceLabel={developerSpaceTitle(activeDeveloperSpace)} machine={(activeDeveloperSpace?.kind ?? developerSpaceStatus?.kind) === 'machine'} reported={developerMCPServers.filter(s => !s.space)} onchange={() => void discoverTools()} />
-              {/key}
-              {#if developerMCPServers.some(s => s.space)}
-                <div class="border-t border-dark-border pt-3 text-xs">
-                  <p class="font-medium text-dark-text">MCP servers in attached spaces</p>
-                  <ul class="mt-1 space-y-0.5 text-dark-text-muted" aria-label="MCP servers of attached spaces">
-                    {#each developerMCPServers.filter(s => s.space) as srv (srv.space + srv.name)}
-                      <li class="flex min-w-0 gap-[1ch]">
-                        <span class={srv.error ? 'text-[var(--oc-red)]' : 'text-[var(--oc-green)]'}>■</span>
-                        <span class="min-w-0 truncate"><span class="font-mono text-dark-text-secondary">{srv.name}</span> in {srv.space_name}: {#if srv.error}<span class="text-[var(--oc-peach)]">{srv.error}</span>{:else}{srv.tools.length} tool{srv.tools.length === 1 ? '' : 's'}{/if}</span>
-                        {#if srv.space}<a href={`#/developer-spaces?space=${encodeURIComponent(srv.space)}`} class="ml-auto shrink-0 underline-offset-2 hover:text-dark-text hover:underline">edit</a>{/if}
-                      </li>
-                    {/each}
-                  </ul>
-                  <p class="mt-1 text-dark-text-faint">Edit them by picking that space above, or from Developer Spaces.</p>
-                </div>
-              {/if}
             {/if}
           </div>
           {/if}
