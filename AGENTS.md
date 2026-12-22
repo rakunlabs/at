@@ -848,6 +848,23 @@ is enforced in the store but has no UI yet. Regression:
 `internal/store/postgres/provider-governance_test.go`,
 `internal/server/provider-governance_test.go`.
 
+### Conditional model prices
+
+Migration 142 (`model_pricing.rules`, `source_rules`). A price row can carry
+rules (`pricing.Rule`, `pricing/rules.go`) that replace all four base prices for
+a whole request: `input_tokens_over` (long context) and/or `days` / `utc` /
+`except_dates` (peak hours). The first match wins. `estimateUsageCost` takes the
+request's start time (`callStartedAt(latency)` where only the latency is known)
+and `Usage.PricedInputTokens`, which includes cache tokens but not history
+compaction (`RequestInputTokens`, set by `agentloop.addUsage`). The AT catalog
+ships the rules (`pricing/README.md`), sync stores and compares them, and the
+Pricing page and `model_pricing_set` edit them. `pricingVendor` recognises
+DeepSeek and xAI by API host, since both run on a compatible adapter; scheduled
+prices never match another host. Budget reservations apply the rules;
+`least_cost` routing and `/gateway/v1/model/info` use base prices only. Provider-declared prices (below) have no rules. Tests:
+`pricing/rules_test.go`, `internal/server/pricing-rules_test.go`,
+`TestModelPricingRules`, `_ui/tests/pricing-rules.test.mjs`.
+
 ### Provider-declared model prices
 
 Whoever manages a provider can price its models in the provider editor

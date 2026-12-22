@@ -1878,7 +1878,7 @@ func (s *Server) recordUsageFunc() workflow.RecordUsageFunc {
 				if event.Provider != "" && !strings.Contains(event.Model, "/") {
 					fullModel = event.Provider + "/" + event.Model
 				}
-				costCents, costAvailable = estimateUsageCost(pricingList, event.Provider, event.Model, fullModel, event.Usage)
+				costCents, costAvailable = estimateUsageCost(pricingList, event.Provider, event.Model, fullModel, event.Usage, callStartedAt(event.LatencyMs))
 			}
 		}
 
@@ -2004,6 +2004,8 @@ func (s *Server) recordObservationFunc() workflow.RecordObservationFunc {
 				CacheReadTokens:  int(obs.CacheReadTokens),
 				CacheWriteTokens: int(obs.CacheWriteTokens),
 				ReasoningTokens:  int(obs.ReasoningTokens),
+
+				RequestInputTokens: int(obs.RequestInputTokens),
 			},
 			costCents:    obs.CostCents,
 			latencyMs:    obs.LatencyMs,

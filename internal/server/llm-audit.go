@@ -282,7 +282,11 @@ func (s *Server) buildLLMCall(ctx context.Context, p llmAuditParams) service.LLM
 
 	costCents := p.costCents
 	if costCents == 0 && !p.noCostEstimate && (p.usage.PromptTokens > 0 || p.usage.CompletionTokens > 0) {
-		costCents = s.estimateGatewayUsageCostCents(context.WithoutCancel(ctx), provider, model, p.fullModel, p.usage)
+		startedAt := p.startedAt
+		if startedAt.IsZero() {
+			startedAt = callStartedAt(p.latencyMs)
+		}
+		costCents = s.estimateGatewayUsageCostCents(context.WithoutCancel(ctx), provider, model, p.fullModel, p.usage, startedAt)
 	}
 
 	traceID := p.traceID

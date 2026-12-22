@@ -42,12 +42,14 @@ type Model struct {
 	SourceURL  string   `json:"source_url"`
 	VerifiedAt string   `json:"verified_at"`
 	Notes      string   `json:"notes"`
-	// Conditional rates require an explicit mapping in the Pricing editor.
+	// ManualOnly entries require an explicit mapping in the Pricing editor.
 	ManualOnly bool     `json:"manual_only,omitempty"`
 	Input      *float64 `json:"input"`
 	Output     *float64 `json:"output"`
 	CacheRead  *float64 `json:"cache_read"`
 	CacheWrite *float64 `json:"cache_write"`
+	// Rules replace the base prices for requests that meet their conditions.
+	Rules []Rule `json:"rules,omitempty"`
 }
 
 // Complete distinguishes unknown prices from explicitly free operations.
@@ -116,6 +118,9 @@ func (c Catalog) Validate() error {
 				if v != nil && (*v < 0 || math.IsNaN(*v) || math.IsInf(*v, 0)) {
 					return fmt.Errorf("%s/%s has an invalid price", p.Provider, m.Model)
 				}
+			}
+			if err := ValidateRules(m.Rules); err != nil {
+				return fmt.Errorf("%s/%s: %w", p.Provider, m.Model, err)
 			}
 		}
 	}

@@ -6,12 +6,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/rakunlabs/ada/middleware/auth/identity"
 
 	"github.com/rakunlabs/at/internal/config"
 	"github.com/rakunlabs/at/internal/gateway/wire"
 	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/pricing"
 )
 
 type userUsageKey struct{}
@@ -33,12 +35,18 @@ func withUserUsage(ctx context.Context, source string) context.Context {
 	return context.WithValue(ctx, userUsageKey{}, userUsageAttribution{userID: userID, source: source})
 }
 
-func (s *Server) estimateGatewayUsageCostCents(ctx context.Context, providerKey, actualModel, fullModel string, usage service.Usage) float64 {
-	cost, _ := s.estimateGatewayUsageCost(ctx, providerKey, actualModel, fullModel, usage)
+// callStartedAt is when a call that just finished was sent. Peak-hour rates
+// are chosen by the start of the request, not by when it is accounted.
+func callStartedAt(latencyMs int64) time.Time {
+	return time.Now().Add(-time.Duration(max(latencyMs, 0)) * time.Millisecond)
+}
+
+func (s *Server) estimateGatewayUsageCostCents(ctx context.Context, providerKey, actualModel, fullModel string, usage service.Usage, startedAt time.Time) float64 {
+	cost, _ := s.estimateGatewayUsageCost(ctx, providerKey, actualModel, fullModel, usage, startedAt)
 	return cost
 }
 
-func (s *Server) estimateGatewayUsageCost(ctx context.Context, providerKey, actualModel, fullModel string, usage service.Usage) (float64, bool) {
+func (s *Server) estimateGatewayUsageCost(ctx context.Context, providerKey, actualModel, fullModel string, usage service.Usage, startedAt time.Time) (float64, bool) {
 	if s.agentBudgetStore == nil {
 		return 0, false
 	}
@@ -46,7 +54,7 @@ func (s *Server) estimateGatewayUsageCost(ctx context.Context, providerKey, actu
 	if err != nil {
 		return 0, false
 	}
-	return estimateUsageCost(pricingList, providerKey, actualModel, fullModel, usage)
+	return estimateUsageCost(pricingList, providerKey, actualModel, fullModel, usage, startedAt)
 }
 
 type pricingWorkspaceKey struct{}
@@ -128,21 +136,28 @@ func appendProviderPrices(pricingList []service.ModelPricing, declared map[strin
 	return out
 }
 
-func estimateUsageCostCents(pricingList []service.ModelPricing, providerKey, actualModel, fullModel string, usage service.Usage) float64 {
-	cost, _ := estimateUsageCost(pricingList, providerKey, actualModel, fullModel, usage)
+func estimateUsageCostCents(pricingList []service.ModelPricing, providerKey, actualModel, fullModel string, usage service.Usage, startedAt time.Time) float64 {
+	cost, _ := estimateUsageCost(pricingList, providerKey, actualModel, fullModel, usage, startedAt)
 	return cost
 }
 
-func estimateUsageCost(pricingList []service.ModelPricing, providerKey, actualModel, fullModel string, usage service.Usage) (float64, bool) {
-	pricing, ok := findModelPricing(pricingList, providerKey, actualModel, fullModel)
+// estimateUsageCost prices one request. A matching conditional rule (long
+// context, peak hours) replaces the base prices for the whole request.
+func estimateUsageCost(pricingList []service.ModelPricing, providerKey, actualModel, fullModel string, usage service.Usage, startedAt time.Time) (float64, bool) {
+	price, ok := findModelPricing(pricingList, providerKey, actualModel, fullModel)
 	if !ok {
 		return 0, false
 	}
 
-	dollars := (float64(usage.PromptTokens) * pricing.PromptPricePer1M / 1_000_000) +
-		(float64(usage.CompletionTokens) * pricing.CompletionPricePer1M / 1_000_000) +
-		(float64(usage.CacheReadTokens) * pricing.CacheReadPricePer1M / 1_000_000) +
-		(float64(usage.CacheWriteTokens) * pricing.CacheWritePricePer1M / 1_000_000)
+	if rule, ok := pricing.MatchRule(price.Rules, usage.PricedInputTokens(), startedAt); ok {
+		price.PromptPricePer1M, price.CompletionPricePer1M = *rule.Input, *rule.Output
+		price.CacheReadPricePer1M, price.CacheWritePricePer1M = *rule.CacheRead, *rule.CacheWrite
+	}
+
+	dollars := (float64(usage.PromptTokens) * price.PromptPricePer1M / 1_000_000) +
+		(float64(usage.CompletionTokens) * price.CompletionPricePer1M / 1_000_000) +
+		(float64(usage.CacheReadTokens) * price.CacheReadPricePer1M / 1_000_000) +
+		(float64(usage.CacheWriteTokens) * price.CacheWritePricePer1M / 1_000_000)
 	if dollars <= 0 {
 		return 0, true
 	}
@@ -183,12 +198,12 @@ func pricingModelMatches(pricingModel, actualModel, fullModel string) bool {
 // chatsStreamUsage is the usage chunk of a stream, plus the call's priced cost
 // when the request is the browser Chats workbench. Gateway clients keep the
 // plain OpenAI shape.
-func (s *Server) chatsStreamUsage(ctx context.Context, providerKey, actualModel, fullModel string, usage service.Usage) *wire.ChatCompletionUsage {
+func (s *Server) chatsStreamUsage(ctx context.Context, providerKey, actualModel, fullModel string, usage service.Usage, startedAt time.Time) *wire.ChatCompletionUsage {
 	out := wire.ChatCompletionUsagePtrFromService(usage)
 	if actor, ok := ctx.Value(userUsageKey{}).(userUsageAttribution); !ok || actor.source != "chats" {
 		return out
 	}
-	if cost, ok := s.estimateGatewayUsageCost(context.WithoutCancel(ctx), providerKey, actualModel, fullModel, usage); ok {
+	if cost, ok := s.estimateGatewayUsageCost(context.WithoutCancel(ctx), providerKey, actualModel, fullModel, usage, startedAt); ok {
 		out.AtCostCents = &cost
 	}
 

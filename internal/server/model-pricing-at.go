@@ -90,6 +90,7 @@ func atModelPricingItems(c pricing.Catalog) ([]modelPricingSourceItem, error) {
 				Notes: m.Notes, VerifiedAt: m.VerifiedAt,
 				PromptPricePer1M: *m.Input, CompletionPricePer1M: *m.Output,
 				CacheReadPricePer1M: *m.CacheRead, CacheWritePricePer1M: *m.CacheWrite,
+				Rules: m.Rules,
 			})
 		}
 	}
@@ -121,7 +122,9 @@ func matchATModelPricing(catalog []modelPricingSourceItem, providerType, model s
 		if item.Provider == provider {
 			return sourceItemMatch(item), "provider_model", 1, true
 		}
-		if provider == "openai" {
+		// Peak hours are the vendor's own tariff; a reseller of the same model
+		// does not necessarily apply them.
+		if provider == "openai" && !slices.ContainsFunc(item.Rules, pricing.Rule.Scheduled) {
 			matches = append(matches, item)
 		}
 	}

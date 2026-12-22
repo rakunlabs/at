@@ -18,6 +18,8 @@
     type ModelPricingSyncSource,
     type ModelPricingSourceItem,
   } from '@/lib/api/agent-budgets';
+  import PricingRulesEditor from '@/lib/components/PricingRulesEditor.svelte';
+  import { ruleCondition, ruleFormsFromRules, rulesFromForms, sameRules, type PricingRule, type PricingRuleForm } from '@/lib/helper/pricing-rules';
   import { getInfo, type InfoProvider } from '@/lib/api/gateway';
   import { Bot, Check, CircleDollarSign, Download, RefreshCw, RotateCcw, Trash2, Upload, X } from 'lucide-svelte';
 
@@ -57,6 +59,8 @@
     cache_read_price_per_1m: '',
     cache_write_price_per_1m: '',
   });
+
+  let formRules = $state<PricingRuleForm[]>([]);
 
   let agent = $state({
     provider_key: '',
@@ -103,11 +107,13 @@
       source_completion_price_per_1m: match.completion_price_per_1m,
       source_cache_read_price_per_1m: match.exact_pricing ? match.cache_read_price_per_1m : match.cache_read_price_per_1m || (item.provider_type === 'anthropic' ? match.prompt_price_per_1m * 0.1 : 0),
       source_cache_write_price_per_1m: match.exact_pricing ? match.cache_write_price_per_1m : match.cache_write_price_per_1m || (item.provider_type === 'anthropic' ? match.prompt_price_per_1m * 1.25 : 0),
+      source_rules: match.rules,
     };
     const changed = Math.abs(mapped.current_prompt_price_per_1m - mapped.source_prompt_price_per_1m) >= 0.0000001 ||
       Math.abs(mapped.current_completion_price_per_1m - mapped.source_completion_price_per_1m) >= 0.0000001 ||
       Math.abs(mapped.current_cache_read_price_per_1m - mapped.source_cache_read_price_per_1m) >= 0.0000001 ||
-      Math.abs(mapped.current_cache_write_price_per_1m - mapped.source_cache_write_price_per_1m) >= 0.0000001;
+      Math.abs(mapped.current_cache_write_price_per_1m - mapped.source_cache_write_price_per_1m) >= 0.0000001 ||
+      !sameRules(mapped.current_rules, mapped.source_rules);
     mapped.status = !item.has_current ? 'missing' : changed ? (item.manual_override ? 'override' : 'update') : 'current';
     return mapped;
   }
@@ -178,6 +184,7 @@
 
   function resetForm() {
     editingID = null;
+    formRules = [];
     form = {
       provider_key: '',
       model: '',
@@ -190,6 +197,7 @@
 
   function startEdit(item: ModelPricing) {
     editingID = item.id;
+    formRules = ruleFormsFromRules(item.rules);
     form = {
       provider_key: item.provider_key,
       model: item.model,
@@ -210,6 +218,11 @@
       addToast('Provider key and model are required', 'alert');
       return;
     }
+    const { rules, error } = rulesFromForms(formRules);
+    if (error) {
+      addToast(error, 'alert');
+      return;
+    }
     saving = true;
     try {
       await setModelPricing({
@@ -219,6 +232,7 @@
         completion_price_per_1m: parsePrice(form.completion_price_per_1m),
         cache_read_price_per_1m: parsePrice(form.cache_read_price_per_1m),
         cache_write_price_per_1m: parsePrice(form.cache_write_price_per_1m),
+        rules,
       });
       addToast(editingID ? 'Pricing updated' : 'Pricing added', 'info');
       resetForm();
@@ -429,6 +443,14 @@
   loadProviders();
 </script>
 
+{#snippet ruleList(rules: PricingRule[] | undefined)}
+  {#each rules || [] as rule}
+    <div class="mt-1 text-[11px] text-dark-text-muted" title={rule.except_dates?.length ? `Except ${rule.except_dates.join(', ')}` : undefined}>
+      {ruleCondition(rule)}: {price(rule.input)} / {price(rule.output)} / {price(rule.cache_read)} / {price(rule.cache_write)}
+    </div>
+  {/each}
+{/snippet}
+
 <svelte:head>
   <title>AT | Model Pricing</title>
 </svelte:head>
@@ -586,6 +608,7 @@
             <input id="pricing-cache-write" type="number" step="0.000001" min="0" bind:value={form.cache_write_price_per_1m} class="w-full border border-dark-border-subtle bg-dark-elevated text-dark-text px-2.5 py-1.5 text-sm focus:outline-none focus:border-dark-border-subtle" />
           </div>
         </div>
+        <PricingRulesEditor bind:rules={formRules} />
         <button onclick={savePricing} disabled={saving} class="w-full px-3 py-1.5 text-xs font-medium text-dark-base bg-accent hover:bg-accent-hover disabled:opacity-50">
           {saving ? 'Saving...' : editingID ? 'Save Override' : 'Add Price'}
         </button>
@@ -626,6 +649,7 @@
                     {#if item.manual_override}
                       <span class="inline-flex mt-1 text-[10px] border px-1.5 py-0.5 text-purple-300 bg-purple-900/20 border-purple-900/50">manual override</span>
                     {/if}
+                    {@render ruleList(item.rules)}
                   </td>
                   <td class="px-3 py-2 text-right text-xs tabular-nums text-dark-text-secondary">{price(item.prompt_price_per_1m)}</td>
                   <td class="px-3 py-2 text-right text-xs tabular-nums text-dark-text-secondary">{price(item.completion_price_per_1m)}</td>
@@ -748,6 +772,7 @@
                 <td class="px-3 py-2 text-right text-xs tabular-nums text-dark-text-muted">
                   {#if item.has_current}
                     {price(item.current_prompt_price_per_1m)} / {price(item.current_completion_price_per_1m)} / {price(item.current_cache_read_price_per_1m)} / {price(item.current_cache_write_price_per_1m)}
+                    {@render ruleList(item.current_rules)}
                   {:else}
                     <span class="text-dark-text-muted">missing</span>
                   {/if}
@@ -755,6 +780,7 @@
                 <td class="px-3 py-2 text-right text-xs tabular-nums text-dark-text-secondary">
                   {#if item.matched}
                     {price(item.source_prompt_price_per_1m)} / {price(item.source_completion_price_per_1m)} / {price(item.source_cache_read_price_per_1m)} / {price(item.source_cache_write_price_per_1m)}
+                    {@render ruleList(item.source_rules)}
                   {:else}
                     -
                   {/if}

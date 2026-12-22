@@ -365,7 +365,7 @@ func (s *Server) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	s.cacheThoughtSignatures(resp.ToolCalls)
 	chatResp := wire.BuildOpenAIResponse(wire.GenerateChatID(), used.fullModel, resp)
-	if costCents := s.estimateGatewayUsageCostCents(r.Context(), used.providerKey, used.actualModel, used.fullModel, resp.Usage); costCents > 0 {
+	if costCents := s.estimateGatewayUsageCostCents(r.Context(), used.providerKey, used.actualModel, used.fullModel, resp.Usage, callStartedAt(totalLatency)); costCents > 0 {
 		respW.Header().Set("x-at-response-cost-cents", fmt.Sprintf("%.6f", costCents))
 	}
 
@@ -1418,7 +1418,7 @@ func (s *Server) handleStreamingChat(
 				Object:  "chat.completion.chunk",
 				Model:   fullModel,
 				Choices: []wire.ChunkChoice{},
-				Usage:   s.chatsStreamUsage(r.Context(), providerKey, actualModel, fullModel, *streamUsage),
+				Usage:   s.chatsStreamUsage(r.Context(), providerKey, actualModel, fullModel, *streamUsage, streamStart),
 			})
 		}
 
@@ -1555,7 +1555,7 @@ func (s *Server) handleStreamingChat(
 				Object:  "chat.completion.chunk",
 				Model:   fullModel,
 				Choices: []wire.ChunkChoice{},
-				Usage:   s.chatsStreamUsage(r.Context(), providerKey, actualModel, fullModel, resp.Usage),
+				Usage:   s.chatsStreamUsage(r.Context(), providerKey, actualModel, fullModel, resp.Usage, callStart),
 			})
 		}
 
@@ -1806,7 +1806,7 @@ func (s *Server) recordUsage(ctx context.Context, auth *authResult, fullModel st
 			if auth != nil && auth.token != nil {
 				pricingCtx = withPricingWorkspace(pricingCtx, auth.token.WorkspaceID)
 			}
-			costCents, costAvailable = s.estimateGatewayUsageCost(pricingCtx, providerKey, actualModel, fullModel, usage)
+			costCents, costAvailable = s.estimateGatewayUsageCost(pricingCtx, providerKey, actualModel, fullModel, usage, callStartedAt(latencyMs))
 		}
 
 		// There is no billing_code on APIToken today; use the token Name as a

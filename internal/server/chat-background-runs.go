@@ -552,7 +552,7 @@ func (c *chatRun) execute(ctx context.Context) error {
 		if resp.Usage.CacheWriteTokens > 0 {
 			usage["cache_write"] = resp.Usage.CacheWriteTokens
 		}
-		if cost, ok := s.estimateGatewayUsageCost(context.WithoutCancel(ctx), c.providerKey, c.model, fullModel, resp.Usage); ok {
+		if cost, ok := s.estimateGatewayUsageCost(context.WithoutCancel(ctx), c.providerKey, c.model, fullModel, resp.Usage, callStartedAt(latency)); ok {
 			usage["cost_cents"] = cost
 		}
 

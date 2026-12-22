@@ -315,7 +315,7 @@ func (s *Server) Embeddings(w http.ResponseWriter, r *http.Request) {
 		},
 		UsageEstimated: resp.UsageEstimated,
 	}
-	if costCents := s.estimateGatewayUsageCostCents(r.Context(), providerKey, actualModel, req.Model, resp.Usage); costCents > 0 {
+	if costCents := s.estimateGatewayUsageCostCents(r.Context(), providerKey, actualModel, req.Model, resp.Usage, callStart); costCents > 0 {
 		w.Header().Set("x-at-response-cost-cents", fmt.Sprintf("%.6f", costCents))
 	}
 

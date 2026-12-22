@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/pricing"
 )
 
 // ─── Model Pricing Tool Executors ───
@@ -65,10 +67,10 @@ func (s *Server) execModelPricingSet(ctx context.Context, args map[string]any) (
 	if err != nil {
 		return "", fmt.Errorf("read current model pricing: %w", err)
 	}
-	pricing := service.ModelPricing{ProviderKey: providerKey, Model: model}
+	price := service.ModelPricing{ProviderKey: providerKey, Model: model}
 	for _, item := range items {
 		if item.ProviderKey == providerKey && item.Model == model {
-			pricing = item
+			price = item
 			break
 		}
 	}
@@ -78,10 +80,10 @@ func (s *Server) execModelPricingSet(ctx context.Context, args map[string]any) (
 		key    string
 		target *float64
 	}{
-		{"input", &pricing.PromptPricePer1M},
-		{"output", &pricing.CompletionPricePer1M},
-		{"cache_read", &pricing.CacheReadPricePer1M},
-		{"cache_write", &pricing.CacheWritePricePer1M},
+		{"input", &price.PromptPricePer1M},
+		{"output", &price.CompletionPricePer1M},
+		{"cache_read", &price.CacheReadPricePer1M},
+		{"cache_write", &price.CacheWritePricePer1M},
 	} {
 		raw, ok := args[field.key]
 		if !ok || raw == nil {
@@ -97,27 +99,45 @@ func (s *Server) execModelPricingSet(ctx context.Context, args map[string]any) (
 		*field.target = v
 		changed = true
 	}
+	if raw, ok := args["rules"]; ok && raw != nil {
+		data, err := json.Marshal(raw)
+		if err != nil {
+			return "", fmt.Errorf("encode rules: %w", err)
+		}
+		var rules []pricing.Rule
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&rules); err != nil {
+			return "", fmt.Errorf("rules: %w", err)
+		}
+		if err := pricing.ValidateRules(rules); err != nil {
+			return "", err
+		}
+		price.Rules = rules
+		changed = true
+	}
 	if !changed {
-		return "", fmt.Errorf("set at least one of input, output, cache_read or cache_write")
+		return "", fmt.Errorf("set at least one of input, output, cache_read, cache_write or rules")
 	}
 
 	// Source fields are left empty so the store keeps the synced reference
 	// prices; a later model_pricing_reset restores them.
-	pricing.ID = ""
-	pricing.Source = ""
-	pricing.LastSyncedAt = ""
-	pricing.ManualOverride = true
-	if err := s.agentBudgetStore.SetModelPricing(ctx, pricing); err != nil {
+	price.ID = ""
+	price.Source = ""
+	price.LastSyncedAt = ""
+	price.ManualOverride = true
+	if err := s.agentBudgetStore.SetModelPricing(ctx, price); err != nil {
 		return "", fmt.Errorf("set model pricing: %w", err)
 	}
 
 	data, err := json.MarshalIndent(map[string]any{
 		"provider_key":    providerKey,
 		"model":           model,
-		"input":           pricing.PromptPricePer1M,
-		"output":          pricing.CompletionPricePer1M,
-		"cache_read":      pricing.CacheReadPricePer1M,
-		"cache_write":     pricing.CacheWritePricePer1M,
+		"input":           price.PromptPricePer1M,
+		"output":          price.CompletionPricePer1M,
+		"cache_read":      price.CacheReadPricePer1M,
+		"cache_write":     price.CacheWritePricePer1M,
+		"rules":           price.Rules,
 		"manual_override": true,
 		"unit":            "USD per 1M tokens",
 	}, "", "  ")

@@ -42,13 +42,32 @@ https://raw.githubusercontent.com/rakunlabs/at/main/pricing/index.json
 
 ### Conditional rates
 
-Use separate IDs such as `grok-4.6@short` / `grok-4.6@long` or
-`deepseek-flash@peak` / `deepseek-flash@off-peak`, with `manual_only: true` and
-precise scope notes. These are **catalog profile IDs, not upstream model IDs**.
-They are available in the price-reference selector but never matched automatically.
-The user can explicitly map a workload to a profile; it remains a **fixed rate**.
-AT does not dynamically switch tiers by context, time, region or cache duration.
-Use a dedicated provider/model mapping for workloads with a known profile.
+A model whose price depends on the request carries `rules` next to its base
+prices. The first rule whose conditions all hold prices the **whole request**:
+
+```json
+{"model": "claude-haiku-5-5", "input": 0.1, "output": 0.5, "cache_read": 0.01, "cache_write": 0.125,
+ "rules": [{"input_tokens_over": 100000, "input": 0.5, "output": 2.5, "cache_read": 0.05, "cache_write": 0.625}]}
+```
+
+- `input_tokens_over`: more input tokens than this, cache reads and writes
+  included. For "200K and above" write `199999`.
+- `days` (`mon` … `sun`) and `utc` (`HH:MM-HH:MM`, end exclusive, within one
+  day): when the request **started**, in UTC.
+- `except_dates`: UTC dates on which a scheduled rule does not apply.
+- All four prices are required.
+
+DeepSeek's peak rate skips Chinese public holidays. `except_dates` follows the
+State Council calendar and must be extended every year;
+`TestHolidayListsAreCurrent` fails from December of the last covered year on.
+Prices with a schedule are matched automatically only for the vendor's own API
+host, because a reseller does not necessarily apply the vendor's peak hours.
+
+The former fixed profiles (`grok-4.6@short`, `deepseek-flash@peak`, …) are gone;
+saved mappings to them move to the model with rules on the next sync. AT
+versions without rule support reject this catalog and keep using their bundled
+copy. `manual_only: true` still marks entries that are never matched
+automatically.
 
 Anthropic's default entries use 5-minute cache writes. A 1-hour cache configuration
 needs a separate manually selected profile or a manual price override.

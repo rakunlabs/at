@@ -10,12 +10,14 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/net/html"
 
 	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/pricing"
 )
 
 const (
@@ -109,6 +111,9 @@ type modelPricingSyncPreviewItem struct {
 	SourceCompletionPricePer1M float64 `json:"source_completion_price_per_1m"`
 	SourceCacheReadPricePer1M  float64 `json:"source_cache_read_price_per_1m"`
 	SourceCacheWritePricePer1M float64 `json:"source_cache_write_price_per_1m"`
+
+	CurrentRules []pricing.Rule `json:"current_rules,omitempty"`
+	SourceRules  []pricing.Rule `json:"source_rules,omitempty"`
 }
 
 type modelPricingSyncApplyResponse struct {
@@ -146,6 +151,7 @@ type modelPricingSourceMatch struct {
 	CompletionPricePer1M float64
 	CacheReadPricePer1M  float64
 	CacheWritePricePer1M float64
+	Rules                []pricing.Rule
 }
 
 type modelPricingSourceItem struct {
@@ -170,12 +176,17 @@ type modelPricingSourceItem struct {
 
 	InputPricePer1M  float64 `json:"input_price_per_1m,omitempty"`
 	OutputPricePer1M float64 `json:"output_price_per_1m,omitempty"`
+
+	Rules []pricing.Rule `json:"rules,omitempty"`
 }
 
 type configuredPricingModel struct {
 	ProviderKey  string
 	ProviderType string
-	Model        string
+	// Vendor is the catalog vendor that bills the provider's endpoint; it
+	// equals ProviderType unless a compatible adapter points at a known host.
+	Vendor string
+	Model  string
 }
 
 // ListModelPricingSyncSourcesAPI handles GET /api/v1/model-pricing/sync/sources.
@@ -287,7 +298,13 @@ func (s *Server) applyPricingSyncPreview(ctx context.Context, defaultSource stri
 			source = defaultSource
 		}
 
-		pricing := service.ModelPricing{
+		if err := pricing.ValidateRules(item.SourceRules); err != nil {
+			out.Errors = append(out.Errors, fmt.Sprintf("%s/%s: %v", item.ProviderKey, item.Model, err))
+			out.Skipped++
+			continue
+		}
+
+		price := service.ModelPricing{
 			ProviderKey:                item.ProviderKey,
 			Model:                      item.Model,
 			PromptPricePer1M:           item.SourcePromptPricePer1M,
@@ -302,10 +319,12 @@ func (s *Server) applyPricingSyncPreview(ctx context.Context, defaultSource stri
 			SourceCompletionPricePer1M: item.SourceCompletionPricePer1M,
 			SourceCacheReadPricePer1M:  item.SourceCacheReadPricePer1M,
 			SourceCacheWritePricePer1M: item.SourceCacheWritePricePer1M,
+			Rules:                      item.SourceRules,
+			SourceRules:                item.SourceRules,
 			ManualOverride:             false,
 			LastSyncedAt:               now,
 		}
-		if err := s.agentBudgetStore.SetModelPricing(ctx, pricing); err != nil {
+		if err := s.agentBudgetStore.SetModelPricing(ctx, price); err != nil {
 			out.Errors = append(out.Errors, fmt.Sprintf("%s/%s: %v", item.ProviderKey, item.Model, err))
 			out.Skipped++
 			continue
@@ -381,7 +400,22 @@ func (s *Server) ImportModelPricingCatalogAPI(w http.ResponseWriter, r *http.Req
 			out.Skipped++
 			continue
 		}
+		if err := pricing.ValidateRules(item.Rules); err != nil {
+			out.Errors = append(out.Errors, fmt.Sprintf("%s/%s: %v", item.ProviderKey, item.Model, err))
+			out.Skipped++
+			continue
+		}
+		if err := pricing.ValidateRules(item.SourceRules); err != nil {
+			out.Errors = append(out.Errors, fmt.Sprintf("%s/%s source: %v", item.ProviderKey, item.Model, err))
+			out.Skipped++
+			continue
+		}
 		if item.Source != "" {
+			// A row that was not edited carries its source rules implicitly;
+			// an override without them really has none.
+			if item.SourceRules == nil && !item.ManualOverride {
+				item.SourceRules = item.Rules
+			}
 			if item.SourcePromptPricePer1M == 0 {
 				item.SourcePromptPricePer1M = item.PromptPricePer1M
 			}
@@ -484,6 +518,9 @@ func (s *Server) buildCatalogPricingPreview(ctx context.Context, source string, 
 		if !ok {
 			continue
 		}
+		if !explicit[key] {
+			mapping.SourceModel = currentCatalogModel(catalog, mapping.SourceProvider, mapping.SourceModel)
+		}
 		found := false
 		for _, candidate := range catalog {
 			if candidate.Provider != mapping.SourceProvider || candidate.Model != mapping.SourceModel {
@@ -500,6 +537,7 @@ func (s *Server) buildCatalogPricingPreview(ctx context.Context, source string, 
 			item.SourceProvider, item.SourceModel, item.SourceURL = src.Provider, src.Model, src.URL
 			item.SourcePromptPricePer1M, item.SourceCompletionPricePer1M = src.PromptPricePer1M, src.CompletionPricePer1M
 			item.SourceCacheReadPricePer1M, item.SourceCacheWritePricePer1M = src.CacheReadPricePer1M, src.CacheWritePricePer1M
+			item.SourceRules = src.Rules
 			item.Status = pricingPreviewStatus(*item)
 			found = true
 			break
@@ -545,9 +583,10 @@ func (s *Server) buildPricingPreview(ctx context.Context, source string, match f
 			item.CurrentCompletionPricePer1M = cur.CompletionPricePer1M
 			item.CurrentCacheReadPricePer1M = cur.CacheReadPricePer1M
 			item.CurrentCacheWritePricePer1M = cur.CacheWritePricePer1M
+			item.CurrentRules = cur.Rules
 		}
 
-		if src, matchType, confidence, ok := match(model.ProviderType, model.Model); ok {
+		if src, matchType, confidence, ok := match(model.Vendor, model.Model); ok {
 			src = applyCachePricingDefaults(model.ProviderType, src)
 			item.Matched = true
 			item.MatchType = matchType
@@ -560,11 +599,51 @@ func (s *Server) buildPricingPreview(ctx context.Context, source string, match f
 			item.SourceCompletionPricePer1M = src.CompletionPricePer1M
 			item.SourceCacheReadPricePer1M = src.CacheReadPricePer1M
 			item.SourceCacheWritePricePer1M = src.CacheWritePricePer1M
+			item.SourceRules = src.Rules
 			item.Status = pricingPreviewStatus(item)
 		}
 		items = append(items, item)
 	}
 	return items, nil
+}
+
+// currentCatalogModel maps a saved reference to a retired fixed profile
+// ("grok-4.6@short") onto the model that now carries both rates as rules.
+func currentCatalogModel(catalog []modelPricingSourceItem, provider, model string) string {
+	base, profile, ok := strings.Cut(model, "@")
+	if !ok || !slices.Contains([]string{"short", "long", "peak", "off-peak"}, profile) {
+		return model
+	}
+	out := model
+	for _, item := range catalog {
+		if item.Provider != provider {
+			continue
+		}
+		if item.Model == model {
+			return model
+		}
+		if item.Model == base && len(item.Rules) > 0 {
+			out = base
+		}
+	}
+	return out
+}
+
+// pricingVendor names the catalog vendor behind a provider. Vendors without
+// an adapter of their own are reached through a compatible one, so their API
+// host is what tells them apart from a reseller of the same models.
+func pricingVendor(providerType, baseURL string) string {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return providerType
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "api.deepseek.com":
+		return "deepseek"
+	case "api.x.ai":
+		return "xai"
+	}
+	return providerType
 }
 
 // applyCachePricingDefaults fills provider-documented cache rates when a
@@ -961,6 +1040,7 @@ func sourceItemMatch(item modelPricingSourceItem) modelPricingSourceMatch {
 		CompletionPricePer1M: item.CompletionPricePer1M,
 		CacheReadPricePer1M:  item.CacheReadPricePer1M,
 		CacheWritePricePer1M: item.CacheWritePricePer1M,
+		Rules:                item.Rules,
 	}
 }
 
@@ -973,7 +1053,7 @@ func (s *Server) configuredPricingModels(ctx context.Context) ([]configuredPrici
 		models := []configuredPricingModel{}
 		for _, provider := range catalog {
 			for _, model := range provider.Models {
-				models = append(models, configuredPricingModel{ProviderKey: provider.Key, ProviderType: provider.Type, Model: model})
+				models = append(models, configuredPricingModel{ProviderKey: provider.Key, ProviderType: provider.Type, Vendor: pricingVendor(provider.Type, provider.BaseURL), Model: model})
 			}
 		}
 		return models, nil
@@ -984,12 +1064,12 @@ func (s *Server) configuredPricingModels(ctx context.Context) ([]configuredPrici
 	for key, info := range s.providers {
 		if len(info.models) == 0 {
 			if info.defaultModel != "" {
-				models = append(models, configuredPricingModel{ProviderKey: key, ProviderType: info.providerType, Model: info.defaultModel})
+				models = append(models, configuredPricingModel{ProviderKey: key, ProviderType: info.providerType, Vendor: info.providerType, Model: info.defaultModel})
 			}
 			continue
 		}
 		for _, model := range info.models {
-			models = append(models, configuredPricingModel{ProviderKey: key, ProviderType: info.providerType, Model: model})
+			models = append(models, configuredPricingModel{ProviderKey: key, ProviderType: info.providerType, Vendor: info.providerType, Model: model})
 		}
 	}
 	return models, nil
@@ -1002,7 +1082,8 @@ func pricingPreviewStatus(item modelPricingSyncPreviewItem) string {
 	changed := !samePrice(item.CurrentPromptPricePer1M, item.SourcePromptPricePer1M) ||
 		!samePrice(item.CurrentCompletionPricePer1M, item.SourceCompletionPricePer1M) ||
 		!samePrice(item.CurrentCacheReadPricePer1M, item.SourceCacheReadPricePer1M) ||
-		!samePrice(item.CurrentCacheWritePricePer1M, item.SourceCacheWritePricePer1M)
+		!samePrice(item.CurrentCacheWritePricePer1M, item.SourceCacheWritePricePer1M) ||
+		!pricing.SameRules(item.CurrentRules, item.SourceRules)
 	if item.ManualOverride && changed {
 		return "override"
 	}

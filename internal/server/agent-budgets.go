@@ -10,6 +10,7 @@ import (
 	"github.com/rakunlabs/query"
 
 	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/pricing"
 )
 
 // GetAgentBudgetAPI handles GET /api/v1/agents/{id}/budget.
@@ -226,6 +227,10 @@ func (s *Server) SetModelPricingAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Model == "" {
 		httpResponse(w, "model is required", http.StatusBadRequest)
+		return
+	}
+	if err := pricing.ValidateRules(req.Rules); err != nil {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	req.ManualOverride = true

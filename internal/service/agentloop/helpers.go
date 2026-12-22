@@ -67,6 +67,10 @@ func addUsage(resp *service.LLMResponse, extra service.Usage) {
 	if resp == nil {
 		return
 	}
+	if extra.TotalInputTokens() > 0 {
+		// Summed counters must not push the call into a long-context rate.
+		resp.Usage.RequestInputTokens = resp.Usage.PricedInputTokens()
+	}
 	resp.Usage.PromptTokens += extra.PromptTokens
 	resp.Usage.CompletionTokens += extra.CompletionTokens
 	resp.Usage.CacheReadTokens += extra.CacheReadTokens
@@ -365,6 +369,7 @@ func NewGenerationObservation(p GenerationObservationParams) service.LLMCall {
 		obs.ResponseBody = string(responseBody)
 		obs.InputTokens = int64(p.Response.Usage.PromptTokens)
 		obs.OutputTokens = int64(p.Response.Usage.CompletionTokens)
+		obs.RequestInputTokens = int64(p.Response.Usage.RequestInputTokens)
 		obs.CacheReadTokens = int64(p.Response.Usage.CacheReadTokens)
 		obs.CacheWriteTokens = int64(p.Response.Usage.CacheWriteTokens)
 		obs.ReasoningTokens = int64(p.Response.Usage.ReasoningTokens)

@@ -101,7 +101,7 @@ func (s *Server) Decisions(w http.ResponseWriter, r *http.Request) {
 	}
 	responseBody, _ := json.Marshal(out)
 	w.Header().Set("x-at-model-used", fullModel)
-	if costCents := s.estimateGatewayUsageCostCents(r.Context(), providerKey, actualModel, fullModel, resp.Usage); costCents > 0 {
+	if costCents := s.estimateGatewayUsageCostCents(r.Context(), providerKey, actualModel, fullModel, resp.Usage, callStart); costCents > 0 {
 		w.Header().Set("x-at-response-cost-cents", fmt.Sprintf("%.6f", costCents))
 	}
 	s.recordUsage(r.Context(), auth, fullModel, resp.Usage, latencyMs, "ok", "", "", true)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rakunlabs/at/internal/config"
 	"github.com/rakunlabs/at/internal/service"
@@ -54,7 +55,7 @@ func TestProviderDeclaredPricing(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := s.estimateGatewayUsageCost(ctx, tt.key, tt.model, tt.key+"/"+tt.model, usage)
+			got, ok := s.estimateGatewayUsageCost(ctx, tt.key, tt.model, tt.key+"/"+tt.model, usage, time.Now())
 			if ok != tt.available || got != tt.want {
 				t.Fatalf("cost = (%v, %v), want (%v, %v)", got, ok, tt.want, tt.available)
 			}
@@ -74,7 +75,7 @@ func TestBudgetedProviderPricesPersonalByReference(t *testing.T) {
 	s := &Server{store: store, agentBudgetStore: budgets}
 	route := &service.ProviderRoute{Record: service.ProviderRecord{ID: "01PERSONAL", Key: "openai", OwnerUserID: "user-1"}, ActualModel: "gpt-x"}
 	provider := s.providerForRoute(route, &silentProxyProvider{}, "").(*budgetedProvider)
-	cost := provider.estimate(context.Background(), "gpt-x", service.Usage{PromptTokens: 1_000_000, CompletionTokens: 1_000_000})
+	cost := provider.estimate(context.Background(), "gpt-x", service.Usage{PromptTokens: 1_000_000, CompletionTokens: 1_000_000}, time.Now())
 	if cost == nil || *cost != 600 {
 		t.Fatalf("estimate = %v, want 600", cost)
 	}

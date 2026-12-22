@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/rakunlabs/query"
+
+	"github.com/rakunlabs/at/pricing"
 )
 
 // ─── Agent Budgets & Cost Tracking ───
@@ -176,25 +178,29 @@ const ModelPricingSourceProvider = "provider"
 
 // ModelPricing defines the cost per token for a specific provider/model combination.
 type ModelPricing struct {
-	ID                         string  `json:"id"`
-	ProviderKey                string  `json:"provider_key"`
-	Model                      string  `json:"model"`
-	PromptPricePer1M           float64 `json:"prompt_price_per_1m"`
-	CompletionPricePer1M       float64 `json:"completion_price_per_1m"`
-	CacheReadPricePer1M        float64 `json:"cache_read_price_per_1m"`
-	CacheWritePricePer1M       float64 `json:"cache_write_price_per_1m"`
-	Source                     string  `json:"source,omitempty"`
-	SourceProvider             string  `json:"source_provider,omitempty"`
-	SourceModel                string  `json:"source_model,omitempty"`
-	SourceURL                  string  `json:"source_url,omitempty"`
-	SourcePromptPricePer1M     float64 `json:"source_prompt_price_per_1m"`
-	SourceCompletionPricePer1M float64 `json:"source_completion_price_per_1m"`
-	SourceCacheReadPricePer1M  float64 `json:"source_cache_read_price_per_1m"`
-	SourceCacheWritePricePer1M float64 `json:"source_cache_write_price_per_1m"`
-	ManualOverride             bool    `json:"manual_override"`
-	LastSyncedAt               string  `json:"last_synced_at,omitempty"`
-	CreatedAt                  string  `json:"created_at"`
-	UpdatedAt                  string  `json:"updated_at"`
+	ID                   string  `json:"id"`
+	ProviderKey          string  `json:"provider_key"`
+	Model                string  `json:"model"`
+	PromptPricePer1M     float64 `json:"prompt_price_per_1m"`
+	CompletionPricePer1M float64 `json:"completion_price_per_1m"`
+	CacheReadPricePer1M  float64 `json:"cache_read_price_per_1m"`
+	CacheWritePricePer1M float64 `json:"cache_write_price_per_1m"`
+	// Rules replace the four base prices for requests that meet their
+	// conditions; SourceRules is the synced copy a reset restores.
+	Rules                      []pricing.Rule `json:"rules,omitempty"`
+	SourceRules                []pricing.Rule `json:"source_rules,omitempty"`
+	Source                     string         `json:"source,omitempty"`
+	SourceProvider             string         `json:"source_provider,omitempty"`
+	SourceModel                string         `json:"source_model,omitempty"`
+	SourceURL                  string         `json:"source_url,omitempty"`
+	SourcePromptPricePer1M     float64        `json:"source_prompt_price_per_1m"`
+	SourceCompletionPricePer1M float64        `json:"source_completion_price_per_1m"`
+	SourceCacheReadPricePer1M  float64        `json:"source_cache_read_price_per_1m"`
+	SourceCacheWritePricePer1M float64        `json:"source_cache_write_price_per_1m"`
+	ManualOverride             bool           `json:"manual_override"`
+	LastSyncedAt               string         `json:"last_synced_at,omitempty"`
+	CreatedAt                  string         `json:"created_at"`
+	UpdatedAt                  string         `json:"updated_at"`
 }
 
 // AgentBudgetStorer defines operations for agent budgets and cost tracking.

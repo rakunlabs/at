@@ -342,6 +342,19 @@ type Usage struct {
 	// CompletionTokens respectively.
 	AudioPromptTokens     int
 	AudioCompletionTokens int
+
+	// RequestInputTokens is the input size of the main request when the
+	// counters above also include helper calls (history compaction). Rates that
+	// depend on prompt length use it; zero means TotalInputTokens.
+	RequestInputTokens int
+}
+
+// PricedInputTokens is the prompt length that selects a long-context rate.
+func (u Usage) PricedInputTokens() int {
+	if u.RequestInputTokens > 0 {
+		return u.RequestInputTokens
+	}
+	return u.TotalInputTokens()
 }
 
 // TotalInputTokens returns all input-side tokens, including prompt-cache reads

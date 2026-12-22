@@ -24,7 +24,7 @@ func TestEstimateUsageCostCentsIncludesCachePricing(t *testing.T) {
 		CompletionTokens: 2000,
 		CacheReadTokens:  3000,
 		CacheWriteTokens: 4000,
-	})
+	}, time.Now())
 
 	want := 1.85
 	if got < want-0.000001 || got > want+0.000001 {
@@ -38,18 +38,18 @@ func TestEstimateUsageCostCentsMissingPricingZero(t *testing.T) {
 		CompletionTokens: 1000,
 		CacheReadTokens:  1000,
 		CacheWriteTokens: 1000,
-	})
+	}, time.Now())
 	if got != 0 {
 		t.Fatalf("cost cents = %f, want 0", got)
 	}
 }
 
 func TestEstimateUsageCostDistinguishesZeroPriceFromMissingPricing(t *testing.T) {
-	if cost, available := estimateUsageCost(nil, "local", "free", "local/free", service.Usage{PromptTokens: 10}); cost != 0 || available {
+	if cost, available := estimateUsageCost(nil, "local", "free", "local/free", service.Usage{PromptTokens: 10}, time.Now()); cost != 0 || available {
 		t.Fatalf("missing pricing = (%f, %v), want (0, false)", cost, available)
 	}
 
-	cost, available := estimateUsageCost([]service.ModelPricing{{ProviderKey: "local", Model: "free"}}, "local", "free", "local/free", service.Usage{PromptTokens: 10})
+	cost, available := estimateUsageCost([]service.ModelPricing{{ProviderKey: "local", Model: "free"}}, "local", "free", "local/free", service.Usage{PromptTokens: 10}, time.Now())
 	if cost != 0 || !available {
 		t.Fatalf("zero pricing = (%f, %v), want (0, true)", cost, available)
 	}

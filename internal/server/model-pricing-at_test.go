@@ -84,8 +84,11 @@ func TestATPricingMatching(t *testing.T) {
 		{"vertex-gemini", "claude-sonnet-4-5", ""},
 		{"anthropic", "gpt-4o", ""},
 		{"openai", "gpt-4o-2024-05-13", ""},
-		{"openai", "grok-4.6", ""},
-		{"openai", "grok-4.6@short", ""},
+		{"openai", "grok-4.6", "grok-4.6"},
+		{"anthropic", "claude-haiku-5-5", "claude-haiku-5-5"},
+		{"openai", "gpt-6.3-astra", "gpt-6.3-astra"},
+		{"deepseek", "deepseek-v4-flash", "deepseek-flash"},
+		// Peak hours belong to the vendor, not to every reseller.
 		{"openai", "deepseek-flash", ""},
 	} {
 		t.Run(tt.provider+"/"+tt.model, func(t *testing.T) {
@@ -163,10 +166,10 @@ func TestATPricingDefaultPreviewApply(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &preview); err != nil || w.Code != 200 || preview.Source != atPricingSource {
 				t.Fatalf("default preview: %d %s, %v", w.Code, w.Body.String(), err)
 			}
-			// Explicit mapping can select a conditional profile, and its zero cache
+			// Explicit mapping can select another vendor, and its zero cache
 			// write must survive even when mapped through the Anthropic adapter.
 			w = httptest.NewRecorder()
-			s.ApplyModelPricingSyncAPI(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"items":[{"provider_key":"prod","model":"custom","source_provider":"xai","source_model":"grok-4.6@short"}],"preview_items":[{"provider_key":"prod","model":"custom","matched":true,"source_prompt_price_per_1m":999}]}`)))
+			s.ApplyModelPricingSyncAPI(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"items":[{"provider_key":"prod","model":"custom","source_provider":"xai","source_model":"grok-4.6"}],"preview_items":[{"provider_key":"prod","model":"custom","matched":true,"source_prompt_price_per_1m":999}]}`)))
 			if w.Code != 200 {
 				t.Fatalf("apply: %d %s", w.Code, w.Body.String())
 			}

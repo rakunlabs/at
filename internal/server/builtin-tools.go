@@ -613,7 +613,7 @@ var builtinToolSchemas = []builtinToolDef{
 			"model":        map[string]any{"type": "string", "description": "Case-insensitive model substring filter"},
 		},
 	}},
-	{Name: "model_pricing_set", Description: "Set a manual price for one provider_key + model (USD per 1M tokens), like the Pricing page editor. Omitted prices keep their stored value. The row is marked as a manual override, so catalog sync will not overwrite it unless asked; model_pricing_reset restores the synced source price.", InputSchema: map[string]any{
+	{Name: "model_pricing_set", Description: "Set a manual price for one provider_key + model (USD per 1M tokens), like the Pricing page editor. Omitted prices and rules keep their stored value. The row is marked as a manual override, so catalog sync will not overwrite it unless asked; model_pricing_reset restores the synced source price.", InputSchema: map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"provider_key": map[string]any{"type": "string", "description": "Provider key as configured in AT"},
@@ -622,6 +622,24 @@ var builtinToolSchemas = []builtinToolDef{
 			"output":       map[string]any{"type": "number", "minimum": 0, "description": "Output (completion) price per 1M tokens"},
 			"cache_read":   map[string]any{"type": "number", "minimum": 0, "description": "Cache read price per 1M tokens"},
 			"cache_write":  map[string]any{"type": "number", "minimum": 0, "description": "Cache write price per 1M tokens"},
+			"rules": map[string]any{
+				"type":        "array",
+				"description": "Conditional rates that replace all four base prices for a whole request; the first match wins. Replaces the stored list, [] removes it. Each rule needs input_tokens_over (long context) and/or days/utc (peak hours), plus all four prices.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"input_tokens_over": map[string]any{"type": "integer", "minimum": 1, "description": "Applies above this many input tokens, cache reads and writes included"},
+						"days":              map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}}, "description": "UTC weekdays; omit for every day"},
+						"utc":               map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "UTC windows such as 01:00-04:00, by request start"},
+						"except_dates":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "UTC dates (YYYY-MM-DD) on which the rule does not apply"},
+						"input":             map[string]any{"type": "number", "minimum": 0},
+						"output":            map[string]any{"type": "number", "minimum": 0},
+						"cache_read":        map[string]any{"type": "number", "minimum": 0},
+						"cache_write":       map[string]any{"type": "number", "minimum": 0},
+					},
+					"required": []string{"input", "output", "cache_read", "cache_write"},
+				},
+			},
 		},
 		"required": []string{"provider_key", "model"},
 	}},

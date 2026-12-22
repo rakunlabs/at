@@ -193,26 +193,23 @@
           "cache_write": 3.75
         },
         {
-          "model": "claude-haiku-5-5@short",
+          "model": "claude-haiku-5-5",
           "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Standard global API rate for prompts up to 100K tokens (cache reads and writes count toward prompt length); 5-minute cache writes. Fixed profile.",
-          "manual_only": true,
+          "verified_at": "2026-12-22",
+          "notes": "Standard global API; the rule prices the whole request above 100K prompt tokens (cache reads and writes count); 5-minute cache writes.",
           "input": 0.1,
           "output": 0.5,
           "cache_read": 0.01,
-          "cache_write": 0.125
-        },
-        {
-          "model": "claude-haiku-5-5@long",
-          "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Standard global API rate for prompts over 100K tokens; all tokens of the request use this rate; 5-minute cache writes. Fixed profile.",
-          "manual_only": true,
-          "input": 0.5,
-          "output": 2.5,
-          "cache_read": 0.05,
-          "cache_write": 0.625
+          "cache_write": 0.125,
+          "rules": [
+            {
+              "input_tokens_over": 100000,
+              "input": 0.5,
+              "output": 2.5,
+              "cache_read": 0.05,
+              "cache_write": 0.625
+            }
+          ]
         },
         {
           "model": "claude-haiku-4-5",
@@ -258,48 +255,128 @@
       "provider": "deepseek",
       "models": [
         {
-          "model": "deepseek-flash@peak",
+          "model": "deepseek-flash",
+          "aliases": [
+            "deepseek-v4-flash",
+            "deepseek-v4-flash-vision-exp"
+          ],
           "source_url": "https://api-docs.deepseek.com/quick_start/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Peak: Mon-Fri 01:00-04:00 and 06:00-10:00 UTC. Cache misses billed as input, no separate write fee. Also serves legacy deepseek-v4-flash names.",
-          "manual_only": true,
-          "input": 0.3,
-          "output": 1.2,
-          "cache_read": 0.006,
-          "cache_write": 0
-        },
-        {
-          "model": "deepseek-flash@off-peak",
-          "source_url": "https://api-docs.deepseek.com/quick_start/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Off-peak: outside Mon-Fri 01:00-04:00 and 06:00-10:00 UTC. No separate cache-write fee. Mapping does not switch rates by time.",
-          "manual_only": true,
+          "verified_at": "2026-12-22",
+          "notes": "Base is the off-peak rate; the rule is the peak rate, Mon-Fri 01:00-04:00 and 06:00-10:00 UTC except Chinese public holidays (State Council calendar, listed through 2027; extend yearly). Cache misses billed as input, no separate write fee. Legacy v4-flash names are billed at this price.",
           "input": 0.15,
           "output": 0.6,
           "cache_read": 0.003,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "days": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri"
+              ],
+              "utc": [
+                "01:00-04:00",
+                "06:00-10:00"
+              ],
+              "except_dates": [
+                "2027-01-01",
+                "2027-01-02",
+                "2027-01-03",
+                "2027-02-05",
+                "2027-02-06",
+                "2027-02-07",
+                "2027-02-08",
+                "2027-02-09",
+                "2027-02-10",
+                "2027-02-11",
+                "2027-02-12",
+                "2027-02-13",
+                "2027-04-03",
+                "2027-04-04",
+                "2027-04-05",
+                "2027-05-01",
+                "2027-05-02",
+                "2027-05-03",
+                "2027-05-04",
+                "2027-05-05",
+                "2027-06-09",
+                "2027-09-15",
+                "2027-10-01",
+                "2027-10-02",
+                "2027-10-03",
+                "2027-10-04",
+                "2027-10-05",
+                "2027-10-06",
+                "2027-10-07"
+              ],
+              "input": 0.3,
+              "output": 1.2,
+              "cache_read": 0.006,
+              "cache_write": 0
+            }
+          ]
         },
         {
-          "model": "deepseek-v4-pro@peak",
+          "model": "deepseek-v4-pro",
           "source_url": "https://api-docs.deepseek.com/quick_start/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Peak: Mon-Fri 01:00-04:00 and 06:00-10:00 UTC. Cache misses billed as input, no separate write fee.",
-          "manual_only": true,
-          "input": 1.32,
-          "output": 3.96,
-          "cache_read": 0.044,
-          "cache_write": 0
-        },
-        {
-          "model": "deepseek-v4-pro@off-peak",
-          "source_url": "https://api-docs.deepseek.com/quick_start/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Off-peak: outside Mon-Fri 01:00-04:00 and 06:00-10:00 UTC. No separate cache-write fee. Mapping does not switch rates by time.",
-          "manual_only": true,
+          "verified_at": "2026-12-22",
+          "notes": "Base is the off-peak rate; the rule is the peak rate, Mon-Fri 01:00-04:00 and 06:00-10:00 UTC except Chinese public holidays (State Council calendar, listed through 2027; extend yearly). Cache misses billed as input, no separate write fee.",
           "input": 0.66,
           "output": 1.98,
           "cache_read": 0.022,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "days": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri"
+              ],
+              "utc": [
+                "01:00-04:00",
+                "06:00-10:00"
+              ],
+              "except_dates": [
+                "2027-01-01",
+                "2027-01-02",
+                "2027-01-03",
+                "2027-02-05",
+                "2027-02-06",
+                "2027-02-07",
+                "2027-02-08",
+                "2027-02-09",
+                "2027-02-10",
+                "2027-02-11",
+                "2027-02-12",
+                "2027-02-13",
+                "2027-04-03",
+                "2027-04-04",
+                "2027-04-05",
+                "2027-05-01",
+                "2027-05-02",
+                "2027-05-03",
+                "2027-05-04",
+                "2027-05-05",
+                "2027-06-09",
+                "2027-09-15",
+                "2027-10-01",
+                "2027-10-02",
+                "2027-10-03",
+                "2027-10-04",
+                "2027-10-05",
+                "2027-10-06",
+                "2027-10-07"
+              ],
+              "input": 1.32,
+              "output": 3.96,
+              "cache_read": 0.044,
+              "cache_write": 0
+            }
+          ]
         }
       ]
     },
@@ -417,48 +494,42 @@
           "cache_write": 0
         },
         {
-          "model": "gemini-3.1-pro-preview@short",
+          "model": "gemini-3.1-pro-preview",
           "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
           "verified_at": "2026-11-28",
-          "notes": "Vertex AI Standard global-endpoint rate for prompts up to 200K tokens. Fixed profile; cache storage and tools are excluded.",
-          "manual_only": true,
+          "notes": "Vertex AI Standard global-endpoint rate; the rule prices the whole request above 200K prompt tokens. Cache storage and tools are excluded.",
           "input": 2,
           "output": 12,
           "cache_read": 0.2,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 200000,
+              "input": 4,
+              "output": 18,
+              "cache_read": 0.4,
+              "cache_write": 0
+            }
+          ]
         },
         {
-          "model": "gemini-3.1-pro-preview@long",
+          "model": "gemini-2.5-pro",
           "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
           "verified_at": "2026-11-28",
-          "notes": "Vertex AI Standard global-endpoint rate for prompts over 200K tokens; all tokens use this rate. Fixed profile; cache storage and tools are excluded.",
-          "manual_only": true,
-          "input": 4,
-          "output": 18,
-          "cache_read": 0.4,
-          "cache_write": 0
-        },
-        {
-          "model": "gemini-2.5-pro@short",
-          "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Vertex AI Standard rate for prompts up to 200K tokens. Fixed profile; cache storage and grounding are excluded.",
-          "manual_only": true,
+          "notes": "Vertex AI Standard rate; the rule prices the whole request above 200K prompt tokens. Cache storage and grounding are excluded.",
           "input": 1.25,
           "output": 10,
           "cache_read": 0.125,
-          "cache_write": 0
-        },
-        {
-          "model": "gemini-2.5-pro@long",
-          "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Vertex AI Standard rate for prompts over 200K tokens; all tokens use this rate. Fixed profile; cache storage and grounding are excluded.",
-          "manual_only": true,
-          "input": 2.5,
-          "output": 15,
-          "cache_read": 0.25,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 200000,
+              "input": 2.5,
+              "output": 15,
+              "cache_read": 0.25,
+              "cache_write": 0
+            }
+          ]
         },
         {
           "model": "gemini-2.5-flash",
@@ -606,48 +677,42 @@
           "cache_write": 0
         },
         {
-          "model": "gemini-3.1-pro-preview@short",
+          "model": "gemini-3.1-pro-preview",
           "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
           "verified_at": "2026-11-28",
-          "notes": "Gemini Developer API paid Standard rate for prompts up to 200K tokens. Fixed profile; cache storage and tools are excluded.",
-          "manual_only": true,
+          "notes": "Gemini Developer API paid Standard rate; the rule prices the whole request above 200K prompt tokens. Cache storage and tools are excluded.",
           "input": 2,
           "output": 12,
           "cache_read": 0.2,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 200000,
+              "input": 4,
+              "output": 18,
+              "cache_read": 0.4,
+              "cache_write": 0
+            }
+          ]
         },
         {
-          "model": "gemini-3.1-pro-preview@long",
+          "model": "gemini-2.5-pro",
           "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
           "verified_at": "2026-11-28",
-          "notes": "Gemini Developer API paid Standard rate for prompts over 200K tokens; all tokens use this rate. Fixed profile; cache storage and tools are excluded.",
-          "manual_only": true,
-          "input": 4,
-          "output": 18,
-          "cache_read": 0.4,
-          "cache_write": 0
-        },
-        {
-          "model": "gemini-2.5-pro@short",
-          "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Gemini Developer API paid Standard rate for prompts up to 200K tokens. Fixed profile; cache storage and tools are excluded.",
-          "manual_only": true,
+          "notes": "Gemini Developer API paid Standard rate; the rule prices the whole request above 200K prompt tokens. Cache storage and tools are excluded.",
           "input": 1.25,
           "output": 10,
           "cache_read": 0.125,
-          "cache_write": 0
-        },
-        {
-          "model": "gemini-2.5-pro@long",
-          "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Gemini Developer API paid Standard rate for prompts over 200K tokens; all tokens use this rate. Fixed profile; cache storage and tools are excluded.",
-          "manual_only": true,
-          "input": 2.5,
-          "output": 15,
-          "cache_read": 0.25,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 200000,
+              "input": 2.5,
+              "output": 15,
+              "cache_read": 0.25,
+              "cache_write": 0
+            }
+          ]
         },
         {
           "model": "gemini-2.5-flash",
@@ -705,26 +770,23 @@
           "cache_write": 0
         },
         {
-          "model": "MiniMax-M3@short",
+          "model": "MiniMax-M3",
           "source_url": "https://platform.minimax.io/docs/guides/pricing-paygo",
-          "verified_at": "2026-11-28",
-          "notes": "Standard tier (permanent 50% discount), prompts up to 512K input tokens. Cache creation is billed as ordinary input (no separate write charge). Excludes Priority tier.",
-          "manual_only": true,
+          "verified_at": "2026-12-22",
+          "notes": "Standard tier (permanent 50% discount); the rule prices the whole request above 512K input tokens. Cache creation is billed as ordinary input (no separate write charge). Excludes Priority tier.",
           "input": 0.3,
           "output": 1.2,
           "cache_read": 0.06,
-          "cache_write": 0
-        },
-        {
-          "model": "MiniMax-M3@long",
-          "source_url": "https://platform.minimax.io/docs/guides/pricing-paygo",
-          "verified_at": "2026-11-28",
-          "notes": "Standard tier (permanent 50% discount), prompts over 512K input tokens; all tokens at this rate. Cache creation is billed as ordinary input (no separate write charge).",
-          "manual_only": true,
-          "input": 0.6,
-          "output": 2.4,
-          "cache_read": 0.12,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 512000,
+              "input": 0.6,
+              "output": 2.4,
+              "cache_read": 0.12,
+              "cache_write": 0
+            }
+          ]
         },
         {
           "model": "MiniMax-M2.7",
@@ -802,312 +864,289 @@
       "provider": "openai",
       "models": [
         {
-          "model": "gpt-6.2-astra@short",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6.2 Astra standard, short context (up to 272K input tokens); 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
-          "manual_only": true,
+          "model": "gpt-6.3-astra",
+          "source_url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "verified_at": "2026-12-22",
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
           "input": 8,
           "output": 40,
           "cache_read": 0.4,
-          "cache_write": 10
+          "cache_write": 10,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 16,
+              "output": 60,
+              "cache_read": 0.8,
+              "cache_write": 20
+            }
+          ]
         },
         {
-          "model": "gpt-6.2-astra@long",
+          "model": "gpt-6.2-astra",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6.2 Astra standard, long context (over 272K input tokens); all tokens at this rate; 30-minute cache writes. This mapping does not switch rates per request.",
-          "manual_only": true,
-          "input": 16,
-          "output": 60,
-          "cache_read": 0.8,
-          "cache_write": 20
+          "verified_at": "2026-12-22",
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
+          "input": 8,
+          "output": 40,
+          "cache_read": 0.4,
+          "cache_write": 10,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 16,
+              "output": 60,
+              "cache_read": 0.8,
+              "cache_write": 20
+            }
+          ]
         },
         {
-          "model": "gpt-6.2-sol@short",
+          "model": "gpt-6.2-sol",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6.2 Sol standard, short context (up to 272K input tokens); 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
-          "manual_only": true,
+          "verified_at": "2026-12-22",
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
           "input": 2,
           "output": 10,
           "cache_read": 0.1,
-          "cache_write": 2.5
+          "cache_write": 2.5,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 4,
+              "output": 15,
+              "cache_read": 0.2,
+              "cache_write": 5
+            }
+          ]
         },
         {
-          "model": "gpt-6.2-sol@long",
+          "model": "gpt-6-astra",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6.2 Sol standard, long context (over 272K input tokens); all tokens at this rate; 30-minute cache writes. This mapping does not switch rates per request.",
-          "manual_only": true,
-          "input": 4,
-          "output": 15,
-          "cache_read": 0.2,
-          "cache_write": 5
-        },
-        {
-          "model": "gpt-6-astra@short",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6 Astra standard, short context. Select only for workloads within the provider's short-context band.",
-          "manual_only": true,
+          "verified_at": "2026-12-22",
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
           "input": 10,
           "output": 50,
           "cache_read": 1,
-          "cache_write": 12.5
+          "cache_write": 12.5,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 20,
+              "output": 75,
+              "cache_read": 2,
+              "cache_write": 25
+            }
+          ]
         },
         {
-          "model": "gpt-6-astra@long",
+          "model": "gpt-6.1-sol",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6 Astra standard, long context; all tokens at this rate. This mapping does not switch rates per request.",
-          "manual_only": true,
-          "input": 20,
-          "output": 75,
-          "cache_read": 2,
-          "cache_write": 25
-        },
-        {
-          "model": "gpt-6.1-sol@short",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6.1 Sol standard, short context (up to 272K input tokens); 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
-          "manual_only": true,
+          "verified_at": "2026-12-22",
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
           "input": 2,
           "output": 10,
           "cache_read": 0.1,
-          "cache_write": 2.5
+          "cache_write": 2.5,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 4,
+              "output": 15,
+              "cache_read": 0.2,
+              "cache_write": 5
+            }
+          ]
         },
         {
-          "model": "gpt-6.1-sol@long",
+          "model": "gpt-6.1-terra",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6.1 Sol standard, long context (over 272K input tokens); all tokens at this rate; 30-minute cache writes. This mapping does not switch rates per request.",
-          "manual_only": true,
-          "input": 4,
-          "output": 15,
-          "cache_read": 0.2,
-          "cache_write": 5
-        },
-        {
-          "model": "gpt-6.1-terra@short",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6.1 Terra standard, short context (up to 272K input tokens); 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
-          "manual_only": true,
+          "verified_at": "2026-12-22",
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
           "input": 1,
           "output": 5,
           "cache_read": 0.05,
-          "cache_write": 1.25
+          "cache_write": 1.25,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 2,
+              "output": 7.5,
+              "cache_read": 0.1,
+              "cache_write": 2.5
+            }
+          ]
         },
         {
-          "model": "gpt-6.1-terra@long",
+          "model": "gpt-6-sol",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6.1 Terra standard, long context (over 272K input tokens); all tokens at this rate; 30-minute cache writes. This mapping does not switch rates per request.",
-          "manual_only": true,
-          "input": 2,
-          "output": 7.5,
-          "cache_read": 0.1,
-          "cache_write": 2.5
-        },
-        {
-          "model": "gpt-6-sol@short",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6 Sol standard, short context (up to 272K input tokens); 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
-          "manual_only": true,
+          "verified_at": "2026-12-22",
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
           "input": 2,
           "output": 10,
           "cache_read": 0.2,
-          "cache_write": 2.5
+          "cache_write": 2.5,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 4,
+              "output": 15,
+              "cache_read": 0.4,
+              "cache_write": 5
+            }
+          ]
         },
         {
-          "model": "gpt-6-sol@long",
+          "model": "gpt-6-luna",
           "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6 Sol standard, long context (over 272K input tokens); all tokens at this rate; 30-minute cache writes. This mapping does not switch rates per request.",
-          "manual_only": true,
-          "input": 4,
-          "output": 15,
-          "cache_read": 0.4,
-          "cache_write": 5
-        },
-        {
-          "model": "gpt-6-luna@short",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6 Luna standard, short context (up to 272K input tokens); 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
-          "manual_only": true,
+          "verified_at": "2026-12-22",
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
           "input": 0.1,
           "output": 0.5,
           "cache_read": 0.01,
-          "cache_write": 0.125
+          "cache_write": 0.125,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 0.2,
+              "output": 0.75,
+              "cache_read": 0.02,
+              "cache_write": 0.25
+            }
+          ]
         },
         {
-          "model": "gpt-6-luna@long",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-6 Luna standard, long context (over 272K input tokens); all tokens at this rate; 30-minute cache writes. This mapping does not switch rates per request.",
-          "manual_only": true,
-          "input": 0.2,
-          "output": 0.75,
-          "cache_read": 0.02,
-          "cache_write": 0.25
-        },
-        {
-          "model": "gpt-5.6-sol@short",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Standard short context; promotional price available until 2026-11-30.",
-          "manual_only": true,
-          "input": 4,
-          "output": 20,
-          "cache_read": 0.4,
-          "cache_write": 5
-        },
-        {
-          "model": "gpt-5.6-sol@long",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Standard long context; promotional price available until 2026-11-30.",
-          "manual_only": true,
-          "input": 8,
+          "model": "gpt-5.6-sol",
+          "source_url": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
+          "verified_at": "2026-12-22",
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
+          "input": 5,
           "output": 30,
-          "cache_read": 0.8,
-          "cache_write": 10
+          "cache_read": 0.5,
+          "cache_write": 6.25,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 10,
+              "output": 45,
+              "cache_read": 1,
+              "cache_write": 12.5
+            }
+          ]
         },
         {
-          "model": "gpt-5.6-terra@short",
+          "model": "gpt-5.6-terra",
           "source_url": "https://developers.openai.com/api/docs/pricing",
           "verified_at": "2026-11-28",
-          "notes": "Standard short-context profile; excludes fast mode and residency uplift.",
-          "manual_only": true,
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
           "input": 2,
           "output": 12,
           "cache_read": 0.2,
-          "cache_write": 2.5
+          "cache_write": 2.5,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 4,
+              "output": 18,
+              "cache_read": 0.4,
+              "cache_write": 5
+            }
+          ]
         },
         {
-          "model": "gpt-5.6-terra@long",
+          "model": "gpt-5.6-luna",
           "source_url": "https://developers.openai.com/api/docs/pricing",
           "verified_at": "2026-11-28",
-          "notes": "Standard long-context profile; excludes fast mode and residency uplift.",
-          "manual_only": true,
-          "input": 4,
-          "output": 18,
-          "cache_read": 0.4,
-          "cache_write": 5
-        },
-        {
-          "model": "gpt-5.6-luna@short",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Standard short-context profile; excludes fast mode and residency uplift.",
-          "manual_only": true,
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). 30-minute cache writes. Excludes fast mode, batch and residency uplift.",
           "input": 0.2,
           "output": 1.2,
           "cache_read": 0.02,
-          "cache_write": 0.25
+          "cache_write": 0.25,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 0.4,
+              "output": 1.8,
+              "cache_read": 0.04,
+              "cache_write": 0.5
+            }
+          ]
         },
         {
-          "model": "gpt-5.6-luna@long",
+          "model": "gpt-5.5",
           "source_url": "https://developers.openai.com/api/docs/pricing",
           "verified_at": "2026-11-28",
-          "notes": "Standard long-context profile; excludes fast mode and residency uplift.",
-          "manual_only": true,
-          "input": 0.4,
-          "output": 1.8,
-          "cache_read": 0.04,
-          "cache_write": 0.5
-        },
-        {
-          "model": "gpt-5.5@short",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Standard context below 272K. Cache writes have no separate charge.",
-          "manual_only": true,
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). Cache writes have no separate charge. Excludes fast mode, batch and residency uplift.",
           "input": 5,
           "output": 30,
           "cache_read": 0.5,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 10,
+              "output": 45,
+              "cache_read": 1,
+              "cache_write": 0
+            }
+          ]
         },
         {
-          "model": "gpt-5.5@long",
+          "model": "gpt-5.5-pro",
           "source_url": "https://developers.openai.com/api/docs/pricing",
           "verified_at": "2026-11-28",
-          "notes": "Standard long-context band at 272K and above. Cache writes have no separate charge.",
-          "manual_only": true,
-          "input": 10,
-          "output": 45,
-          "cache_read": 1,
-          "cache_write": 0
-        },
-        {
-          "model": "gpt-5.5-pro@short",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-5.5 Pro standard, context below 272K. Prompt caching is not offered, so cache prices are zero.",
-          "manual_only": true,
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). Prompt caching is not offered, so cache prices are zero. Excludes fast mode, batch and residency uplift.",
           "input": 30,
           "output": 180,
           "cache_read": 0,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 60,
+              "output": 270,
+              "cache_read": 0,
+              "cache_write": 0
+            }
+          ]
         },
         {
-          "model": "gpt-5.5-pro@long",
+          "model": "gpt-5.4",
           "source_url": "https://developers.openai.com/api/docs/pricing",
           "verified_at": "2026-11-28",
-          "notes": "GPT-5.5 Pro standard long-context band at 272K and above. Prompt caching is not offered, so cache prices are zero.",
-          "manual_only": true,
-          "input": 60,
-          "output": 270,
-          "cache_read": 0,
-          "cache_write": 0
-        },
-        {
-          "model": "gpt-5.4@short",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "Standard context below 272K. Cache writes have no separate charge.",
-          "manual_only": true,
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). Cache writes have no separate charge. Excludes fast mode, batch and residency uplift.",
           "input": 2.5,
           "output": 15,
           "cache_read": 0.25,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 5,
+              "output": 22.5,
+              "cache_read": 0.5,
+              "cache_write": 0
+            }
+          ]
         },
         {
-          "model": "gpt-5.4@long",
+          "model": "gpt-5.4-pro",
           "source_url": "https://developers.openai.com/api/docs/pricing",
           "verified_at": "2026-11-28",
-          "notes": "Standard long-context band at 272K and above. Cache writes have no separate charge.",
-          "manual_only": true,
-          "input": 5,
-          "output": 22.5,
-          "cache_read": 0.5,
-          "cache_write": 0
-        },
-        {
-          "model": "gpt-5.4-pro@short",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-5.4 Pro standard, context below 272K. Prompt caching is not offered, so cache prices are zero.",
-          "manual_only": true,
+          "notes": "Standard rate; the rule prices the whole request above 272K input tokens (cached input included). Prompt caching is not offered, so cache prices are zero. Excludes fast mode, batch and residency uplift.",
           "input": 30,
           "output": 180,
           "cache_read": 0,
-          "cache_write": 0
-        },
-        {
-          "model": "gpt-5.4-pro@long",
-          "source_url": "https://developers.openai.com/api/docs/pricing",
-          "verified_at": "2026-11-28",
-          "notes": "GPT-5.4 Pro standard long-context band at 272K and above. Prompt caching is not offered, so cache prices are zero.",
-          "manual_only": true,
-          "input": 60,
-          "output": 270,
-          "cache_read": 0,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 272000,
+              "input": 60,
+              "output": 270,
+              "cache_read": 0,
+              "cache_write": 0
+            }
+          ]
         },
         {
           "model": "gpt-5.4-mini",
@@ -1315,158 +1354,137 @@
       "provider": "xai",
       "models": [
         {
-          "model": "grok-4.7@short",
+          "model": "grok-4.7",
           "source_url": "https://docs.x.ai/developers/models",
           "verified_at": "2026-11-28",
-          "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
-          "manual_only": true,
+          "notes": "Standard text API; the rule prices the whole request from 200K prompt tokens. No separate cache-write charge.",
           "input": 2,
           "output": 6,
           "cache_read": 0.5,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 199999,
+              "input": 4,
+              "output": 12,
+              "cache_read": 1,
+              "cache_write": 0
+            }
+          ]
         },
         {
-          "model": "grok-4.7@long",
+          "model": "grok-4.6",
           "source_url": "https://docs.x.ai/developers/models",
           "verified_at": "2026-11-28",
-          "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
-          "manual_only": true,
-          "input": 4,
-          "output": 12,
-          "cache_read": 1,
-          "cache_write": 0
-        },
-        {
-          "model": "grok-4.6@short",
-          "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-11-28",
-          "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
-          "manual_only": true,
+          "notes": "Standard text API; the rule prices the whole request from 200K prompt tokens. No separate cache-write charge.",
           "input": 2,
           "output": 6,
           "cache_read": 0.5,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 199999,
+              "input": 4,
+              "output": 12,
+              "cache_read": 1,
+              "cache_write": 0
+            }
+          ]
         },
         {
-          "model": "grok-4.6@long",
+          "model": "grok-4.5",
           "source_url": "https://docs.x.ai/developers/models",
           "verified_at": "2026-11-28",
-          "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
-          "manual_only": true,
-          "input": 4,
-          "output": 12,
-          "cache_read": 1,
-          "cache_write": 0
-        },
-        {
-          "model": "grok-4.5@short",
-          "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-11-28",
-          "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
-          "manual_only": true,
+          "notes": "Standard text API; the rule prices the whole request from 200K prompt tokens. No separate cache-write charge.",
           "input": 2,
           "output": 6,
           "cache_read": 0.3,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 199999,
+              "input": 4,
+              "output": 12,
+              "cache_read": 0.6,
+              "cache_write": 0
+            }
+          ]
         },
         {
-          "model": "grok-4.5@long",
+          "model": "grok-4.3",
           "source_url": "https://docs.x.ai/developers/models",
           "verified_at": "2026-11-28",
-          "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
-          "manual_only": true,
-          "input": 4,
-          "output": 12,
-          "cache_read": 0.6,
-          "cache_write": 0
-        },
-        {
-          "model": "grok-4.3@short",
-          "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-11-28",
-          "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
-          "manual_only": true,
+          "notes": "Standard text API; the rule prices the whole request from 200K prompt tokens. No separate cache-write charge.",
           "input": 1.25,
           "output": 2.5,
           "cache_read": 0.2,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 199999,
+              "input": 2.5,
+              "output": 5,
+              "cache_read": 0.4,
+              "cache_write": 0
+            }
+          ]
         },
         {
-          "model": "grok-4.3@long",
+          "model": "grok-4.20-0309-reasoning",
           "source_url": "https://docs.x.ai/developers/models",
           "verified_at": "2026-11-28",
-          "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
-          "manual_only": true,
-          "input": 2.5,
-          "output": 5,
-          "cache_read": 0.4,
-          "cache_write": 0
-        },
-        {
-          "model": "grok-4.20-0309-reasoning@short",
-          "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-11-28",
-          "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
-          "manual_only": true,
+          "notes": "Standard text API; the rule prices the whole request from 200K prompt tokens. No separate cache-write charge.",
           "input": 1.25,
           "output": 2.5,
           "cache_read": 0.2,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 199999,
+              "input": 2.5,
+              "output": 5,
+              "cache_read": 0.4,
+              "cache_write": 0
+            }
+          ]
         },
         {
-          "model": "grok-4.20-0309-reasoning@long",
+          "model": "grok-4.20-0309-non-reasoning",
           "source_url": "https://docs.x.ai/developers/models",
           "verified_at": "2026-11-28",
-          "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
-          "manual_only": true,
-          "input": 2.5,
-          "output": 5,
-          "cache_read": 0.4,
-          "cache_write": 0
-        },
-        {
-          "model": "grok-4.20-0309-non-reasoning@short",
-          "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-11-28",
-          "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
-          "manual_only": true,
+          "notes": "Standard text API; the rule prices the whole request from 200K prompt tokens. No separate cache-write charge.",
           "input": 1.25,
           "output": 2.5,
           "cache_read": 0.2,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 199999,
+              "input": 2.5,
+              "output": 5,
+              "cache_read": 0.4,
+              "cache_write": 0
+            }
+          ]
         },
         {
-          "model": "grok-4.20-0309-non-reasoning@long",
+          "model": "grok-4.20-multi-agent-0309",
           "source_url": "https://docs.x.ai/developers/models",
           "verified_at": "2026-11-28",
-          "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
-          "manual_only": true,
-          "input": 2.5,
-          "output": 5,
-          "cache_read": 0.4,
-          "cache_write": 0
-        },
-        {
-          "model": "grok-4.20-multi-agent-0309@short",
-          "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-11-28",
-          "notes": "Standard text API, prompt below 200k tokens; no separate cache-write charge.",
-          "manual_only": true,
+          "notes": "Standard text API; the rule prices the whole request from 200K prompt tokens. No separate cache-write charge.",
           "input": 1.25,
           "output": 2.5,
           "cache_read": 0.2,
-          "cache_write": 0
-        },
-        {
-          "model": "grok-4.20-multi-agent-0309@long",
-          "source_url": "https://docs.x.ai/developers/models",
-          "verified_at": "2026-11-28",
-          "notes": "Prompt at least 200k tokens; higher rate applies to all tokens. No separate cache-write charge.",
-          "manual_only": true,
-          "input": 2.5,
-          "output": 5,
-          "cache_read": 0.4,
-          "cache_write": 0
+          "cache_write": 0,
+          "rules": [
+            {
+              "input_tokens_over": 199999,
+              "input": 2.5,
+              "output": 5,
+              "cache_read": 0.4,
+              "cache_write": 0
+            }
+          ]
         }
       ]
     }

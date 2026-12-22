@@ -14,7 +14,10 @@ type ProviderCatalogEntry struct {
 	Type      string `json:"type"`
 	// AuthType is the provider's auth mechanism ("" = API key, "chatgpt",
 	// "copilot", "claude-code"); never a credential.
-	AuthType     string   `json:"auth_type,omitempty"`
+	AuthType string `json:"auth_type,omitempty"`
+	// BaseURL identifies the billing vendor for price matching. It is never
+	// serialized: members may use a provider without seeing its endpoint.
+	BaseURL      string   `json:"-"`
 	DefaultModel string   `json:"default_model"`
 	Models       []string `json:"models"`
 	Shared       bool     `json:"shared"`

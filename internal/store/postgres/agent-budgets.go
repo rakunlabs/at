@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/doug-martin/goqu/v9"
 	"github.com/oklog/ulid/v2"
 	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/pricing"
 	"github.com/rakunlabs/query"
 )
 
@@ -62,6 +64,8 @@ type modelPricingRow struct {
 	SourceCacheWritePricePer1M float64      `db:"source_cache_write_price_per_1m"`
 	ManualOverride             bool         `db:"manual_override"`
 	LastSyncedAt               sql.NullTime `db:"last_synced_at"`
+	Rules                      []byte       `db:"rules"`
+	SourceRules                []byte       `db:"source_rules"`
 	CreatedAt                  time.Time    `db:"created_at"`
 	UpdatedAt                  time.Time    `db:"updated_at"`
 }
@@ -289,7 +293,7 @@ func (p *Postgres) GetAgentTotalSpend(ctx context.Context, agentID string) (floa
 
 func (p *Postgres) ListModelPricing(ctx context.Context) ([]service.ModelPricing, error) {
 	query, _, err := p.goqu.From(p.tableModelPricing).
-		Select("id", "provider_key", "model", "prompt_price_per_1m", "completion_price_per_1m", "cache_read_price_per_1m", "cache_write_price_per_1m", "source", "source_provider", "source_model", "source_url", "source_prompt_price_per_1m", "source_completion_price_per_1m", "source_cache_read_price_per_1m", "source_cache_write_price_per_1m", "manual_override", "last_synced_at", "created_at", "updated_at").
+		Select("id", "provider_key", "model", "prompt_price_per_1m", "completion_price_per_1m", "cache_read_price_per_1m", "cache_write_price_per_1m", "source", "source_provider", "source_model", "source_url", "source_prompt_price_per_1m", "source_completion_price_per_1m", "source_cache_read_price_per_1m", "source_cache_write_price_per_1m", "manual_override", "last_synced_at", "rules", "source_rules", "created_at", "updated_at").
 		ToSQL()
 	if err != nil {
 		return nil, fmt.Errorf("build list model pricing query: %w", err)
@@ -310,12 +314,16 @@ func (p *Postgres) ListModelPricing(ctx context.Context) ([]service.ModelPricing
 			&row.Source, &row.SourceProvider, &row.SourceModel, &row.SourceURL,
 			&row.SourcePromptPricePer1M, &row.SourceCompletionPricePer1M,
 			&row.SourceCacheReadPricePer1M, &row.SourceCacheWritePricePer1M,
-			&row.ManualOverride, &row.LastSyncedAt, &row.CreatedAt, &row.UpdatedAt,
+			&row.ManualOverride, &row.LastSyncedAt, &row.Rules, &row.SourceRules, &row.CreatedAt, &row.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan model pricing row: %w", err)
 		}
 
-		items = append(items, *modelPricingRowToRecord(row))
+		item, err := modelPricingRowToRecord(row)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, *item)
 	}
 
 	return items, rows.Err()
@@ -327,8 +335,8 @@ func (p *Postgres) SetModelPricing(ctx context.Context, pricing service.ModelPri
 
 	// Use raw SQL for ON CONFLICT upsert by (provider_key, model).
 	rawSQL := fmt.Sprintf(
-		`INSERT INTO %s (id, provider_key, model, prompt_price_per_1m, completion_price_per_1m, cache_read_price_per_1m, cache_write_price_per_1m, source, source_provider, source_model, source_url, source_prompt_price_per_1m, source_completion_price_per_1m, source_cache_read_price_per_1m, source_cache_write_price_per_1m, manual_override, last_synced_at, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+		`INSERT INTO %s (id, provider_key, model, prompt_price_per_1m, completion_price_per_1m, cache_read_price_per_1m, cache_write_price_per_1m, source, source_provider, source_model, source_url, source_prompt_price_per_1m, source_completion_price_per_1m, source_cache_read_price_per_1m, source_cache_write_price_per_1m, manual_override, last_synced_at, rules, source_rules, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19::jsonb, $20, $21)
 		ON CONFLICT (provider_key, model) DO UPDATE SET
 			prompt_price_per_1m = EXCLUDED.prompt_price_per_1m,
 			completion_price_per_1m = EXCLUDED.completion_price_per_1m,
@@ -342,6 +350,8 @@ func (p *Postgres) SetModelPricing(ctx context.Context, pricing service.ModelPri
 			source_completion_price_per_1m = CASE WHEN EXCLUDED.source <> '' THEN EXCLUDED.source_completion_price_per_1m ELSE %[1]s.source_completion_price_per_1m END,
 			source_cache_read_price_per_1m = CASE WHEN EXCLUDED.source <> '' THEN EXCLUDED.source_cache_read_price_per_1m ELSE %[1]s.source_cache_read_price_per_1m END,
 			source_cache_write_price_per_1m = CASE WHEN EXCLUDED.source <> '' THEN EXCLUDED.source_cache_write_price_per_1m ELSE %[1]s.source_cache_write_price_per_1m END,
+			rules = EXCLUDED.rules,
+			source_rules = CASE WHEN EXCLUDED.source <> '' THEN EXCLUDED.source_rules ELSE %[1]s.source_rules END,
 			manual_override = EXCLUDED.manual_override,
 			last_synced_at = CASE WHEN EXCLUDED.last_synced_at IS NOT NULL THEN EXCLUDED.last_synced_at ELSE %[1]s.last_synced_at END,
 			updated_at = EXCLUDED.updated_at`,
@@ -355,14 +365,23 @@ func (p *Postgres) SetModelPricing(ctx context.Context, pricing service.ModelPri
 		}
 	}
 
-	_, err := p.db.ExecContext(ctx, rawSQL,
+	rules, err := pricingRulesJSON(pricing.Rules)
+	if err != nil {
+		return fmt.Errorf("encode pricing rules: %w", err)
+	}
+	sourceRules, err := pricingRulesJSON(pricing.SourceRules)
+	if err != nil {
+		return fmt.Errorf("encode source pricing rules: %w", err)
+	}
+
+	_, err = p.db.ExecContext(ctx, rawSQL,
 		id, pricing.ProviderKey, pricing.Model,
 		pricing.PromptPricePer1M, pricing.CompletionPricePer1M,
 		pricing.CacheReadPricePer1M, pricing.CacheWritePricePer1M,
 		pricing.Source, pricing.SourceProvider, pricing.SourceModel, pricing.SourceURL,
 		pricing.SourcePromptPricePer1M, pricing.SourceCompletionPricePer1M,
 		pricing.SourceCacheReadPricePer1M, pricing.SourceCacheWritePricePer1M,
-		pricing.ManualOverride, lastSyncedAt,
+		pricing.ManualOverride, lastSyncedAt, rules, sourceRules,
 		now, now,
 	)
 	if err != nil {
@@ -390,6 +409,7 @@ func (p *Postgres) ResetModelPricingOverride(ctx context.Context, id string) err
 		"completion_price_per_1m":  goqu.I("source_completion_price_per_1m"),
 		"cache_read_price_per_1m":  goqu.I("source_cache_read_price_per_1m"),
 		"cache_write_price_per_1m": goqu.I("source_cache_write_price_per_1m"),
+		"rules":                    goqu.I("source_rules"),
 		"manual_override":          false,
 		"updated_at":               now,
 	}).Where(goqu.I("id").Eq(id)).ToSQL()
@@ -439,7 +459,23 @@ func agentUsageRowToRecord(row agentUsageRow) *service.AgentUsageRecord {
 	}
 }
 
-func modelPricingRowToRecord(row modelPricingRow) *service.ModelPricing {
+// pricingRulesJSON encodes rules for the JSONB columns; no rules is [].
+func pricingRulesJSON(rules []pricing.Rule) (string, error) {
+	if len(rules) == 0 {
+		return "[]", nil
+	}
+	data, err := json.Marshal(rules)
+	return string(data), err
+}
+
+func modelPricingRowToRecord(row modelPricingRow) (*service.ModelPricing, error) {
+	var rules, sourceRules []pricing.Rule
+	if err := json.Unmarshal(row.Rules, &rules); err != nil {
+		return nil, fmt.Errorf("decode pricing rules of %q/%q: %w", row.ProviderKey, row.Model, err)
+	}
+	if err := json.Unmarshal(row.SourceRules, &sourceRules); err != nil {
+		return nil, fmt.Errorf("decode source pricing rules of %q/%q: %w", row.ProviderKey, row.Model, err)
+	}
 	lastSyncedAt := ""
 	if row.LastSyncedAt.Valid {
 		lastSyncedAt = row.LastSyncedAt.Time.Format(time.RFC3339)
@@ -462,7 +498,9 @@ func modelPricingRowToRecord(row modelPricingRow) *service.ModelPricing {
 		SourceCacheWritePricePer1M: row.SourceCacheWritePricePer1M,
 		ManualOverride:             row.ManualOverride,
 		LastSyncedAt:               lastSyncedAt,
+		Rules:                      rules,
+		SourceRules:                sourceRules,
 		CreatedAt:                  row.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:                  row.UpdatedAt.Format(time.RFC3339),
-	}
+	}, nil
 }

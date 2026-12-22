@@ -160,12 +160,15 @@ type LLMCall struct {
 
 	Streamed bool `json:"streamed"`
 
-	InputTokens      int64   `json:"input_tokens"`
-	OutputTokens     int64   `json:"output_tokens"`
-	CacheReadTokens  int64   `json:"cache_read_tokens"`
-	CacheWriteTokens int64   `json:"cache_write_tokens"`
-	ReasoningTokens  int64   `json:"reasoning_tokens"`
-	CostCents        float64 `json:"cost_cents"`
+	InputTokens      int64 `json:"input_tokens"`
+	OutputTokens     int64 `json:"output_tokens"`
+	CacheReadTokens  int64 `json:"cache_read_tokens"`
+	CacheWriteTokens int64 `json:"cache_write_tokens"`
+	// RequestInputTokens carries Usage.RequestInputTokens to cost estimation;
+	// it is not stored.
+	RequestInputTokens int64   `json:"-"`
+	ReasoningTokens    int64   `json:"reasoning_tokens"`
+	CostCents          float64 `json:"cost_cents"`
 
 	LatencyMs int64 `json:"latency_ms"`
 	// TimeToFirstTokenMs is only set for true streaming calls.

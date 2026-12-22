@@ -1,3 +1,4 @@
+import type { PricingRule } from '../helper/pricing-rules';
 import axios from 'axios';
 import type { ListResult, ListParams } from './types';
 import type { BudgetSchedule } from './organizations';
@@ -45,6 +46,8 @@ export interface ModelPricing {
   source_completion_price_per_1m: number;
   source_cache_read_price_per_1m: number;
   source_cache_write_price_per_1m: number;
+  rules?: PricingRule[];
+  source_rules?: PricingRule[];
   manual_override: boolean;
   last_synced_at?: string;
   created_at: string;
@@ -73,6 +76,8 @@ export interface ModelPricingSyncPreviewItem {
   source_completion_price_per_1m: number;
   source_cache_read_price_per_1m: number;
   source_cache_write_price_per_1m: number;
+  current_rules?: PricingRule[];
+  source_rules?: PricingRule[];
 }
 
 export interface ModelPricingSyncPreviewResponse {
@@ -95,6 +100,7 @@ export interface ModelPricingSourceItem {
   completion_price_per_1m: number;
   cache_read_price_per_1m: number;
   cache_write_price_per_1m: number;
+  rules?: PricingRule[];
 }
 
 export interface ModelPricingSyncSource {

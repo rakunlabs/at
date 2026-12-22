@@ -59,7 +59,7 @@ func (p *budgetedProvider) resources() []service.BudgetResource {
 	return resources
 }
 
-func (p *budgetedProvider) estimate(ctx context.Context, model string, usage service.Usage) *float64 {
+func (p *budgetedProvider) estimate(ctx context.Context, model string, usage service.Usage, startedAt time.Time) *float64 {
 	if p.server.agentBudgetStore == nil {
 		return nil
 	}
@@ -71,7 +71,7 @@ func (p *budgetedProvider) estimate(ctx context.Context, model string, usage ser
 	if err != nil {
 		return nil
 	}
-	value, ok := estimateUsageCost(pricing, p.pricingKey, model, p.pricingKey+"/"+model, usage)
+	value, ok := estimateUsageCost(pricing, p.pricingKey, model, p.pricingKey+"/"+model, usage, startedAt)
 	if !ok {
 		return nil
 	}
@@ -81,10 +81,12 @@ func (p *budgetedProvider) estimate(ctx context.Context, model string, usage ser
 type providerCallReservation struct {
 	budget *service.ProviderBudgetReservation
 	quota  *service.ProviderQuotaReservation
+	// startedAt keeps the settled cost on the rate of the request's start.
+	startedAt time.Time
 }
 
 func (p *budgetedProvider) reserve(ctx context.Context, model string, usage service.Usage) (*providerCallReservation, error) {
-	result := &providerCallReservation{}
+	result := &providerCallReservation{startedAt: time.Now()}
 	if quotas, ok := p.server.store.(service.ProviderQuotaStorer); ok && p.providerID != "" {
 		var err error
 		result.quota, err = quotas.ReserveProviderQuota(ctx, p.providerID, model, int64(usage.PromptTokens)+int64(usage.CompletionTokens))
@@ -96,7 +98,7 @@ func (p *budgetedProvider) reserve(ctx context.Context, model string, usage serv
 	if !ok || p.providerID == "" {
 		return result, nil
 	}
-	estimate := p.estimate(ctx, model, usage)
+	estimate := p.estimate(ctx, model, usage, result.startedAt)
 	reservation, err := store.ReserveProviderBudget(ctx, p.resources(), providerBudgetUserID(ctx, p.fallbackUserID), estimate)
 	if err != nil {
 		p.settleQuota(ctx, result.quota, 0, false)
@@ -139,7 +141,7 @@ func (p *budgetedProvider) settle(ctx context.Context, reservation *providerCall
 		return
 	}
 	actual := 0.0
-	if cost := p.estimate(context.WithoutCancel(ctx), model, usage); cost != nil {
+	if cost := p.estimate(context.WithoutCancel(ctx), model, usage, reservation.startedAt); cost != nil {
 		actual = *cost
 	}
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
