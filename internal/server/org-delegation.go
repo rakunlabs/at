@@ -998,7 +998,7 @@ func (s *Server) runOrgDelegation(ctx context.Context, org *service.Organization
 				actionErr = workflow.AuthorizeToolHandler(ctx, tc.Name, "delegate", "", target)
 			}
 			if set, ok := mcpTools.SetName(tc.Name); ok {
-				actionErr = workflow.AuthorizeMCPSetTool(ctx, set, tc.Name)
+				actionErr = workflow.AuthorizeMCPSetTool(ctx, set, mcpTools.RemoteName(tc.Name))
 			}
 			if actionErr != nil {
 				_, toolResults[i] = agentloop.ToolResult(resultGovernor, task.ID, tc, "Error: execution authority denied")

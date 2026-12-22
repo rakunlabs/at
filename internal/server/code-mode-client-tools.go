@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -249,6 +248,10 @@ func withClientCodeModeTools(inner service.CodeModeProvider, client *codeModeCli
 	}
 }
 
+func clientToolTooLarge(size string) string {
+	return fmt.Sprintf("the tool returned %s bytes, over the %d-byte limit for scripts; ask for less, e.g. a smaller max_rows/max_bytes or the next_cursor page", size, clientToolMaxResult)
+}
+
 // ListClientToolCallsAPI handles GET /api/v1/mcp/client-tool-calls?client=&wait=:
 // the browser tool calls a running code_execute script left for this page.
 func (s *Server) ListClientToolCallsAPI(w http.ResponseWriter, r *http.Request) {
@@ -285,13 +288,20 @@ func (s *Server) AnswerClientToolCallAPI(w http.ResponseWriter, r *http.Request)
 		httpResponse(w, "call not found", http.StatusNotFound)
 		return
 	}
+	// Refused, not clipped: a script parses what it gets, and a result cut
+	// mid-document would reach it as a broken string with no error. The body
+	// may exceed the limit by JSON escaping (worst case 6x).
 	var req clientToolResult
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, clientToolMaxResult+4096)).Decode(&req); err != nil {
-		httpResponse(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-	if len(req.Result) > clientToolMaxResult {
-		req.Result = strings.ToValidUTF8(req.Result[:clientToolMaxResult], "")
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 6*clientToolMaxResult+4096)).Decode(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if !errors.As(err, &tooLarge) {
+			httpResponse(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		// Still answered, so the script fails now instead of waiting out its deadline.
+		req = clientToolResult{Error: clientToolTooLarge("more than " + strconv.Itoa(6*clientToolMaxResult))}
+	} else if len(req.Result) > clientToolMaxResult {
+		req = clientToolResult{Error: clientToolTooLarge(strconv.Itoa(len(req.Result)))}
 	}
 	if !s.clientTools.answer(workspaceID, userID, r.PathValue("id"), req) {
 		httpResponse(w, "call not found or already answered (calls live on the server running the script)", http.StatusNotFound)

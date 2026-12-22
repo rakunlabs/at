@@ -1,5 +1,6 @@
 import type { ToolCall } from './chat';
 import { parseChatToolArguments } from './chat-turn';
+import { planMCPToolNames } from './mcp-tool-names';
 
 /** Route only validated arguments; missing or invalid calls never reach a tool. */
 export async function dispatchChatTool<Source extends { type: string }>(
@@ -45,6 +46,28 @@ export function codeModeSelection(sources: Record<string, CodeModeSource>, clien
 interface CodeModeSource { type: string; mcpSetName?: string; description?: string; parameters?: Record<string, any> }
 interface ClientToolShape { name: string; description?: string; input_schema?: Record<string, any> }
 interface CodeModeSelectionShape { builtin_tools: string[]; mcp_sets: string[]; client?: { id: string; tools: ClientToolShape[] } }
+
+/**
+ * Exposed names of the selected MCP sets' tools: set → remote name → exposed
+ * name. A name more than one set serves becomes `<set>__<tool>` in every
+ * set. Sets are planned in sorted order, as code_execute's server side
+ * (agentMCPTools.ConnectSets) plans the same sets, so a script sees the
+ * names this page shows. Resource and skill tools stay first-wins: they are
+ * kept out of code mode and every set answers them alike.
+ */
+export function mcpSetToolNames(sets: { setName: string; tools: { name: string }[] }[]): Map<string, Map<string, string>> {
+  const sorted = [...sets].sort((a, b) => (a.setName < b.setName ? -1 : a.setName > b.setName ? 1 : 0));
+  const plan = planMCPToolNames(sorted.map(s => ({
+    key: s.setName,
+    label: s.setName,
+    tools: [...new Set(s.tools.map(t => t.name).filter(name => !MCP_FEATURE_TOOLS.has(name)))],
+  })));
+  const out = new Map<string, Map<string, string>>();
+  for (const s of sets) {
+    out.set(s.setName, new Map(Object.entries(plan.names[s.setName] ?? {})));
+  }
+  return out;
+}
 
 /** Whether a turn's sources include browser tools a script could call. */
 export function hasClientTools(sources: Record<string, { type: string }>): boolean {

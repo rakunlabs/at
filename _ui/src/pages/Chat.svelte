@@ -34,7 +34,7 @@
   import { createDebouncedSave } from '@/lib/helper/debounced-save';
   import { createChatTurnLifecycle, runChatIterations, type ChatTurn } from '@/lib/helper/chat-turn';
   import { ESC_CONFIRM_MS, INTERRUPTED_TOOL_RESULT, escapeConfirms, isEmptyAssistant, queuedMessage, queuedPreview, takeQueued, unansweredToolCalls, userMessageContent, type QueuedChatMessage } from '@/lib/helper/chat-queue';
-  import { CODE_EXECUTE_TOOL, MCP_FEATURE_TOOLS, codeModeClientId, codeModeSelection, dispatchChatTool, hasClientTools, mcpCodeModePrompt, serveClientToolCalls } from '@/lib/helper/chat-tools';
+  import { CODE_EXECUTE_TOOL, MCP_FEATURE_TOOLS, codeModeClientId, codeModeSelection, dispatchChatTool, hasClientTools, mcpCodeModePrompt, mcpSetToolNames, serveClientToolCalls } from '@/lib/helper/chat-tools';
   import { CHAT_AGENTS_PROMPT, EMPTY_ACTIVITY, callChatAgentTool, chatAgentToolDefinitions, claimChatInbox, getChatActivity, listChatQueue, markChatSeen, queueChatMessage, unqueueChatMessage, type ChatActivity, type ChatQueuedMessage } from '@/lib/api/chat-agents';
   import { estimateTokens, estimateToolTokens, formatTokens } from '@/lib/helper/tool-tokens';
   import { PastedText } from '@/lib/helper/paste-collapse';
@@ -64,7 +64,9 @@
     approvalFor,
     approveLocalMCP,
     clipLocalToolResult,
-    localMCPToolName,
+    localToolResultText,
+    planLocalMCPToolNames,
+    scriptToolResultProblem,
     revokeLocalMCP,
     toolsAddedSinceApproval,
   } from '@/lib/helper/local-mcp';
@@ -190,8 +192,12 @@
     type: 'mcp' | 'builtin' | 'frontend' | 'mcpset' | 'local' | 'extension' | 'skill' | 'developer' | 'agent';
     /** MCP server URL (when type === 'mcp') */
     serverUrl?: string;
-    /** MCP Set name (when type === 'mcpset') */
+    /**
+     * MCP Set name (when type === 'mcpset'). `mcpToolName` is the name the
+     * set knows, when another selected set serves the same name.
+     */
     mcpSetName?: string;
+    mcpToolName?: string;
     /**
      * Registry record id (when type === 'local'). `localToolName` is the name
      * the remote server knows, which differs from the exposed name when a
@@ -3275,6 +3281,7 @@
         request.catch(() => {});
         return request;
       });
+      const listedSets: { setName: string; tools: MCPSetToolsResult['tools'] }[] = [];
       for (const [i, setName] of selections.mcp_sets.entries()) {
         try {
           const res = await setRequests[i];
@@ -3290,28 +3297,30 @@
           };
           if (res.instructions) newSkillPrompts.push(res.instructions);
           for (const p of res.prompts ?? []) newPromptCommands.push({ set: setName, server: p.server, name: p.name, description: p.title || p.description, arguments: p.arguments });
-          for (const t of res.tools ?? []) {
-            if (newSourceMap[t.name]) continue;
-            if (selections.mcp_code_mode && !MCP_FEATURE_TOOLS.has(t.name)) {
-              hiddenMCPTools.push({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema || { type: 'object', properties: {} } } });
-              newSourceMap[t.name] = { type: 'mcpset', mcpSetName: setName };
-              continue;
-            }
-            newTools.push({
-              type: 'function',
-              function: {
-                name: t.name,
-                description: t.description,
-                parameters: t.inputSchema || { type: 'object', properties: {} },
-              },
-            });
-            newSourceMap[t.name] = { type: 'mcpset', mcpSetName: setName };
-          }
+          listedSets.push({ setName, tools: res.tools ?? [] });
         } catch (e: any) {
           if (version !== toolDiscoveryVersion) return;
           const message = e?.response?.data?.message || e.message || 'failed to discover tools';
           mcpSetStatus = { ...mcpSetStatus, [setName]: { tools: [], warnings: [], error: message, busy: false } };
           if (freshSets.has(setName)) addToast(`MCP Set "${setName}": ${message}`, 'alert');
+        }
+      }
+      // A tool name two sets serve is exposed as <set>__<tool> for every
+      // copy, each calling its own set (mcpSetToolNames). code_execute
+      // names the page's sets the same way on the server.
+      const setToolNames = mcpSetToolNames(listedSets);
+      for (const { setName, tools } of listedSets) {
+        for (const t of tools) {
+          const exposed = setToolNames.get(setName)?.get(t.name) ?? t.name;
+          if (newSourceMap[exposed]) continue;
+          const source: ToolSource = { type: 'mcpset', mcpSetName: setName, ...(exposed !== t.name ? { mcpToolName: t.name } : {}) };
+          const def: ToolDefinition = { type: 'function', function: { name: exposed, description: t.description, parameters: t.inputSchema || { type: 'object', properties: {} } } };
+          newSourceMap[exposed] = source;
+          if (selections.mcp_code_mode && !MCP_FEATURE_TOOLS.has(t.name)) {
+            hiddenMCPTools.push(def);
+            continue;
+          }
+          newTools.push(def);
         }
       }
 
@@ -3447,27 +3456,37 @@
       // Registered last on purpose: a program on somebody's laptop must not be
       // able to take over the name of a built-in or MCP-set tool the
       // conversation already relies on, so it yields the name on collision.
+      // Names are planned over all active servers at once: a server sharing a
+      // tool name with anything else exposes all its tools prefixed, so the
+      // plain name never depends on which server happened to load first.
       if (localMCPAvailable) {
+        const reachable: { server: LocalMCPServer; tools: LocalMCPTool[] }[] = [];
         for (const server of activeLocalServers) {
           try {
-            const tools = await discoverLocalTools(server);
-            if (version !== toolDiscoveryVersion) return;
-            for (const tool of tools) {
-              const exposed = localMCPToolName(tool.name, server.name, name => !!newSourceMap[name]);
-              const description = `${tool.description ?? ''}${tool.description ? ' ' : ''}(runs on ${server.name}, your machine)`.trim();
-              const parameters = tool.inputSchema || { type: 'object', properties: {} };
-              newSourceMap[exposed] = { type: 'local', localServerId: server.id, localToolName: tool.name, description, parameters };
-              // In MCP code mode local servers sit behind code_execute like
-              // MCP sets; the script reaches them through this page.
-              if (selections.mcp_code_mode) {
-                hiddenMCPTools.push({ type: 'function', function: { name: exposed, description, parameters } });
-                continue;
-              }
-              newTools.push({ type: 'function', function: { name: exposed, description, parameters } });
-            }
+            reachable.push({ server, tools: await discoverLocalTools(server) });
           } catch {
             // discoverLocalTools records the reason on localStatus; a local
             // server being unreachable must not empty the tool list.
+          }
+          if (version !== toolDiscoveryVersion) return;
+        }
+        const plan = planLocalMCPToolNames(
+          reachable.map(({ server, tools }) => ({ key: server.id, name: server.name, tools: tools.map(t => t.name) })),
+          name => !!newSourceMap[name],
+        );
+        for (const { server, tools } of reachable) {
+          for (const tool of tools) {
+            const exposed = plan.get(server.id)?.get(tool.name) ?? tool.name;
+            const description = `${tool.description ?? ''}${tool.description ? ' ' : ''}(runs on ${server.name}, your machine)`.trim();
+            const parameters = tool.inputSchema || { type: 'object', properties: {} };
+            newSourceMap[exposed] = { type: 'local', localServerId: server.id, localToolName: tool.name, description, parameters };
+            // In MCP code mode local servers sit behind code_execute like
+            // MCP sets; the script reaches them through this page.
+            if (selections.mcp_code_mode) {
+              hiddenMCPTools.push({ type: 'function', function: { name: exposed, description, parameters } });
+              continue;
+            }
+            newTools.push({ type: 'function', function: { name: exposed, description, parameters } });
           }
         }
       }
@@ -3476,24 +3495,32 @@
       //
       // Last for the same reason local MCP is late: an extension must not be
       // able to take over the name of a tool the conversation already relies
-      // on, so it yields the name on collision.
+      // on, so it yields the name on collision. Names are planned over all
+      // approved extensions at once, like local servers.
       if (extensionsAvailable && webConnectionEnabled) {
+        const reachable: { ext: ExtensionDescriptor; tools: ExtensionTool[] }[] = [];
         for (const ext of extensions) {
           if (!extensionApprovedIds.includes(ext.id)) continue;
           if (!ext.capabilities.includes(CAPABILITY_TOOLS)) continue;
           try {
-            const tools = await discoverExtensionTools(ext);
-            if (version !== toolDiscoveryVersion) return;
-            for (const tool of tools) {
-              const exposed = localMCPToolName(tool.name, ext.name, name => !!newSourceMap[name]);
-              const description = `${tool.description}${tool.description ? ' ' : ''}(runs in ${ext.name}, your browser)`.trim();
-              const parameters = tool.inputSchema || { type: 'object', properties: {} };
-              newTools.push({ type: 'function', function: { name: exposed, description, parameters } });
-              newSourceMap[exposed] = { type: 'extension', extensionId: ext.id, extensionToolName: tool.name, description, parameters };
-            }
+            reachable.push({ ext, tools: await discoverExtensionTools(ext) });
           } catch {
             // discoverExtensionTools records the reason on extensionStatus; an
             // extension that stopped answering must not empty the tool list.
+          }
+          if (version !== toolDiscoveryVersion) return;
+        }
+        const plan = planLocalMCPToolNames(
+          reachable.map(({ ext, tools }) => ({ key: ext.id, name: ext.name, tools: tools.map(t => t.name) })),
+          name => !!newSourceMap[name],
+        );
+        for (const { ext, tools } of reachable) {
+          for (const tool of tools) {
+            const exposed = plan.get(ext.id)?.get(tool.name) ?? tool.name;
+            const description = `${tool.description}${tool.description ? ' ' : ''}(runs in ${ext.name}, your browser)`.trim();
+            const parameters = tool.inputSchema || { type: 'object', properties: {} };
+            newTools.push({ type: 'function', function: { name: exposed, description, parameters } });
+            newSourceMap[exposed] = { type: 'extension', extensionId: ext.id, extensionToolName: tool.name, description, parameters };
           }
         }
       }
@@ -3538,7 +3565,7 @@
       skill: (_, args) => executeSkillTool(tc, args, turn),
       mcpset: async (source, args) => {
         if (!source.mcpSetName) return 'Error: MCP set is missing';
-        const res = await callMCPSetTool(source.mcpSetName, tc.function.name, args, turn.controller.signal);
+        const res = await callMCPSetTool(source.mcpSetName, source.mcpToolName || tc.function.name, args, turn.controller.signal);
         turnLifecycle.assert(turn);
         const text = res.content?.map(c => c.text).join('\n') ?? '';
         // generate_image (and other media tools) reached through an MCP set
@@ -3564,8 +3591,8 @@
             list: signal => listClientToolCalls(clientId, 20, signal),
             run: async call => {
               const source = turn.sources[call.name];
-              if (source?.type === 'local') return executeLocalTool(source, call.name, call.arguments ?? {}, turn);
-              if (source?.type === 'extension') return executeExtensionTool(source, call.name, call.arguments ?? {}, turn);
+              if (source?.type === 'local') return executeLocalTool(source, call.name, call.arguments ?? {}, turn, true);
+              if (source?.type === 'extension') return executeExtensionTool(source, call.name, call.arguments ?? {}, turn, true);
               return `Error: ${call.name} is not a browser tool of this chat`;
             },
             answer: answerClientToolCall,
@@ -4091,14 +4118,17 @@
    *
    * The result is bounded here because Chats is not governed by loopgov — that
    * governs the three server-side loops — so nothing else would stop a local
-   * tool from filling the context window.
+   * tool from filling the context window. For a code_execute script
+   * (`forScript`) it is not clipped but refused past the script limit, since
+   * a clipped JSON document reads as a broken string, and structuredContent
+   * is preferred over the text blocks. A result flagged isError is a failure.
    *
    * The call is reported to Traces as a client-asserted observation. Without
    * it a conversation's trace shows its generations with the tool steps
    * between them missing, which reads as an unexplained gap rather than an
    * absence.
    */
-  async function executeLocalTool(source: ToolSource, exposedName: string, args: Record<string, any>, turn: TurnContext): Promise<string> {
+  async function executeLocalTool(source: ToolSource, exposedName: string, args: Record<string, any>, turn: TurnContext, forScript = false): Promise<string> {
     const server = localServers.find(s => s.id === source.localServerId);
     if (!server) return `Error: local MCP server is no longer configured`;
     // Re-checked every call: the switch may have been turned off mid-turn.
@@ -4113,7 +4143,18 @@
     let failure = '';
     try {
       const client = await localClientFor(server, turn.controller.signal);
-      output = clipLocalToolResult(await client.callTool(remoteName, args));
+      const result = await client.callTool(remoteName, args);
+      const text = localToolResultText(result, forScript);
+      const tooLarge = forScript ? scriptToolResultProblem(text) : '';
+      if (result.isError) {
+        status = 'error';
+        failure = clipLocalToolResult(text || `${remoteName} reported an error`);
+      } else if (tooLarge) {
+        status = 'error';
+        failure = tooLarge;
+      } else {
+        output = forScript ? text : clipLocalToolResult(text);
+      }
     } catch (e: any) {
       status = 'error';
       failure = [e?.message, e?.hint].filter(Boolean).join(' — ') || 'local tool call failed';
@@ -4148,7 +4189,7 @@
    * gap rather than an absence. The extension is named in the observation
    * because the work did not happen in this process.
    */
-  async function executeExtensionTool(source: ToolSource, exposedName: string, args: Record<string, any>, turn: TurnContext): Promise<string> {
+  async function executeExtensionTool(source: ToolSource, exposedName: string, args: Record<string, any>, turn: TurnContext, forScript = false): Promise<string> {
     const ext = extensions.find(e => e.id === source.extensionId);
     if (!ext) return `Error: that browser extension is no longer connected`;
     // Re-checked every call: the switch may have been turned off mid-turn.
@@ -4164,7 +4205,15 @@
     let output = '';
     let failure = '';
     try {
-      output = clipLocalToolResult(await bridge.callTool(ext.id, remoteName, args, turn.controller.signal));
+      const text = await bridge.callTool(ext.id, remoteName, args, turn.controller.signal);
+      // Scripts get the whole result or an error, never a clipped one.
+      const tooLarge = forScript ? scriptToolResultProblem(text) : '';
+      if (tooLarge) {
+        status = 'error';
+        failure = tooLarge;
+      } else {
+        output = forScript ? text : clipLocalToolResult(text);
+      }
     } catch (e: any) {
       status = 'error';
       failure = e?.message || 'the extension did not complete the call';

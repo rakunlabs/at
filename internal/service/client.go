@@ -587,7 +587,7 @@ func (c *HTTPMCPClient) callTool(ctx context.Context, name string, arguments map
 		return "", fmt.Errorf("failed to parse tool result: %w", err)
 	}
 
-	return toolResultText(ctx, result), nil
+	return toolCallResult(ctx, result)
 }
 
 // postServerResponse sends the answer to a server-initiated request. Per

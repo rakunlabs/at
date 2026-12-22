@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/rakunlabs/at/internal/service"
-	"github.com/rakunlabs/at/internal/service/agentloop"
 	"github.com/rakunlabs/at/internal/service/workflow"
 )
 
@@ -43,8 +42,8 @@ type codeModeSources struct {
 	workflowID    func(string) string
 	mcpSetToolMap map[string]string
 	spaceTools    map[string]*service.CodeModeToolset
-	mcpToolNames  map[string]bool
-	mcpClients    []service.MCPClient
+	mcpToolNames  map[string]service.MCPClient
+	remoteName    func(string) string
 	toolTimeout   time.Duration
 }
 
@@ -100,11 +99,11 @@ func codeModeProvider(src codeModeSources) service.CodeModeProvider {
 				}
 				return reg.WorkflowExecutor(ctx, wf, args)
 			case src.mcpSetToolMap[name] != "":
-				return reg.MCPSetToolCaller(ctx, src.mcpSetToolMap[name], name, args)
+				return reg.MCPSetToolCaller(ctx, src.mcpSetToolMap[name], src.remoteName(name), args)
 			case src.spaceTools[name] != nil:
 				return src.spaceTools[name].Call(ctx, name, args)
-			case src.mcpToolNames[name]:
-				return agentloop.CallMCPTool(ctx, src.mcpClients, name, args)
+			case src.mcpToolNames[name] != nil:
+				return src.mcpToolNames[name].CallTool(ctx, src.remoteName(name), args)
 			}
 			return "", fmt.Errorf("unknown tool %q", name)
 		}

@@ -83,7 +83,7 @@ func (s *Server) gatewayMCPRuntime(ctx context.Context, srv *service.MCPServer) 
 				imageConfig = srv.Config.ImageGeneration
 				tool = generateImageToolForConfig(tool, imageConfig)
 			}
-			runtime.addTool(tool, "scoped MCP set", func(ctx context.Context, args map[string]any) (string, error) {
+			runtime.addServerTool(tool, fmt.Sprintf("scoped MCP set %q", name), name, func(ctx context.Context, args map[string]any) (string, error) {
 				if err := workflow.AuthorizeMCPSetTool(ctx, name, tool.Name); err != nil {
 					return "", err
 				}

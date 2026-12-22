@@ -1,0 +1,220 @@
+{
+  "plans": [
+    {
+      "groups": [
+        {
+          "Key": "lake",
+          "Label": "lake",
+          "Tools": [
+            "dataport_query"
+          ]
+        },
+        {
+          "Key": "warehouse",
+          "Label": "warehouse",
+          "Tools": [
+            "dataport_query",
+            "set_only"
+          ]
+        }
+      ],
+      "name": "two sets share a tool",
+      "want": {
+        "Names": {
+          "lake": {
+            "dataport_query": "lake__dataport_query"
+          },
+          "warehouse": {
+            "dataport_query": "warehouse__dataport_query",
+            "set_only": "set_only"
+          }
+        },
+        "Prefixes": {
+          "lake": "lake",
+          "warehouse": "warehouse"
+        },
+        "Shared": {
+          "dataport_query": [
+            "lake__dataport_query",
+            "warehouse__dataport_query"
+          ]
+        }
+      }
+    },
+    {
+      "groups": [
+        {
+          "Key": "a",
+          "Label": "dataport",
+          "Tools": [
+            "q"
+          ]
+        },
+        {
+          "Key": "b",
+          "Label": "dataport",
+          "Tools": [
+            "q"
+          ]
+        }
+      ],
+      "name": "same label is numbered",
+      "want": {
+        "Names": {
+          "a": {
+            "q": "dataport__q"
+          },
+          "b": {
+            "q": "dataport2__q"
+          }
+        },
+        "Prefixes": {
+          "a": "dataport",
+          "b": "dataport2"
+        },
+        "Shared": {
+          "q": [
+            "dataport__q",
+            "dataport2__q"
+          ]
+        }
+      }
+    },
+    {
+      "groups": [
+        {
+          "Key": "k",
+          "Label": "a",
+          "Tools": [
+            "a__b"
+          ]
+        },
+        {
+          "Key": "l",
+          "Label": "a",
+          "Tools": [
+            "b",
+            "x"
+          ]
+        },
+        {
+          "Key": "m",
+          "Label": "z",
+          "Tools": [
+            "b"
+          ]
+        }
+      ],
+      "name": "qualified name never takes a plain one",
+      "want": {
+        "Names": {
+          "k": {
+            "a__b": "a__b"
+          },
+          "l": {
+            "b": "a2__b",
+            "x": "x"
+          },
+          "m": {
+            "b": "z__b"
+          }
+        },
+        "Prefixes": {
+          "k": "a",
+          "l": "a2",
+          "m": "z"
+        },
+        "Shared": {
+          "b": [
+            "a2__b",
+            "z__b"
+          ]
+        }
+      }
+    },
+    {
+      "groups": [
+        {
+          "Key": "",
+          "Label": "",
+          "Local": true,
+          "Tools": [
+            "search"
+          ]
+        },
+        {
+          "Key": "up",
+          "Label": "search.example",
+          "Tools": [
+            "search",
+            "other"
+          ]
+        }
+      ],
+      "name": "local tool keeps its name",
+      "want": {
+        "Names": {
+          "": {
+            "search": "search"
+          },
+          "up": {
+            "other": "other",
+            "search": "search_example__search"
+          }
+        },
+        "Prefixes": {
+          "up": "search_example"
+        },
+        "Shared": {}
+      }
+    }
+  ],
+  "prefixes": [
+    {
+      "label": " My  Dataport (prod)! ",
+      "want": "my_dataport_prod"
+    },
+    {
+      "label": "dataport-prod.example:8080",
+      "want": "dataport-prod_example_8080"
+    },
+    {
+      "label": "Ünïcode Sèt",
+      "want": "n_code_s_t"
+    },
+    {
+      "label": "___",
+      "want": "mcp"
+    },
+    {
+      "label": "",
+      "want": "mcp"
+    },
+    {
+      "label": "a-really-long-set-name-that-keeps-going-and-going",
+      "want": "a-really-long-set-name-that-keep"
+    }
+  ],
+  "qualified": [
+    {
+      "prefix": "warehouse",
+      "tool": "dataport_query",
+      "want": "warehouse__dataport_query"
+    },
+    {
+      "prefix": "lake",
+      "tool": "query.run",
+      "want": "lake__query_run_a5673277"
+    },
+    {
+      "prefix": "a-very-long-server-prefix-that-goes-on",
+      "tool": "and_an_even_longer_tool_name_that_overflows",
+      "want": "a-very-long-server-prefix-that-goes-on__and_an_even_lon_e62fa791"
+    },
+    {
+      "prefix": "x",
+      "tool": "résumé",
+      "want": "x__r_sum__c6bc997b"
+    }
+  ]
+}

@@ -13,6 +13,13 @@ export interface LocalMCPTool {
   inputSchema?: Record<string, unknown>;
 }
 
+/** A tools/call result: its text blocks, the error flag and structuredContent when sent. */
+export interface LocalMCPToolResult {
+  text: string;
+  isError: boolean;
+  structured?: unknown;
+}
+
 export type LocalMCPFailure = 'unreachable' | 'blocked' | 'protocol' | 'tool';
 
 /**
@@ -121,7 +128,7 @@ export class LocalMCPClient {
     return Array.isArray(tools) ? tools : [];
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<string> {
+  async callTool(name: string, args: Record<string, unknown>): Promise<LocalMCPToolResult> {
     await this.initialize();
     const result = await this.request({
       jsonrpc: '2.0',
@@ -129,13 +136,18 @@ export class LocalMCPClient {
       method: 'tools/call',
       params: { name, arguments: args ?? {} },
     });
-    const content = (result as { content?: Array<{ type?: string; text?: string }> } | null)?.content;
-    if (!Array.isArray(content)) return '';
+    const body = result as { content?: Array<{ type?: string; text?: string }>; isError?: boolean; structuredContent?: unknown } | null;
+    const content = body?.content;
+    const text = Array.isArray(content)
+      ? content
+        .map(part => (typeof part?.text === 'string' ? part.text : ''))
+        .filter(Boolean)
+        .join('\n')
+      : '';
+    const out: LocalMCPToolResult = { text, isError: body?.isError === true };
+    if (body?.structuredContent !== undefined && body.structuredContent !== null) out.structured = body.structuredContent;
 
-    return content
-      .map(part => (typeof part?.text === 'string' ? part.text : ''))
-      .filter(Boolean)
-      .join('\n');
+    return out;
   }
 
   private async request(body: RPCRequest): Promise<unknown> {

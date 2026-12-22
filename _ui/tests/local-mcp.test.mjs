@@ -45,9 +45,59 @@ test('any http(s) endpoint is accepted', () => {
 test('a local tool never displaces an existing tool name', () => {
   const taken = new Set(['search', 'laptop__search']);
   const has = name => taken.has(name);
-  assert.equal(helper.localMCPToolName('notes', 'laptop', has), 'notes');
-  assert.equal(helper.localMCPToolName('search', 'laptop', has), 'laptop2__search');
-  assert.equal(helper.localMCPToolName('search', 'My Desk!', has), 'my_desk__search');
+  const plan = helper.planLocalMCPToolNames([
+    { key: 'a', name: 'laptop', tools: ['search', 'notes'] },
+    { key: 'b', name: 'desk', tools: ['todo'] },
+    { key: 'c', name: 'My Desk!', tools: ['search'] },
+  ], has);
+  // A server sharing any name is prefixed for all its tools, numbered past a taken prefix.
+  assert.deepEqual([...plan.get('a')], [['search', 'laptop2__search'], ['notes', 'laptop2__notes']]);
+  assert.deepEqual([...plan.get('b')], [['todo', 'todo']]);
+  assert.deepEqual([...plan.get('c')], [['search', 'my_desk__search']]);
+});
+
+test('servers sharing a tool name are all prefixed, whatever their order', () => {
+  const sources = [
+    { key: 'p', name: 'dataport-prod', tools: ['dataport_query', 'dataport_tables'] },
+    { key: 's', name: 'dataport-staging', tools: ['dataport_query', 'dataport_tables'] },
+    { key: 'n', name: 'notes', tools: ['note_read'] },
+  ];
+  for (const order of [sources, [...sources].reverse()]) {
+    const plan = helper.planLocalMCPToolNames(order, () => false);
+    assert.equal(plan.get('p').get('dataport_query'), 'dataport-prod__dataport_query');
+    assert.equal(plan.get('s').get('dataport_query'), 'dataport-staging__dataport_query');
+    assert.equal(plan.get('s').get('dataport_tables'), 'dataport-staging__dataport_tables');
+    assert.equal(plan.get('n').get('note_read'), 'note_read');
+  }
+
+  // Same display name: one prefix per server, numbered, never shared.
+  const twins = helper.planLocalMCPToolNames([
+    { key: 'x', name: 'dataport', tools: ['q'] },
+    { key: 'y', name: 'dataport', tools: ['q'] },
+  ], () => false);
+  assert.deepEqual([twins.get('x').get('q'), twins.get('y').get('q')], ['dataport__q', 'dataport2__q']);
+
+  // A plain name another server keeps is not reused as a prefixed name.
+  const nested = helper.planLocalMCPToolNames([
+    { key: 'k', name: 'a', tools: ['a__b'] },
+    { key: 'l', name: 'a', tools: ['b', 'x'] },
+  ], name => name === 'x');
+  assert.equal(nested.get('k').get('a__b'), 'a__b');
+  assert.equal(nested.get('l').get('b'), 'a2__b');
+});
+
+test('scripts get structuredContent and an over-limit error instead of a clipped result', () => {
+  const result = { text: 'rows: 1', isError: false, structured: { rows: [1] } };
+  assert.equal(helper.localToolResultText(result, true), '{"rows":[1]}');
+  assert.equal(helper.localToolResultText(result, false), 'rows: 1');
+  assert.equal(helper.localToolResultText({ ...result, isError: true }, true), 'rows: 1');
+  assert.equal(helper.localToolResultText({ text: 't', isError: false }, true), 't');
+
+  assert.equal(helper.SCRIPT_TOOL_RESULT_MAX, 256 * 1024);
+  assert.equal(helper.scriptToolResultProblem('x'.repeat(helper.SCRIPT_TOOL_RESULT_MAX)), '');
+  assert.match(helper.scriptToolResultProblem('x'.repeat(helper.SCRIPT_TOOL_RESULT_MAX + 1)), /262145 bytes, over the 262144-byte limit for scripts; ask for less/);
+  // Bytes, as the server counts them.
+  assert.notEqual(helper.scriptToolResultProblem('é'.repeat(helper.SCRIPT_TOOL_RESULT_MAX / 2 + 1)), '');
 });
 
 test('results are bounded with a notice that names the original size', () => {
@@ -120,7 +170,7 @@ test('the configured path is dialled and JSON results are read', async () => {
   const c = new client.LocalMCPClient('http://127.0.0.1:3000/mcp/api', { fetchImpl, headers: { Authorization: 'Bearer x' } });
   const tools = await c.listTools();
   assert.deepEqual(tools.map(t => t.name), ['t1']);
-  assert.equal(await c.callTool('t1', {}), 'done');
+  assert.deepEqual(await c.callTool('t1', {}), { text: 'done', isError: false });
 
   assert.ok(seen.every(s => s.url === 'http://127.0.0.1:3000/mcp/api'), 'the configured path must not be rewritten');
   assert.equal(seen[0].headers.Authorization, 'Bearer x');
@@ -245,4 +295,25 @@ test('a cancelled turn aborts the call', async () => {
   const pending = c.listTools();
   controller.abort();
   await assert.rejects(() => pending, err => err.message === 'cancelled');
+});
+
+test('a tool result keeps isError and structuredContent', async () => {
+  const fetchImpl = async (url, init) => {
+    const req = JSON.parse(init.body);
+    if (req.method === 'initialize') {
+      return stubResponse({ body: rpc(req.id, {}), headers: { 'Content-Type': 'application/json' } });
+    }
+    if (req.method === 'tools/call' && req.params.name === 'bad') {
+      return stubResponse({ body: rpc(req.id, { isError: true, content: [{ type: 'text', text: 'relation does not exist' }] }), headers: { 'Content-Type': 'application/json' } });
+    }
+    if (req.method === 'tools/call') {
+      return stubResponse({ body: rpc(req.id, { content: [{ type: 'text', text: '1 row' }], structuredContent: { rows: [[1]] } }), headers: { 'Content-Type': 'application/json' } });
+    }
+
+    return stubResponse({ status: 202 });
+  };
+
+  const c = new client.LocalMCPClient('http://127.0.0.1:3000/mcp', { fetchImpl });
+  assert.deepEqual(await c.callTool('bad', {}), { text: 'relation does not exist', isError: true });
+  assert.deepEqual(await c.callTool('good', {}), { text: '1 row', isError: false, structured: { rows: [[1]] } });
 });

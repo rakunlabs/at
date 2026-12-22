@@ -238,10 +238,14 @@ func contentBlockIDs(content any, blockType string) []string {
 }
 
 // CallMCPTool dispatches a tool call to the first MCP client that answers it.
-// A failing client is skipped rather than ending the search.
+// A failing client is skipped rather than ending the search; a tool that ran
+// and reported failure (service.ToolResultError) ends it.
 func CallMCPTool(ctx context.Context, clients []service.MCPClient, name string, args map[string]any) (string, error) {
 	for _, c := range clients {
 		result, err := c.CallTool(ctx, name, args)
+		if service.IsToolResultError(err) {
+			return "", err
+		}
 		if err != nil {
 			continue
 		}

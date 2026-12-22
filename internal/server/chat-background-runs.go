@@ -1303,7 +1303,7 @@ func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, 
 	switch source.kind {
 	case "mcp":
 		if source.setName != "" {
-			if err := workflow.AuthorizeMCPSetTool(ctx, source.setName, call.Name); err != nil {
+			if err := workflow.AuthorizeMCPSetTool(ctx, source.setName, c.mcp.RemoteName(call.Name)); err != nil {
 				return "", err
 			}
 			return c.mcp.Call(ctx, call.Name, args, chatRunToolTimeout)

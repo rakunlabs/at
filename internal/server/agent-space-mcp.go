@@ -40,8 +40,10 @@ func (m *agentMCPTools) addSpaceTools(ctx context.Context, refs []string) {
 	}
 	m.spaceTools = make(map[string]*service.CodeModeToolset)
 	for _, tool := range set.Tools {
-		if !m.Owns(tool.Name) && m.add(tool) {
-			m.spaceTools[tool.Name] = set
+		if m.Owns(tool.Name) || (m.accept != nil && !m.accept(tool)) {
+			continue
 		}
+		m.tools = append(m.tools, tool)
+		m.spaceTools[tool.Name] = set
 	}
 }

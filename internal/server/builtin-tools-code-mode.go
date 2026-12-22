@@ -168,7 +168,7 @@ func (s *Server) codeModeProvider(mcp *agentMCPTools, builtins []service.Tool, e
 				return "", fmt.Errorf("unknown tool %q", name)
 			}
 			if setName, ok := mcp.SetName(name); ok {
-				if err := workflow.AuthorizeMCPSetTool(ctx, setName, name); err != nil {
+				if err := workflow.AuthorizeMCPSetTool(ctx, setName, mcp.RemoteName(name)); err != nil {
 					return "", err
 				}
 				return mcp.Call(ctx, name, args, 0)
@@ -592,9 +592,10 @@ func (s *Server) codeModeServerSelectionProvider(selection codeModeSelection) se
 				builtins = append(builtins, service.Tool{Name: def.Name, Description: def.Description, InputSchema: def.InputSchema})
 			}
 		}
+		// Each set as one source, named as the page names it.
 		mcp := s.newAgentMCPTools("code_execute", nil)
 		if len(selection.MCPSets) > 0 {
-			mcp.Connect(ctx, selection.MCPSets, nil)
+			mcp.ConnectSets(ctx, selection.MCPSets)
 		}
 		toolset, _, err := s.codeModeProvider(mcp, builtins, codeModeExcludedByName(), 0)(ctx)
 		return toolset, mcp.Close, err

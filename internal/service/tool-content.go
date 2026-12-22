@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 )
@@ -52,6 +53,38 @@ func (c *ToolContentCollector) Content() []ToolContent {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]ToolContent(nil), c.content...)
+}
+
+// ToolResultError is a tool result the server flagged isError, returned as an
+// error to code_execute scripts (PreferStructuredResults) so the script's
+// call rejects instead of resolving to the failure text. Error is the
+// server's own text. Dispatchers that try several routes return it as is:
+// the tool ran and failed, so another route would not answer differently.
+type ToolResultError struct {
+	Text string
+}
+
+func (e *ToolResultError) Error() string {
+	if e.Text == "" {
+		return "the tool reported an error"
+	}
+	return e.Text
+}
+
+// IsToolResultError reports whether err carries a ToolResultError.
+func IsToolResultError(err error) bool {
+	var target *ToolResultError
+	return errors.As(err, &target)
+}
+
+// toolCallResult is what an MCP client returns for a tool result. A model
+// reads a failure's text as the result, as before; a script gets an error.
+func toolCallResult(ctx context.Context, result CallToolResult) (string, error) {
+	text := toolResultText(ctx, result)
+	if result.IsError && PreferStructuredResults(ctx) {
+		return "", &ToolResultError{Text: text}
+	}
+	return text, nil
 }
 
 // toolResultText joins the text blocks of an MCP tool result and hands any

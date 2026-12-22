@@ -262,3 +262,54 @@ func TestHTTPMCPClientCloseIsBounded(t *testing.T) {
 func itoa(n int) string {
 	return strconv.Itoa(n)
 }
+
+// A tool result flagged isError is an error for a code_execute script, so
+// its call rejects; a model keeps reading the text as the result.
+func TestHTTPMCPClientToolErrorResult(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req MCPRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + itoa(req.ID) + `,"result":{"protocolVersion":"2025-03-26","serverInfo":{"name":"t","version":"1"}}}`))
+		case "tools/call":
+			var params CallToolParams
+			raw, _ := json.Marshal(req.Params)
+			_ = json.Unmarshal(raw, &params)
+			if params.Name == "ok" {
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + itoa(req.ID) + `,"result":{"content":[{"type":"text","text":"1 row"}],"structuredContent":{"rows":[[1]]}}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + itoa(req.ID) + `,"result":{"isError":true,"content":[{"type":"text","text":"relation \"x\" does not exist"}],"structuredContent":{"code":"42P01"}}}`))
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewHTTPMCPClient(context.Background(), srv.URL)
+	if err != nil {
+		t.Fatalf("NewHTTPMCPClient: %v", err)
+	}
+	defer client.Close() //nolint:errcheck
+
+	got, err := client.CallTool(context.Background(), "query", nil)
+	if err != nil || got != `relation "x" does not exist` {
+		t.Fatalf("model call = %q, %v; want the error text as the result", got, err)
+	}
+
+	script := ContextPreferStructuredResults(context.Background())
+	got, err = client.CallTool(script, "query", nil)
+	var toolErr *ToolResultError
+	if !errors.As(err, &toolErr) || err.Error() != `relation "x" does not exist` || got != "" {
+		t.Fatalf("script call = %q, %v; want a ToolResultError with the text", got, err)
+	}
+
+	if got, err := client.CallTool(script, "ok", nil); err != nil || got != `{"rows":[[1]]}` {
+		t.Fatalf("script ok call = %q, %v", got, err)
+	}
+}

@@ -1509,7 +1509,7 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 				result, callErr = skillRuntime.HandleReadSkillResource(tc.Arguments)
 			} else if setName, ok := mcpTools.SetName(tc.Name); ok {
 				// Direct MCPSet tool — no HTTP round-trip.
-				callErr = workflow.AuthorizeMCPSetTool(ctx, setName, tc.Name)
+				callErr = workflow.AuthorizeMCPSetTool(ctx, setName, mcpTools.RemoteName(tc.Name))
 				if callErr == nil {
 					result, callErr = mcpTools.Call(ctx, tc.Name, tc.Arguments, toolTimeout)
 				}

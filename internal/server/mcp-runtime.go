@@ -19,8 +19,12 @@ type mcpToolRoute struct {
 	id       int
 	priority int
 	source   string
-	tool     service.Tool
-	call     mcpToolCall
+	// group is the server the route belongs to ("" for tools the
+	// configuration defines itself). Routes of one group with the same
+	// name fail over to each other; distinct groups never share a name.
+	group string
+	tool  service.Tool
+	call  mcpToolCall
 }
 
 type mcpDiscoveredTool struct {
@@ -31,6 +35,8 @@ type mcpDiscoveredTool struct {
 type mcpLazySource struct {
 	priority int
 	source   string
+	// group identifies the server; it defaults to source.
+	group    string
 	discover func(context.Context) ([]mcpDiscoveredTool, error)
 	done     bool
 }
@@ -43,7 +49,9 @@ type mcpClientLease struct {
 }
 
 type mcpRuntime struct {
-	routes      map[string][]mcpToolRoute
+	routes map[string][]mcpToolRoute
+	// labels names each group for its tool prefix.
+	labels      map[string]string
 	sources     []*mcpLazySource
 	diagnostics []error
 	owned       []service.MCPClient
@@ -55,11 +63,20 @@ type mcpRuntime struct {
 }
 
 func newMCPRuntime() *mcpRuntime {
-	return &mcpRuntime{routes: make(map[string][]mcpToolRoute)}
+	return &mcpRuntime{routes: make(map[string][]mcpToolRoute), labels: map[string]string{}}
 }
 
+// addTool registers a tool the configuration defines (inline, HTTP,
+// builtin, workflow). These keep their plain names.
 func (r *mcpRuntime) addTool(tool service.Tool, source string, call mcpToolCall) {
-	r.addToolAt(r.reserveOrder(), tool, source, call)
+	r.addRoute(r.reserveOrder(), tool, source, "", call)
+}
+
+// addServerTool registers a tool served by a server named label (an MCP
+// set, an upstream); a name another server also serves is qualified.
+func (r *mcpRuntime) addServerTool(tool service.Tool, source, label string, call mcpToolCall) {
+	r.labels[source] = label
+	r.addRoute(r.reserveOrder(), tool, source, source, call)
 }
 
 func (r *mcpRuntime) reserveOrder() int {
@@ -68,11 +85,12 @@ func (r *mcpRuntime) reserveOrder() int {
 	return order
 }
 
-func (r *mcpRuntime) addToolAt(priority int, tool service.Tool, source string, call mcpToolCall) {
+func (r *mcpRuntime) addRoute(priority int, tool service.Tool, source, group string, call mcpToolCall) {
 	route := mcpToolRoute{
 		id:       r.nextRouteID,
 		priority: priority,
 		source:   source,
+		group:    group,
 		tool:     tool,
 		call:     call,
 	}
@@ -85,15 +103,17 @@ func (r *mcpRuntime) addToolAt(priority int, tool service.Tool, source string, c
 		}
 		return left.priority < right.priority
 	})
-	if len(r.routes[tool.Name]) > 1 {
-		slog.Warn("duplicate MCP tool route registered", "tool", tool.Name, "source", source)
-	}
 }
 
 func (r *mcpRuntime) addSource(source string, discover func(context.Context) ([]mcpDiscoveredTool, error)) {
+	r.addSourceIn(source, source, discover)
+}
+
+func (r *mcpRuntime) addSourceIn(source, group string, discover func(context.Context) ([]mcpDiscoveredTool, error)) {
 	r.sources = append(r.sources, &mcpLazySource{
 		priority: r.reserveOrder(),
 		source:   source,
+		group:    group,
 		discover: discover,
 	})
 }
@@ -106,12 +126,16 @@ func (r *mcpRuntime) addClient(ctx context.Context, lease mcpClientLease, source
 		return
 	}
 	for _, tool := range tools {
-		r.addToolAt(priority, tool.tool, source, tool.call)
+		r.addRoute(priority, tool.tool, source, source, tool.call)
 	}
 }
 
 func (r *mcpRuntime) addClientSource(source string, acquire func(context.Context) (mcpClientLease, error)) {
-	r.addSource(source, func(ctx context.Context) ([]mcpDiscoveredTool, error) {
+	r.addClientSourceIn(source, source, acquire)
+}
+
+func (r *mcpRuntime) addClientSourceIn(source, group string, acquire func(context.Context) (mcpClientLease, error)) {
+	r.addSourceIn(source, group, func(ctx context.Context) ([]mcpDiscoveredTool, error) {
 		lease, err := acquire(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("connect to %s: %w", source, err)
@@ -137,6 +161,10 @@ func (r *mcpRuntime) discoverClient(ctx context.Context, lease mcpClientLease, s
 		tool := tool
 		discovered = append(discovered, mcpDiscoveredTool{tool: tool, call: func(ctx context.Context, args map[string]any) (string, error) {
 			result, err := client.CallTool(ctx, tool.Name, args)
+			if service.IsToolResultError(err) {
+				// The server's own message, unprefixed, is what a script shows.
+				return "", err
+			}
 			if err != nil {
 				return "", fmt.Errorf("call %s tool %q: %w", source, tool.Name, err)
 			}
@@ -153,7 +181,8 @@ func (r *mcpRuntime) addDiagnostic(err error) {
 	}
 }
 
-func (r *mcpRuntime) Tools() []service.Tool {
+// sortedRoutes returns every route in precedence order.
+func (r *mcpRuntime) sortedRoutes() []mcpToolRoute {
 	var routes []mcpToolRoute
 	for _, namedRoutes := range r.routes {
 		routes = append(routes, namedRoutes...)
@@ -164,15 +193,96 @@ func (r *mcpRuntime) Tools() []service.Tool {
 		}
 		return routes[i].priority < routes[j].priority
 	})
+	return routes
+}
 
-	tools := make([]service.Tool, 0, len(routes))
-	seen := make(map[string]bool)
+// mcpExposed is the naming of the routes known so far.
+type mcpExposed struct {
+	names  []string                  // exposed names in precedence order
+	routes map[string][]mcpToolRoute // exposed name → routes in precedence order
+	// aliases keeps every server tool callable as prefix__tool even while
+	// its plain name is not shared, so a qualified name a client listed
+	// still works when the other server is unreachable at call time.
+	aliases map[string][]mcpToolRoute
+	// shared lists the qualified names behind a plain name several servers serve.
+	shared map[string][]string
+}
+
+func (e mcpExposed) lookup(name string) []mcpToolRoute {
+	if routes := e.routes[name]; len(routes) > 0 {
+		return routes
+	}
+	return e.aliases[name]
+}
+
+// exposedRoutes names the routes known so far. Groups are planned in
+// configuration order, including sources not (or not successfully)
+// discovered, so prefixes do not shift with discovery order or outages.
+func (r *mcpRuntime) exposedRoutes() mcpExposed {
+	routes := r.sortedRoutes()
+	type keyed struct {
+		priority int
+		group    mcpNameGroup
+	}
+	var ordered []keyed
+	index := map[string]int{}
+	seen := map[[2]string]bool{}
 	for _, route := range routes {
-		if seen[route.tool.Name] {
-			continue
+		i, ok := index[route.group]
+		if !ok {
+			i = len(ordered)
+			index[route.group] = i
+			ordered = append(ordered, keyed{priority: route.priority, group: mcpNameGroup{Key: route.group, Label: r.groupLabel(route.group), Local: route.group == ""}})
 		}
-		seen[route.tool.Name] = true
-		tools = append(tools, route.tool)
+		if key := [2]string{route.group, route.tool.Name}; !seen[key] {
+			seen[key] = true
+			ordered[i].group.Tools = append(ordered[i].group.Tools, route.tool.Name)
+		}
+	}
+	for _, source := range r.sources {
+		if _, ok := index[source.group]; !ok {
+			index[source.group] = len(ordered)
+			ordered = append(ordered, keyed{priority: source.priority, group: mcpNameGroup{Key: source.group, Label: r.groupLabel(source.group)}})
+		}
+	}
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].priority < ordered[j].priority })
+	groups := make([]mcpNameGroup, len(ordered))
+	for i, k := range ordered {
+		groups[i] = k.group
+	}
+	plan := planMCPToolNames(groups)
+
+	out := mcpExposed{routes: map[string][]mcpToolRoute{}, aliases: map[string][]mcpToolRoute{}, shared: plan.Shared}
+	for _, route := range routes {
+		name := plan.Names[route.group][route.tool.Name]
+		if _, ok := out.routes[name]; !ok {
+			out.names = append(out.names, name)
+		}
+		out.routes[name] = append(out.routes[name], route)
+		if prefix := plan.Prefixes[route.group]; prefix != "" && name == route.tool.Name {
+			alias := mcpQualifiedToolName(prefix, route.tool.Name)
+			out.aliases[alias] = append(out.aliases[alias], route)
+		}
+	}
+	return out
+}
+
+func (r *mcpRuntime) groupLabel(group string) string {
+	if label := r.labels[group]; label != "" {
+		return label
+	}
+	return mcpSourceLabel(group)
+}
+
+func (r *mcpRuntime) Tools() []service.Tool {
+	exposed := r.exposedRoutes()
+	tools := make([]service.Tool, 0, len(exposed.names))
+	seen := make(map[string]bool)
+	for _, name := range exposed.names {
+		seen[name] = true
+		tool := exposed.routes[name][0].tool
+		tool.Name = name
+		tools = append(tools, tool)
 	}
 	for _, tool := range r.features.Tools() {
 		if !seen[tool.Name] {
@@ -213,24 +323,29 @@ func (r *mcpRuntime) CallTool(ctx context.Context, name string, args map[string]
 			ctx = service.ContextWithCodeModeTools(ctx, r.codeModeProvider())
 		}
 	}
-	attempted := make(map[int]bool)
-	var callErrs []error
-	if result, ok := r.callKnownRoutes(ctx, name, args, attempted, &callErrs); ok {
-		return result, nil
+	// A configured tool keeps its plain name whatever the servers expose, so
+	// it is called without connecting them. Any other name depends on every
+	// server's tools, so all lazy sources are discovered first.
+	if routes := r.exposedRoutes().routes[name]; len(routes) == 0 || routes[0].group != "" {
+		for _, source := range r.sources {
+			if ctx.Err() != nil {
+				break
+			}
+			r.discoverSource(ctx, source)
+		}
 	}
+	exposed := r.exposedRoutes()
 
-	for _, source := range r.sources {
-		if ctx.Err() != nil {
-			break
-		}
-		r.discoverSource(ctx, source)
-		if result, ok := r.callKnownRoutes(ctx, name, args, attempted, &callErrs); ok {
-			return result, nil
-		}
+	var callErrs []error
+	if result, ok, err := callRoutes(ctx, exposed.lookup(name), args, &callErrs); ok {
+		return result, err
 	}
 
 	if len(callErrs) == 0 && ctx.Err() != nil {
 		return "", ctx.Err()
+	}
+	if alternatives := exposed.shared[name]; len(callErrs) == 0 && len(alternatives) > 0 {
+		return "", &mcpToolNotFoundError{name: name, alternatives: alternatives}
 	}
 	if len(callErrs) == 0 && r.features.Owns(name) {
 		return r.features.Call(ctx, name, args)
@@ -252,19 +367,22 @@ func (r *mcpRuntime) codeModeProvider() service.CodeModeProvider {
 	}
 }
 
-func (r *mcpRuntime) callKnownRoutes(ctx context.Context, name string, args map[string]any, attempted map[int]bool, callErrs *[]error) (string, bool) {
-	for _, route := range r.routes[name] {
-		if attempted[route.id] {
-			continue
-		}
-		attempted[route.id] = true
+// callRoutes tries one exposed name's routes (one server, or the configured
+// tools of that name) in order. ok reports a settled call: a result, or a
+// failure the tool itself reported, which another route would not answer
+// differently.
+func callRoutes(ctx context.Context, routes []mcpToolRoute, args map[string]any, callErrs *[]error) (string, bool, error) {
+	for _, route := range routes {
 		result, err := route.call(ctx, args)
 		if err == nil {
-			return result, true
+			return result, true, nil
+		}
+		if service.IsToolResultError(err) {
+			return "", true, err
 		}
 		*callErrs = append(*callErrs, fmt.Errorf("%s: %w", route.source, err))
 	}
-	return "", false
+	return "", false, nil
 }
 
 func (r *mcpRuntime) discoverSource(ctx context.Context, source *mcpLazySource) {
@@ -278,7 +396,7 @@ func (r *mcpRuntime) discoverSource(ctx context.Context, source *mcpLazySource) 
 		return
 	}
 	for _, tool := range tools {
-		r.addToolAt(source.priority, tool.tool, source.source, tool.call)
+		r.addRoute(source.priority, tool.tool, source.source, source.group, tool.call)
 	}
 }
 
@@ -330,9 +448,14 @@ func closeMCPRuntime(parent context.Context, runtime *mcpRuntime) {
 type mcpToolNotFoundError struct {
 	name        string
 	diagnostics []error
+	// alternatives are the qualified names of a plain name several servers serve.
+	alternatives []string
 }
 
 func (e *mcpToolNotFoundError) Error() string {
+	if len(e.alternatives) > 0 {
+		return fmt.Sprintf("unknown tool: %s is served by several MCP servers; call one of: %s", e.name, strings.Join(e.alternatives, ", "))
+	}
 	if len(e.diagnostics) == 0 {
 		return fmt.Sprintf("unknown tool: %s", e.name)
 	}
@@ -373,6 +496,7 @@ func (b *mcpRuntimeBuilder) buildGateway(ctx context.Context, srv *service.MCPSe
 	for _, setName := range srv.Servers {
 		setName := setName
 		source := fmt.Sprintf("MCP set %q", setName)
+		runtime.labels[source] = setName
 		runtime.addSource(source, func(ctx context.Context) ([]mcpDiscoveredTool, error) {
 			child, err := b.buildSet(ctx, setName)
 			if err != nil {
@@ -467,7 +591,9 @@ func (b *mcpRuntimeBuilder) addUpstreams(runtime *mcpRuntime, upstreams []servic
 		upstream := upstream
 		name := upstream.URL + upstream.Command
 		source := fmt.Sprintf("MCP upstream %q", name)
-		runtime.addClientSource(source, func(ctx context.Context) (mcpClientLease, error) {
+		group := "upstream:" + mcpUpstreamIdentity(upstream)
+		runtime.labels[group] = mcpUpstreamLabel(upstream)
+		runtime.addClientSourceIn(source, group, func(ctx context.Context) (mcpClientLease, error) {
 			return b.acquireUpstream(ctx, upstream)
 		})
 	}

@@ -308,7 +308,7 @@ func (c *StdioMCPClient) callTool(ctx context.Context, name string, arguments ma
 		return "", fmt.Errorf("parse tool result: %w", err)
 	}
 
-	return toolResultText(ctx, result), nil
+	return toolCallResult(ctx, result)
 }
 
 func (c *StdioMCPClient) Close() error {

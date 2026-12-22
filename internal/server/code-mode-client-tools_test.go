@@ -101,4 +101,39 @@ func TestClientCodeModeTools(t *testing.T) {
 			t.Fatalf("tools = %+v", toolset.Tools)
 		}
 	})
+
+	t.Run("an oversized result fails the call instead of being clipped", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			size int
+		}{{"over the limit", clientToolMaxResult + 1}, {"over the body limit", 6*clientToolMaxResult + 8192}} {
+			t.Run(tc.name, func(t *testing.T) {
+				callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				errc := make(chan error, 1)
+				go func() {
+					_, err := broker.call(callCtx, "ws1", "u1", "page-3", "laptop__read", nil)
+					errc <- err
+				}()
+				var id string
+				for i := 0; i < 100 && id == ""; i++ {
+					if items, _ := broker.list("ws1", "u1", "page-3"); len(items) > 0 {
+						id = items[0].ID
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				payload, _ := json.Marshal(clientToolResult{Result: strings.Repeat("x", tc.size)})
+				post := httptest.NewRequest(http.MethodPost, "/api/v1/mcp/client-tool-calls/"+id, strings.NewReader(string(payload))).WithContext(ctx)
+				post.SetPathValue("id", id)
+				rec := httptest.NewRecorder()
+				s.AnswerClientToolCallAPI(rec, post)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+				}
+				if err := <-errc; err == nil || !strings.Contains(err.Error(), "limit for scripts") {
+					t.Fatalf("err = %v", err)
+				}
+			})
+		}
+	})
 }

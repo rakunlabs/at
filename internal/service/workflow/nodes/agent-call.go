@@ -330,9 +330,21 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 	toolHandlers := make(map[string]toolHandlerInfo)
 	builtinAvailability := make(map[string]func(context.Context) bool)
 
-	// mcpToolNames tracks which tool names come from MCP (dispatched via MCP client).
-	mcpToolNames := make(map[string]bool)
+	// MCP tools from URLs and sets are named over all their sources at once
+	// (service.PlanMCPToolNames): a name two servers serve is qualified per
+	// server and routed to that server only. mcpToolNames maps an exposed
+	// client tool to its client, mcpSetToolMap an exposed set tool to its set,
+	// and mcpRemoteNames an exposed name to the name its server knows.
+	mcpToolNames := make(map[string]service.MCPClient)
 	mcpSetToolMap := make(map[string]string)
+	mcpRemoteNames := make(map[string]string)
+	type mcpSource struct {
+		key, label string
+		client     service.MCPClient
+		setName    string
+		tools      []service.Tool
+	}
+	var mcpSources []mcpSource
 
 	// mcpClients holds initialized MCP clients (closed at the end).
 	var mcpClients []service.MCPClient
@@ -374,7 +386,7 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 		ctx = workflow.ContextWithAgentConnections(ctx, preset.Config.Connections, nil)
 	}
 
-	// 1. MCP tools
+	// 1. MCP tools (named once the sets are listed, below)
 	for _, url := range uniqueMCPs {
 		client, err := service.NewExecutionHTTPMCPClient(ctx, url)
 		if err != nil {
@@ -391,11 +403,7 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 			continue
 		}
 
-		for _, t := range tools {
-			mcpToolNames[t.Name] = true
-			allTools = append(allTools, t)
-			mcpTools = append(mcpTools, t)
-		}
+		mcpSources = append(mcpSources, mcpSource{key: "url:" + url, label: service.MCPServerLabel(url), client: client, tools: tools})
 	}
 
 	// 2. Skill instructions — LAZY (progressive disclosure).
@@ -450,12 +458,42 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 				logi.Ctx(ctx).Warn("agent_call: failed to load MCP set tools", "set", setName, "error", listErr)
 				continue
 			}
-			for _, tool := range tools {
-				mcpSetToolMap[tool.Name] = setName
-				allTools = append(allTools, tool)
-				mcpTools = append(mcpTools, tool)
-			}
+			mcpSources = append(mcpSources, mcpSource{key: "set:" + setName, label: setName, setName: setName, tools: tools})
 		}
+	}
+	nameGroups := make([]service.MCPNameGroup, 0, len(mcpSources))
+	for _, src := range mcpSources {
+		group := service.MCPNameGroup{Key: src.key, Label: src.label}
+		for _, t := range src.tools {
+			group.Tools = append(group.Tools, t.Name)
+		}
+		nameGroups = append(nameGroups, group)
+	}
+	namePlan := service.PlanMCPToolNames(nameGroups)
+	for _, src := range mcpSources {
+		for _, t := range src.tools {
+			name := namePlan.Names[src.key][t.Name]
+			if mcpToolNames[name] != nil || mcpSetToolMap[name] != "" {
+				continue
+			}
+			if name != t.Name {
+				mcpRemoteNames[name] = t.Name
+			}
+			if src.setName != "" {
+				mcpSetToolMap[name] = src.setName
+			} else {
+				mcpToolNames[name] = src.client
+			}
+			t.Name = name
+			allTools = append(allTools, t)
+			mcpTools = append(mcpTools, t)
+		}
+	}
+	remoteName := func(name string) string {
+		if remote, ok := mcpRemoteNames[name]; ok {
+			return remote
+		}
+		return name
 	}
 	if len(inputMCPSets) > 0 && (reg.MCPSetToolLister == nil || reg.MCPSetToolCaller == nil) {
 		logi.Ctx(ctx).Warn("agent_call: MCP sets connected but MCP set runtime is unavailable",
@@ -469,7 +507,7 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 	if len(refs) > 0 && reg.SpaceMCPTools != nil {
 		if set := reg.SpaceMCPTools(ctx, uniqueStrings(refs)); set != nil {
 			for _, t := range set.Tools {
-				if mcpToolNames[t.Name] || mcpSetToolMap[t.Name] != "" || spaceTools[t.Name] != nil {
+				if mcpToolNames[t.Name] != nil || mcpSetToolMap[t.Name] != "" || spaceTools[t.Name] != nil {
 					continue
 				}
 				spaceTools[t.Name] = set
@@ -997,15 +1035,15 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 				result, callErr = skillRuntime.HandleReadSkillResource(tc.Arguments)
 			} else if setName, ok := mcpSetToolMap[tc.Name]; ok {
 				toolCtx, cancel := context.WithTimeout(ctx, toolTimeout)
-				result, callErr = reg.MCPSetToolCaller(toolCtx, setName, tc.Name, tc.Arguments)
+				result, callErr = reg.MCPSetToolCaller(toolCtx, setName, remoteName(tc.Name), tc.Arguments)
 				cancel()
 			} else if set := spaceTools[tc.Name]; set != nil {
 				toolCtx, cancel := context.WithTimeout(ctx, toolTimeout)
 				result, callErr = set.Call(toolCtx, tc.Name, tc.Arguments)
 				cancel()
-			} else if mcpToolNames[tc.Name] {
-				// Dispatch to MCP client.
-				result, callErr = agentloop.CallMCPTool(ctx, mcpClients, tc.Name, tc.Arguments)
+			} else if client := mcpToolNames[tc.Name]; client != nil {
+				// Dispatch to the one MCP client serving this name.
+				result, callErr = client.CallTool(ctx, remoteName(tc.Name), tc.Arguments)
 			} else if hi, ok := toolHandlers[tc.Name]; ok {
 				if err := workflow.AuthorizeToolHandler(ctx, tc.Name, hi.handlerType, "", hi.handler); err != nil {
 					_, block := agentloop.ToolResult(reg.LoopGov, toolResultRunID, tc, "Error: execution authority denied")
@@ -1034,7 +1072,7 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 								}
 								return ""
 							},
-							mcpSetToolMap: mcpSetToolMap, mcpToolNames: mcpToolNames, mcpClients: mcpClients,
+							mcpSetToolMap: mcpSetToolMap, mcpToolNames: mcpToolNames, remoteName: remoteName,
 							spaceTools:  spaceTools,
 							toolTimeout: toolTimeout,
 						}))

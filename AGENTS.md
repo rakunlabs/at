@@ -171,6 +171,42 @@ delegation too:
   (gateway loopback for MCP servers, set URLs, upstreams, server-side set tools)
   plus legacy `mcp_urls`, and dispatches them (`Owns` / `SetName` / `Call`).
   An optional `accept` hook may refuse tools (for example on a name collision).
+  **Shared tool names** (`service/mcp-tool-names.go`, `PlanMCPToolNames`;
+  server labels in `server/mcp-tool-names.go`): a name
+  served by more than one distinct server is never left with the first one.
+  Every copy becomes `<prefix>__<tool>` (sanitized, ≤64 chars, hash suffix like
+  `developerMCPToolNameIn`), routed only to its own server; unshared names
+  stay plain. Prefixes: MCP set name, gateway MCP server name, upstream
+  marketplace server name / URL host / command package, numbered on a clash.
+  `agentMCPTools` re-plans as each source connects, calls each name's own
+  client (no fallback to another server) and `RemoteName` maps back for the
+  call and for `mcp_tool` admission. A set with server-side tools already
+  serves its upstreams' tools, so those upstreams are not listed twice, and
+  the same endpoint or upstream reached twice is one server. In `mcpRuntime`
+  tools the configuration defines (inline, HTTP, builtin, workflow) keep plain
+  names and win; server tools are grouped by server (an upstream by its whole
+  configuration, so the same upstream configured twice still fails over
+  between its routes). Names are planned over the configured source order,
+  counting sources not yet discovered, so discovery order does not move them;
+  a call to a server-tool name discovers every lazy source first. The
+  trade-off: a server name is plain only while no other *reachable* server
+  serves it, so a plain name a client listed may later read "served by
+  several MCP servers; call one of …" once the other server answers. Every
+  server tool also answers to its `<prefix>__<tool>` form at all times, so
+  qualified names stay valid when the other server is down.
+  The `agent_call` workflow node plans its MCP URLs and sets the same way
+  (each URL / set one source, dispatched to that source by its own name).
+  **Chats page:** selected MCP sets are planned with the TS mirror
+  (`_ui/src/lib/helper/mcp-tool-names.ts`, `mcpSetToolNames` in
+  `chat-tools.ts`; set name = prefix, sets in sorted order); the source keeps
+  `mcpToolName` for `/mcp/set-tools/{name}/call`. `code_execute` from the page
+  connects each set as one source via its runtime
+  (`agentMCPTools.ConnectSets`, sorted), so a script sees the page's names.
+  Resource and skill tools (`list_mcp_resources`, …) stay plain, first wins.
+  Both implementations are tested against
+  `internal/service/testdata/mcp-tool-names.json`
+  (`TestMCPToolNameVectors`, `_ui/tests/mcp-tool-names.test.mjs`); change
+  the algorithm in both and regenerate the vectors together.
   `agentBuiltinTools` / `forkStatusBuiltinTools` build the admitted built-in
   definitions; `executionSkillLookup` (admission-checked) and
   `storeSkillLookup` (workflow registries) resolve skills by ID, then name.
@@ -3562,9 +3598,14 @@ server, a one-click per-device disable, and tools added since approval labelled
 as new.
 
 Local tools are registered **last** in `refreshTools` and yield the name on
-collision (`localMCPToolName` → `<server>__<tool>`): a program on somebody's
-laptop must not be able to take over the name of a built-in or MCP-set tool the
-conversation relies on. Results are bounded at 64 KiB in the browser, because
+collision: a program on somebody's laptop must not be able to take over the
+name of a built-in or MCP-set tool the conversation relies on. Names are planned
+over all active servers at once (`planLocalMCPToolNames`): a server any of whose
+tools collides with an existing tool or another active server exposes **all**
+its tools as `<server>__<tool>` (numbered on a prefix clash), so no server keeps
+a shared plain name and which instance answers never depends on load order.
+A `tools/call` result with `isError: true` is a tool failure (`Error: …`).
+Results are bounded at 64 KiB in the browser, because
 Chats is not governed by `loopgov` — that governs the three server-side loops —
 and there is no workspace to spill the remainder into, so the notice asks for a
 narrower result instead of naming a file.
@@ -3746,7 +3787,7 @@ As with local MCP the approval dialog lists the tools first, later additions
 are labelled, and one click disables an extension mid-conversation.
 
 Extension tools are registered **last**, after local MCP, and yield the name on
-collision (`localMCPToolName`, reused): an extension must not be able to take
+collision (`planLocalMCPToolNames`, planned over all approved extensions): an extension must not be able to take
 over the name of a built-in the conversation already relies on. Results are
 clipped by `clipLocalToolResult` — Chats is not governed by `loopgov` and there
 is no workspace to spill into — and every call is reported to
@@ -4638,9 +4679,13 @@ servers and extensions are dialled only by the page, so a Chats
 and the page's browser tools). A script calling one parks it in
 `clientToolBroker` (in memory, per replica, owned by account, workspace and
 that ID); the page long-polls `GET /api/v1/mcp/client-tool-calls?client=&wait=`
-while the call runs, executes the tool exactly like a direct call (per-device
-approval, 64 KiB clip, observation) and answers with
-`POST …/client-tool-calls/{id}` (`{result}` or `{error}`, ≤256 KiB). Both
+while the call runs, executes the tool like a direct call (per-device
+approval, observation) and answers with
+`POST …/client-tool-calls/{id}` (`{result}` or `{error}`). For scripts a local
+tool's `structuredContent` is sent as JSON when present, and nothing is
+clipped: a result over 256 KiB (`SCRIPT_TOOL_RESULT_MAX` = `clientToolMaxResult`)
+becomes an error naming the size, in the page and again on the server, since
+a JSON document cut mid-way reaches a script as a broken string. Both
 `models.use`, feature `builtin_tools`; foreign calls read as 404. A call not
 picked up within 30s fails (page gone); the script's own context bounds the
 rest. Browser tools never shadow server tools. In MCP code mode the page
@@ -4679,7 +4724,11 @@ non-host class in the core fallback of `ExecutionToolClass`.
 **Structured results.** MCP clients keep a tool's `outputSchema` and a
 result's `structuredContent`/`isError`. Nested script calls carry
 `ContextPreferStructuredResults`, so they receive `structuredContent` as JSON
-(errors keep their text); the model's own calls still get the text blocks.
+and a result flagged `isError` is returned as `*service.ToolResultError` (its
+text as the message), so the script's call rejects instead of resolving to
+the failure text. Route fallbacks (`mcpRuntime`, `agentloop.CallMCPTool`)
+treat it as settled and do not try another server. The model's own calls
+still get the text blocks, errors included.
 `outputSchema` never reaches model providers, and the gateway strips it from
 `tools/list` because it answers text only. `searchTools(words, {limit})`
 ranks by matched words (name over description, default 20) and returns

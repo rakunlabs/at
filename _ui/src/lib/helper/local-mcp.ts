@@ -70,22 +70,69 @@ export function localMCPUrlProblem(url: string): string {
   return '';
 }
 
+/** A server name as a tool-name prefix: lower-case, [a-z0-9_-] only. */
+export function localMCPPrefix(serverName: string): string {
+  return serverName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'local';
+}
+
+export interface LocalMCPToolSet {
+  /** Stable key of the source (record or extension id). */
+  key: string;
+  name: string;
+  tools: string[];
+}
+
 /**
- * A local server must not be able to take over the name of a built-in or
- * MCP-set tool the conversation already relies on, so local tools are
- * registered last and yield the name on collision.
+ * Exposed names for every tool of a group of browser sources (the active
+ * local servers, or the extensions), decided together so the result does not
+ * depend on which source answered first.
+ *
+ * A source keeps plain names only when none of its tools is held by an
+ * existing tool or exposed by another source of the group; otherwise all of
+ * its tools are `<prefix>__<tool>`. Two servers exposing `query` therefore
+ * never leave one of them answering the plain name — a script calling it
+ * would silently reach whichever registered first. Existing tools always
+ * keep their names: a program on somebody's laptop must not take over a
+ * built-in or MCP-set tool the conversation relies on. A prefix already in
+ * use gets a number (`laptop2__search`).
+ *
+ * Returns source key → remote tool name → exposed name.
  */
-export function localMCPToolName(tool: string, serverName: string, taken: (name: string) => boolean): string {
-  if (!taken(tool)) return tool;
-  const prefix = serverName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'local';
-  let qualified = `${prefix}__${tool}`;
-  let n = 2;
-  while (taken(qualified)) {
-    qualified = `${prefix}${n}__${tool}`;
-    n += 1;
+export function planLocalMCPToolNames(sources: LocalMCPToolSet[], taken: (name: string) => boolean): Map<string, Map<string, string>> {
+  const owners = new Map<string, number>();
+  for (const source of sources) {
+    for (const tool of new Set(source.tools)) owners.set(tool, (owners.get(tool) ?? 0) + 1);
+  }
+  const collides = (source: LocalMCPToolSet) => source.tools.some(tool => taken(tool) || (owners.get(tool) ?? 0) > 1);
+
+  const plan = new Map<string, Map<string, string>>();
+  const assigned = new Set<string>();
+  const used = (name: string) => taken(name) || assigned.has(name);
+  // Plain names first, so a prefixed name never displaces a plain one.
+  for (const source of sources) {
+    if (collides(source)) continue;
+    const names = new Map<string, string>();
+    for (const tool of source.tools) {
+      names.set(tool, tool);
+      assigned.add(tool);
+    }
+    plan.set(source.key, names);
+  }
+  for (const source of sources) {
+    if (plan.has(source.key)) continue;
+    const base = localMCPPrefix(source.name);
+    let prefix = base;
+    // One prefix for all of a source's tools, so they read as one server.
+    for (let n = 2; source.tools.some(tool => used(`${prefix}__${tool}`)); n++) prefix = `${base}${n}`;
+    const names = new Map<string, string>();
+    for (const tool of source.tools) {
+      names.set(tool, `${prefix}__${tool}`);
+      assigned.add(`${prefix}__${tool}`);
+    }
+    plan.set(source.key, names);
   }
 
-  return qualified;
+  return plan;
 }
 
 /**
@@ -95,6 +142,44 @@ export function localMCPToolName(tool: string, serverName: string, taken: (name:
  * a narrower result instead of pointing at a file.
  */
 export const LOCAL_TOOL_RESULT_MAX = 65536;
+
+/**
+ * The largest result a code_execute script accepts from a browser tool, in
+ * UTF-8 bytes. Mirrors clientToolMaxResult in
+ * internal/server/code-mode-client-tools.go.
+ */
+export const SCRIPT_TOOL_RESULT_MAX = 256 << 10;
+
+/**
+ * Why a result cannot be handed to a script, or '' when it can. A script
+ * parses what it gets, so an oversized result is refused rather than clipped:
+ * a cut in the middle of JSON reads as a broken string, not as an error.
+ */
+export function scriptToolResultProblem(text: string, max = SCRIPT_TOOL_RESULT_MAX): string {
+  const size = new TextEncoder().encode(text).length;
+  if (size <= max) return '';
+
+  return `the tool returned ${size} bytes, over the ${max}-byte limit for scripts; ` +
+    'ask for less, e.g. a smaller max_rows/max_bytes or the next_cursor page';
+}
+
+/**
+ * The text a tool result becomes. A script works with data, so it gets
+ * structuredContent as JSON when the tool sent some (as server-side MCP
+ * clients do in code mode); errors keep their text, which is where servers
+ * explain what went wrong.
+ */
+export function localToolResultText(result: { text: string; isError: boolean; structured?: unknown }, preferStructured: boolean): string {
+  if (preferStructured && !result.isError && result.structured !== undefined && result.structured !== null) {
+    try {
+      return JSON.stringify(result.structured);
+    } catch {
+      /* fall back to the text blocks */
+    }
+  }
+
+  return result.text;
+}
 
 export function clipLocalToolResult(text: string, max = LOCAL_TOOL_RESULT_MAX): string {
   if (text.length <= max) return text;
