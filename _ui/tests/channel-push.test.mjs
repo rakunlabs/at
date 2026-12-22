@@ -39,6 +39,16 @@ test('endpoint hash matches the server', async () => {
   assert.equal(await endpointHash(endpoint), createHash('sha256').update(endpoint).digest('hex'));
 });
 
+test('the notification settings open above the workbench that launches them', async () => {
+  const chat = await readFile(new URL('../src/pages/Chat.svelte', import.meta.url), 'utf8');
+  const layer = condition => {
+    const at = chat.indexOf(`{#if ${condition}}`);
+    assert.ok(at >= 0, condition);
+    return Number(chat.slice(at).match(/class="fixed inset-0 z-\[?(\d+)\]?/)[1]);
+  };
+  assert.ok(layer('showChatNotifications') > layer('showWorkbench'));
+});
+
 test('service worker shows pushes and opens only channel routes', async () => {
   const source = await readFile(new URL('../public/workspace-media.js', import.meta.url), 'utf8');
   const listeners = {};

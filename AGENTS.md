@@ -3110,7 +3110,9 @@ Another workspace's notification switches workspace first. Routes:
 `PATCH|DELETE /channels/push/devices/{id}`, `POST /channels/push/unsubscribe`
 (`workspace.read`, own devices only, foreign IDs 404). UI: the bell in the
 Channels sidebar (`ChannelNotifications.svelte`); iOS needs the PWA added
-to the home screen, and the page says so. `?thread=` on a channel route
+to the home screen, and the page says so. The POST body is the browser's
+`PushSubscription.toJSON()`; its `expirationTime` must stay in the request
+struct, because the strict decoder refuses unknown fields. `?thread=` on a channel route
 opens that thread (inbox and notifications use it).
 
 **Chats push notifications** (migration 137, `chat-push.go`). The same

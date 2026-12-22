@@ -6489,9 +6489,10 @@
   {/if}
 
   {#if showChatNotifications}
+    <!-- Opened from the workbench (z-50, later in the page), so it sits above it. -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-4 pt-[10vh]" onclick={e => { if (e.target === e.currentTarget) showChatNotifications = false; }} onkeydown={e => { if (e.key === 'Escape') showChatNotifications = false; }}>
-      <div role="dialog" aria-modal="true" aria-label="Notifications" tabindex="-1" class="max-h-[80vh] w-full max-w-lg overflow-y-auto border border-dark-border bg-dark-surface p-4">
+    <div class="fixed inset-0 z-[60] flex items-start justify-center bg-black/60 p-4 pt-[10vh]" onclick={e => { if (e.target === e.currentTarget) showChatNotifications = false; }} onkeydown={e => { if (e.key === 'Escape') { e.stopPropagation(); showChatNotifications = false; } }}>
+      <div {@attach node => { node.focus(); }} role="dialog" aria-modal="true" aria-label="Notifications" tabindex="-1" class="max-h-[80vh] w-full max-w-lg overflow-y-auto border border-dark-border bg-dark-surface p-4 focus:outline-none">
         <h2 class="mb-3 text-sm font-medium text-dark-text">Notifications</h2>
         <ChannelNotifications scope="chats" onclose={() => (showChatNotifications = false)} />
       </div>

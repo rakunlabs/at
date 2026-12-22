@@ -69,8 +69,9 @@ func (c *pushCapture) count(endpoint string) int {
 func subscribePush(t *testing.T, ctx context.Context, s *Server, endpoint string, kinds []string, preview bool) {
 	t.Helper()
 	key, _ := ecdh.P256().GenerateKey(rand.Reader)
+	// The shape of PushSubscription.toJSON(), expirationTime included.
 	body := map[string]any{
-		"subscription": map[string]any{"endpoint": endpoint, "keys": map[string]string{
+		"subscription": map[string]any{"endpoint": endpoint, "expirationTime": nil, "keys": map[string]string{
 			"p256dh": base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()),
 			"auth":   base64.RawURLEncoding.EncodeToString(make([]byte, 16)),
 		}},

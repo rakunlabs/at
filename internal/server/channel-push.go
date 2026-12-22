@@ -369,7 +369,11 @@ func (s *Server) ChannelPushDevicesAPI(w http.ResponseWriter, r *http.Request) {
 type saveChannelPushRequest struct {
 	Subscription struct {
 		Endpoint string `json:"endpoint"`
-		Keys     struct {
+		// ExpirationTime is part of PushSubscription.toJSON() (usually null).
+		// It is accepted because unknown fields are refused, and not stored:
+		// an expired subscription answers 404/410 and is removed then.
+		ExpirationTime *float64 `json:"expirationTime"`
+		Keys           struct {
 			P256dh string `json:"p256dh"`
 			Auth   string `json:"auth"`
 		} `json:"keys"`
