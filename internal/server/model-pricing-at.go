@@ -123,8 +123,9 @@ func matchATModelPricing(catalog []modelPricingSourceItem, providerType, model s
 			return sourceItemMatch(item), "provider_model", 1, true
 		}
 		// Peak hours are the vendor's own tariff; a reseller of the same model
-		// does not necessarily apply them.
-		if provider == "openai" && !slices.ContainsFunc(item.Rules, pricing.Rule.Scheduled) {
+		// does not necessarily apply them. A reseller's list in turn says
+		// nothing about other hosts and must not make a model ambiguous.
+		if provider == "openai" && item.Provider != openCodeGoVendor && !slices.ContainsFunc(item.Rules, pricing.Rule.Scheduled) {
 			matches = append(matches, item)
 		}
 	}

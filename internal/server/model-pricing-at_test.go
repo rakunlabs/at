@@ -88,6 +88,10 @@ func TestATPricingMatching(t *testing.T) {
 		{"anthropic", "claude-haiku-5-5", "claude-haiku-5-5"},
 		{"openai", "gpt-6.3-astra", "gpt-6.3-astra"},
 		{"deepseek", "deepseek-v4-flash", "deepseek-flash"},
+		{"opencode-go", "gemini-4-argon", "gemini-4-argon"},
+		// A reseller's price never leaks to another host.
+		{"openai", "kimi-k3", ""},
+		{"opencode-go", "gpt-4o", ""},
 		// Peak hours belong to the vendor, not to every reseller.
 		{"openai", "deepseek-flash", ""},
 	} {

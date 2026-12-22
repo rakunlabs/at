@@ -859,8 +859,9 @@ and `Usage.PricedInputTokens`, which includes cache tokens but not history
 compaction (`RequestInputTokens`, set by `agentloop.addUsage`). The AT catalog
 ships the rules (`pricing/README.md`), sync stores and compares them, and the
 Pricing page and `model_pricing_set` edit them. `pricingVendor` recognises
-DeepSeek and xAI by API host, since both run on a compatible adapter; scheduled
-prices never match another host. Budget reservations apply the rules;
+DeepSeek, xAI and OpenCode Go (`opencode.ai` with a `go` path segment) by API
+host, since they run on a compatible adapter; scheduled prices never match
+another host, and neither do OpenCode Go's (`pricing/import_opencode_go.py`). Budget reservations apply the rules;
 `least_cost` routing and `/gateway/v1/model/info` use base prices only. Provider-declared prices (below) have no rules. Tests:
 `pricing/rules_test.go`, `internal/server/pricing-rules_test.go`,
 `TestModelPricingRules`, `_ui/tests/pricing-rules.test.mjs`.

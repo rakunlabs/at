@@ -43,6 +43,9 @@ func TestEstimateUsageCostConditionalRates(t *testing.T) {
 		{"grok from 200K", "xai", "grok-4.7", service.Usage{PromptTokens: 200_000}, offPeak, 80},
 		{"deepseek off-peak", "deepseek", "deepseek-flash", service.Usage{PromptTokens: m}, offPeak, 15},
 		{"deepseek peak", "deepseek", "deepseek-flash", service.Usage{PromptTokens: m}, peak, 30},
+		{"opencode go off-peak", "opencode-go", "deepseek-v4.1-flash", service.Usage{PromptTokens: m}, offPeak, 15},
+		{"opencode go peak", "opencode-go", "deepseek-v4.1-flash", service.Usage{PromptTokens: m}, peak, 30},
+		{"opencode go long", "opencode-go", "qwen3.7-plus", service.Usage{PromptTokens: 300_000}, offPeak, 36},
 		{"deepseek holiday", "deepseek", "deepseek-flash", service.Usage{PromptTokens: m}, time.Date(2027, 10, 1, 2, 0, 0, 0, time.UTC), 15},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -59,7 +62,9 @@ func TestPricingVendorByHost(t *testing.T) {
 		{"openai", "https://api.deepseek.com/chat/completions", "deepseek"},
 		{"anthropic", "https://api.deepseek.com/anthropic", "deepseek"},
 		{"openai", "https://api.x.ai/v1/chat/completions", "xai"},
-		{"openai", "https://opencode.ai/inference/go/openai/v1/chat/completions", "openai"},
+		{"openai", "https://opencode.ai/inference/go/openai/v1/chat/completions", "opencode-go"},
+		{"anthropic", "https://opencode.ai/inference/go/anthropic", "opencode-go"},
+		{"openai", "https://opencode.ai/inference/openai/v1/chat/completions", "openai"},
 		{"openai", "https://api.deepseek.com.example.org/v1", "openai"},
 		{"anthropic", "", "anthropic"},
 	} {

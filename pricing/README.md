@@ -40,6 +40,13 @@ https://raw.githubusercontent.com/rakunlabs/at/main/pricing/index.json
   are API list prices, not subscription bills. Media, tool calls, taxes, discounts,
   batch/fast modes and residency uplifts are not included unless explicitly noted.
 
+### OpenCode Go
+
+`providers/opencode-go.json` is generated: run `python3 pricing/import_opencode_go.py`
+(OpenCode's public models endpoint), review the diff and rebuild the index. The
+rates match only providers whose base URL is OpenCode's Go endpoint; its
+pay-as-you-go endpoint has different prices and is not covered.
+
 ### Conditional rates
 
 A model whose price depends on the request carries `rules` next to its base
@@ -81,7 +88,7 @@ catalogs never silently fall back to zero prices or replace database records.
 `llm-prices` remains selectable for older saved mappings.
 
 Initial coverage: OpenAI, Anthropic, Google Gemini (Developer API and Vertex AI),
-MiniMax, DeepSeek, xAI and a small verified Cohere subset. This is a curated
+MiniMax, DeepSeek, xAI, OpenCode Go and a small verified Cohere subset. This is a curated
 catalog, not an assertion of complete provider coverage.
 
 AT first checks the published catalog so prices can be refreshed without a new

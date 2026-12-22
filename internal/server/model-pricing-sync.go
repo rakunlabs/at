@@ -629,6 +629,9 @@ func currentCatalogModel(catalog []modelPricingSourceItem, provider, model strin
 	return out
 }
 
+// openCodeGoVendor is a reseller: its prices apply to its own endpoint only.
+const openCodeGoVendor = "opencode-go"
+
 // pricingVendor names the catalog vendor behind a provider. Vendors without
 // an adapter of their own are reached through a compatible one, so their API
 // host is what tells them apart from a reseller of the same models.
@@ -642,6 +645,11 @@ func pricingVendor(providerType, baseURL string) string {
 		return "deepseek"
 	case "api.x.ai":
 		return "xai"
+	case "opencode.ai":
+		// OpenCode's pay-as-you-go endpoint has other prices than Go.
+		if slices.Contains(strings.Split(u.Path, "/"), "go") {
+			return openCodeGoVendor
+		}
 	}
 	return providerType
 }
