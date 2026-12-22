@@ -106,12 +106,52 @@ func TestExplicitAdaptiveAndDisabledThinking(t *testing.T) {
 				Thinking: &service.ThinkingConfig{Type: mode, BudgetTokens: 4000}, ReasoningEffort: "high",
 			})
 			thinking, _ := body["thinking"].(map[string]any)
-			if thinking["type"] != mode || thinking["budget_tokens"] != nil {
+			want := mode
+			if mode == "between_tools" {
+				// Only Sonnet 5.5 takes between_tools; Opus 4.7 turns thinking off.
+				want = "disabled"
+			}
+			if thinking["type"] != want || thinking["budget_tokens"] != nil {
 				t.Fatalf("thinking = %+v", thinking)
 			}
 			cfg, _ := body["output_config"].(map[string]any)
-			if mode != "disabled" && cfg["effort"] != "high" || mode == "disabled" && cfg != nil {
+			if want != "disabled" && cfg["effort"] != "high" || want == "disabled" && cfg != nil {
 				t.Fatalf("output_config = %+v", cfg)
+			}
+		})
+	}
+}
+
+// Always-thinking Claude models reject "disabled" and every model but Sonnet
+// 5.5 rejects "between_tools", so a rejected type becomes the closest one the
+// model accepts instead of a 400.
+func TestThinkingTypeFallsBackToAcceptedType(t *testing.T) {
+	for _, tt := range []struct {
+		model, mode, effort string
+		wantType, wantEff   string
+	}{
+		{"claude-opus-5-6", "disabled", "high", "adaptive", "low"},
+		{"claude-sonnet-5-6", "between_tools", "medium", "adaptive", "medium"},
+		{"claude-sonnet-5-6", "between_tools", "", "adaptive", "low"},
+		{"claude-fable-5-2", "disabled", "", "adaptive", "low"},
+		{"claude-sonnet-5-5", "disabled", "max", "between_tools", ""},
+		{"claude-sonnet-5-5", "disabled", "medium", "between_tools", "medium"},
+		{"claude-sonnet-5-5", "between_tools", "high", "between_tools", "high"},
+		{"claude-opus-5", "disabled", "", "disabled", ""},
+		{"claude-haiku-5-5", "disabled", "", "disabled", ""},
+	} {
+		t.Run(tt.model+"/"+tt.mode+"/"+tt.effort, func(t *testing.T) {
+			p := &Provider{MaxTokens: 32768}
+			body := p.buildRequestBody(tt.model, nil, nil, &service.ChatOptions{
+				Thinking: &service.ThinkingConfig{Type: tt.mode}, ReasoningEffort: tt.effort,
+			})
+			thinking, _ := body["thinking"].(map[string]any)
+			if thinking["type"] != tt.wantType {
+				t.Fatalf("thinking = %+v, want type %q", thinking, tt.wantType)
+			}
+			cfg, _ := body["output_config"].(map[string]any)
+			if got, _ := cfg["effort"].(string); got != tt.wantEff {
+				t.Fatalf("effort = %q, want %q (body %+v)", got, tt.wantEff, body)
 			}
 		})
 	}

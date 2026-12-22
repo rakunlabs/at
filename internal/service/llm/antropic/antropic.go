@@ -1230,6 +1230,12 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 		// Anthropic accepts: {type:"auto"} | {type:"any"} | {type:"tool", name:"..."} | {type:"none"}
 		if opts.ToolChoice != nil && len(tools) > 0 {
 			if tc := translateAnthropicToolChoice(opts.ToolChoice); tc != nil {
+				// Fable/Mythos 5.1+, Opus 5.5+ and Sonnet 5.5+ answer a forced
+				// choice (any/tool) with a 400 on every thinking setting; auto
+				// is the documented replacement and keeps the request alive.
+				if (tc["type"] == "any" || tc["type"] == "tool") && service.AnthropicRejectsForcedToolUse(model) {
+					tc = map[string]any{"type": "auto"}
+				}
 				reqBody["tool_choice"] = tc
 			}
 		}
@@ -1262,9 +1268,42 @@ func (p *Provider) buildRequestBody(model string, messages []service.Message, to
 		// Direct thinking config takes precedence over reasoning_effort mapping.
 		// between_tools (Sonnet 5.5) skips up-front thinking and, like
 		// adaptive, is steered by effort; the API rejects it at xhigh/max.
-		if opts.Thinking != nil && (opts.Thinking.Type == "adaptive" || opts.Thinking.Type == "disabled" || opts.Thinking.Type == "between_tools") {
-			reqBody["thinking"] = map[string]any{"type": opts.Thinking.Type}
-			if opts.Thinking.Type != "disabled" && opts.ReasoningEffort != "" {
+		// Always-thinking models (Fable, Mythos, Opus/Sonnet 5.5+) reject
+		// "disabled", and only Sonnet 5.5 takes "between_tools". A type the
+		// model rejects becomes the closest one it accepts instead of a 400
+		// (a fallback chain can land on such a model): between_tools, then
+		// disabled, then adaptive thinking at low effort, the documented way
+		// to think least on a model that always thinks.
+		thinkingType := ""
+		if opts.Thinking != nil {
+			thinkingType = opts.Thinking.Type
+			if (thinkingType == "disabled" || thinkingType == "between_tools") && !service.AnthropicAcceptsThinkingType(model, thinkingType) {
+				switch {
+				case service.AnthropicAcceptsThinkingType(model, "between_tools"):
+					thinkingType = "between_tools"
+				case service.AnthropicAcceptsThinkingType(model, "disabled"):
+					thinkingType = "disabled"
+				default:
+					thinkingType = "adaptive"
+				}
+			}
+		}
+		if thinkingType == "adaptive" && opts.Thinking.Type != "adaptive" {
+			reqBody["thinking"] = map[string]any{"type": "adaptive"}
+			effort := opts.ReasoningEffort
+			if opts.Thinking.Type == "disabled" || effort == "" || effort == "none" || effort == "minimal" {
+				effort = "low"
+			}
+			outputConfig(reqBody)["effort"] = effort
+		} else if thinkingType == "between_tools" && opts.Thinking.Type != "between_tools" {
+			// between_tools is rejected above high effort.
+			reqBody["thinking"] = map[string]any{"type": "between_tools"}
+			if effort := opts.ReasoningEffort; effort != "" && effort != "xhigh" && effort != "max" {
+				outputConfig(reqBody)["effort"] = effort
+			}
+		} else if thinkingType == "adaptive" || thinkingType == "disabled" || thinkingType == "between_tools" {
+			reqBody["thinking"] = map[string]any{"type": thinkingType}
+			if thinkingType != "disabled" && opts.ReasoningEffort != "" {
 				outputConfig(reqBody)["effort"] = opts.ReasoningEffort
 			}
 		} else if opts.Thinking != nil && opts.Thinking.Type == "enabled" {
@@ -1726,7 +1765,7 @@ func oauthBetaHeader(model string, _ map[string]any) string {
 // Anthropic bumps the CLI before we publish a new release. A refusal naming
 // a newer required version is also adopted automatically and the request
 // retried once (adoptRequiredClaudeCodeVersion).
-const claudeCodeCLIVersion = "2.1.352"
+const claudeCodeCLIVersion = "2.1.355"
 
 // claudeCodeEntrypoint is the cc_entrypoint value embedded in the
 // billing system text block. Plugin uses "sdk-cli" (not "cli") so we

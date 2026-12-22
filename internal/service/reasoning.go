@@ -238,6 +238,75 @@ func AnthropicHidesThinkingByDefault(model string) bool {
 	return major >= 5
 }
 
+// claudeFamilyVersion parses a Claude model ID into its family and a
+// major*100+minor version ("claude-opus-5-6" → "opus", 506). Mythos Preview
+// and unrecognised IDs report ok=false.
+func claudeFamilyVersion(model string) (family string, version int, ok bool) {
+	id := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(model)), ".", "-")
+	if i := strings.LastIndex(id, "/"); i >= 0 {
+		id = id[i+1:]
+	}
+	m := claudeRe.FindStringSubmatch(id)
+	if m == nil || m[2] == "preview" {
+		return "", 0, false
+	}
+	major, _ := strconv.Atoi(m[2])
+	minor := 0
+	if m[3] != "" {
+		minor, _ = strconv.Atoi(m[3])
+	}
+
+	return m[1], major*100 + minor, true
+}
+
+// AnthropicRejectsForcedToolUse reports whether a Claude model answers a
+// forced tool_choice ({type: "any"} or {type: "tool"}) with a 400 regardless
+// of thinking settings: Fable and Mythos 5.1+, Opus 5.5+ and Sonnet 5.5+
+// (platform.claude.com tool-use docs, "Forcing tool use").
+func AnthropicRejectsForcedToolUse(model string) bool {
+	family, version, ok := claudeFamilyVersion(model)
+	if !ok {
+		return false
+	}
+	switch family {
+	case "fable", "mythos":
+		return version >= 501
+	case "opus", "sonnet":
+		return version >= 505
+	}
+
+	return false
+}
+
+// AnthropicAcceptsThinkingType reports whether a Claude model accepts an
+// explicit thinking.type of "disabled" or "between_tools", following the
+// "Thinking types by model" table: only Sonnet 5.5 takes between_tools, and
+// Fable, Mythos, Opus 5.5+ and Sonnet 5.5+ always think (disabled is a 400).
+// Other types and unrecognised models report true; the API stays the judge.
+func AnthropicAcceptsThinkingType(model, thinkingType string) bool {
+	if thinkingType != "disabled" && thinkingType != "between_tools" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(model), "claude-mythos-preview") {
+		return false
+	}
+	family, version, ok := claudeFamilyVersion(model)
+	if !ok {
+		return true
+	}
+	if thinkingType == "between_tools" {
+		return family == "sonnet" && version == 505
+	}
+	switch family {
+	case "fable", "mythos":
+		return false
+	case "opus", "sonnet":
+		return version < 505
+	}
+
+	return true
+}
+
 var (
 	// so a trailing 8-digit date snapshot is never read as a version.
 	claudeRe       = regexp.MustCompile(`claude-(opus|sonnet|haiku|fable|mythos)-(\d+|preview)(?:-(\d{1,2}))?(?:$|[^0-9])`)

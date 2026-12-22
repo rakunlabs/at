@@ -20,6 +20,8 @@ func TestDetectModelCapabilities(t *testing.T) {
 	}{
 		// Claude: text, image, PDF in; text out. Sampling rejected from Opus 4.7 / Sonnet 5.
 		{"anthropic", "claude-opus-5-5", "text,image,pdf", "text", map[string]bool{FeatureTemperature: false, FeatureToolCalling: true, FeatureWebSearch: true, FeatureStructuredOutput: false}},
+		{"anthropic", "claude-opus-5-6", "text,image,pdf", "text", map[string]bool{FeatureTemperature: false, FeatureToolCalling: true}},
+		{"anthropic", "claude-sonnet-5-6", "text,image,pdf", "text", map[string]bool{FeatureTemperature: false, FeatureToolCalling: true}},
 		{"anthropic", "claude-opus-4-7", "text,image,pdf", "text", map[string]bool{FeatureTemperature: false}},
 		{"anthropic", "claude-opus-4-6", "text,image,pdf", "text", map[string]bool{FeatureTemperature: true}},
 		{"anthropic", "claude-sonnet-4-6", "text,image,pdf", "text", map[string]bool{FeatureTemperature: true}},

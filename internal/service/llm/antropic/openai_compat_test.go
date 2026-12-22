@@ -12,6 +12,34 @@ import (
 	"github.com/rakunlabs/at/internal/service"
 )
 
+// Fable/Mythos 5.1+, Opus 5.5+ and Sonnet 5.5+ return a 400 for a forced
+// tool_choice, so it is relaxed to auto; models that accept it keep it.
+func TestForcedToolChoiceRelaxedOnModelsThatRejectIt(t *testing.T) {
+	tools := []service.Tool{{Name: "read_file", InputSchema: map[string]any{"type": "object"}}}
+	for _, tt := range []struct {
+		model  string
+		choice any
+		want   string
+	}{
+		{"claude-opus-5-6", "required", "auto"},
+		{"claude-sonnet-5-6", map[string]any{"type": "function", "function": map[string]any{"name": "read_file"}}, "auto"},
+		{"claude-sonnet-5-5", "required", "auto"},
+		{"claude-fable-5-2", "required", "auto"},
+		{"claude-opus-5-6", "none", "none"},
+		{"claude-opus-5", "required", "any"},
+		{"claude-haiku-5-5", map[string]any{"type": "function", "function": map[string]any{"name": "read_file"}}, "tool"},
+	} {
+		t.Run(tt.model, func(t *testing.T) {
+			p := &Provider{MaxTokens: 1024}
+			body := p.buildRequestBody(tt.model, []service.Message{{Role: "user", Content: "Read"}}, tools, &service.ChatOptions{ToolChoice: tt.choice})
+			choice, _ := body["tool_choice"].(map[string]any)
+			if choice["type"] != tt.want {
+				t.Fatalf("tool_choice = %+v, want type %q", choice, tt.want)
+			}
+		})
+	}
+}
+
 func TestBuildRequestBodyOAuthForcedToolChoice(t *testing.T) {
 	p := &Provider{MaxTokens: 1024, tokenSource: NewStaticTokenSource("test-token")}
 	parallel := false

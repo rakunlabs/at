@@ -115,7 +115,7 @@ var developerToolDefs = []service.Tool{
 		"timeout":     map[string]any{"type": "integer", "description": "Optional timeout in milliseconds (default 120000, no upper limit); set what the command really needs"},
 		"background":  map[string]any{"type": "boolean"},
 		"description": map[string]any{"type": "string", "description": "Five to ten words saying what the command does"},
-		"session":     map[string]any{"type": "string", "description": "Optional name of a separate terminal tab; without it the conversation's terminal for this project is used. Directory and exported variables carry over within a terminal"},
+		"session":     map[string]any{"type": "string", "description": "Optional name of a separate terminal tab; without it the conversation's terminal for this project is used. A new tab starts in the project folder (pass project to pick it), not in another terminal's directory. Directory and exported variables carry over within a terminal"},
 		"reset":       map[string]any{"type": "boolean", "description": "Start this terminal fresh in the project folder before running the command"},
 	}, "command")},
 	{Name: "dev_bash_output", Description: "Read the output of a background dev_bash job and whether it is still running. Without job_id, list the jobs.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{

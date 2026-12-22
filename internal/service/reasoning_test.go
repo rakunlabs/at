@@ -58,6 +58,8 @@ func TestDetectModelReasoningEfforts(t *testing.T) {
 		known           bool
 	}{
 		// Anthropic
+		{"anthropic", "claude-opus-5-6", all5, true},
+		{"anthropic", "claude-sonnet-5-6", all5, true},
 		{"anthropic", "claude-opus-5-5", all5, true},
 		{"anthropic", "claude-opus-5", all5, true},
 		{"anthropic", "claude-opus-4-8", all5, true},

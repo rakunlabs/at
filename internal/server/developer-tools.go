@@ -36,7 +36,7 @@ const (
 const developerBashDescription = "Run a shell command with `bash -c` (falls back to `sh` when bash is missing). " +
 	"It works like one terminal per conversation and project: the working directory and exported variables carry over between calls, so `cd` once and keep going — never repeat `cd` in every command. The first call starts in the project folder; when a command leaves you elsewhere the result ends with [cwd: …]. " +
 	"Pipes, redirection, `&&`, environment variables and globbing work. " +
-	"Pass session (a short name like \"api\" or \"ui\") for a separate terminal tab with its own directory and variables, e.g. one per folder or task; pass reset: true to start the terminal fresh in the project folder. " +
+	"Pass session (a short name like \"api\" or \"ui\") for a separate terminal tab with its own directory and variables, e.g. one per folder or task. A new tab starts in the project folder, not where another terminal is: when the conversation addresses the whole space, that is /workspace, so pass project (or cd once in the tab's first command). Pass reset: true to start the terminal fresh in the project folder. " +
 	"PATH already includes ~/.local/bin, ~/go/bin, /usr/local/go/bin and ~/.cargo/bin, where tools installed into the persistent home survive a restart. " +
 	"The default timeout is 2 minutes; pass timeout in milliseconds for anything longer (no upper limit, so set what the command really needs). A command that runs longer is killed and you get the error, the conversation goes on. stdout and stderr are combined, and long output is truncated in the middle. " +
 	"Do not use it for reading, searching or editing files: use dev_read_file, dev_glob, dev_search and dev_edit_file instead. " +

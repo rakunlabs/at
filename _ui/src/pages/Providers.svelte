@@ -3302,12 +3302,14 @@
         </div>
 
         <!-- Models -->
-        <div class="grid grid-cols-4 gap-3">
-          <span class="text-sm font-medium text-dark-text-secondary pt-1.5">Models</span>
-          <div class="col-span-3 space-y-2">
+        <!-- One column on phones: the form clips overflow, so a fixed 4-column
+             row pushed the Fetch button out of view on narrow screens. -->
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <span class="text-sm font-medium text-dark-text-secondary sm:pt-1.5">Models</span>
+          <div class="sm:col-span-3 min-w-0 space-y-2">
             {#each formModels as model, i}
               <div class="flex gap-2 items-center">
-                <span class="flex-1 border border-dark-border bg-dark-elevated px-3 py-1.5 text-sm font-mono text-dark-text-secondary">{model}</span>
+                <span class="flex-1 min-w-0 truncate border border-dark-border bg-dark-elevated px-3 py-1.5 text-sm font-mono text-dark-text-secondary" title={model}>{model}</span>
                 <button
                   type="button"
                   onclick={() => removeModel(i)}
@@ -3317,13 +3319,13 @@
                 </button>
               </div>
             {/each}
-            <div class="flex gap-2">
+            <div class="flex flex-wrap gap-2">
               <input
                 type="text"
                 bind:value={newModelInput}
                 placeholder="model name"
                 onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addModel(); } }}
-                class="flex-1 border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-dark-border-subtle bg-dark-elevated text-dark-text placeholder-dark-text-muted"
+                class="min-w-0 flex-1 basis-40 border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-dark-border-subtle bg-dark-elevated text-dark-text placeholder-dark-text-muted"
               />
               <button
                 type="button"
@@ -3646,9 +3648,9 @@
         </div>
 
         <!-- Embedding Models -->
-        <div class="grid grid-cols-4 gap-3">
-          <span class="text-sm font-medium text-dark-text-secondary pt-1.5">Embedding Models</span>
-          <div class="col-span-3 space-y-2">
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <span class="text-sm font-medium text-dark-text-secondary sm:pt-1.5">Embedding Models</span>
+          <div class="sm:col-span-3 min-w-0 space-y-2">
             {#if formAuthType === 'chatgpt'}
               <p class="text-sm text-dark-text-secondary leading-6">
                 ChatGPT/Codex does not support embeddings. Add a separate OpenAI provider with an API key to use embedding models.
@@ -3656,7 +3658,7 @@
             {:else}
             {#each formEmbeddingModels as model, i}
               <div class="flex gap-2 items-center">
-                <span class="flex-1 border border-dark-border bg-dark-elevated px-3 py-1.5 text-sm font-mono text-dark-text-secondary">{model}</span>
+                <span class="flex-1 min-w-0 truncate border border-dark-border bg-dark-elevated px-3 py-1.5 text-sm font-mono text-dark-text-secondary" title={model}>{model}</span>
                 <button
                   type="button"
                   onclick={() => removeEmbeddingModel(i)}
@@ -3666,13 +3668,13 @@
                 </button>
               </div>
             {/each}
-            <div class="flex gap-2">
+            <div class="flex flex-wrap gap-2">
               <input
                 type="text"
                 bind:value={newEmbeddingModelInput}
                 placeholder="e.g., text-embedding-3-small"
                 onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addEmbeddingModel(); } }}
-                class="flex-1 border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-dark-border-subtle bg-dark-elevated text-dark-text placeholder-dark-text-muted"
+                class="min-w-0 flex-1 basis-40 border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-dark-border-subtle bg-dark-elevated text-dark-text placeholder-dark-text-muted"
               />
               <button
                 type="button"
