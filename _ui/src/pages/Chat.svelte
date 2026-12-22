@@ -7345,7 +7345,7 @@
                stays silent by design, which is why "none found" is phrased as
                an instruction rather than as a verdict. -->
           {#if extensionsAvailable}
-            <details class="text-xs"><summary class="cursor-pointer py-1">Browser extensions · {webConnectionEnabled ? 'on' : 'off'}</summary>
+            <details class="text-xs" id="browser-extensions"><summary class="cursor-pointer py-1">Browser extensions · {webConnectionEnabled ? 'on' : 'off'}</summary>
             <div role="group" aria-label="Browser extensions" class="block">
               <div class="flex items-center gap-2 mb-1">
                 <span class="text-xs font-medium text-dark-text-muted">Browser extensions</span>
@@ -7779,7 +7779,7 @@
     {#if activeBrowserTools.length > 0}
       <div role="status" class="mb-0.5 flex items-center gap-[2ch] border-l-2 border-[var(--oc-green)] bg-dark-surface px-4 py-1.5 text-dark-text-muted sm:px-[22px]">
         <span class="min-w-0 flex-1 truncate" title={activeBrowserTools.map(t => t.name).join(', ')}><span class="text-[var(--oc-green)]">■</span> <span class="tabular-nums">{activeBrowserTools.length}</span> tool source{activeBrowserTools.length === 1 ? '' : 's'} active on this device</span>
-        <button onclick={() => (showSessionPanel = true)} class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent">manage</button>
+        <button onclick={() => openToolGroup(activeLocalServers.length > 0 ? 'browser-mcp' : 'browser-extensions')} aria-haspopup="dialog" aria-label="Manage tool sources active on this device" class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent">manage</button>
       </div>
     {/if}
 

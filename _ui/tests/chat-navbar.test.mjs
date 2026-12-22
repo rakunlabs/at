@@ -28,3 +28,14 @@ test('chat publishes reactive panel state and removes controls on destruction', 
   assert.match(chat, /\$effect\(\(\) => \{\s*storeNavbar\.chatPanels = \{\s*conversationsOpen: showConversations,\s*sessionOpen: showSessionPanel,/);
   assert.match(chat, /onDestroy\(\(\) => \{\s*storeNavbar\.chatPanels = null;/);
 });
+
+test('manage on the device tools strip opens the matching workbench group', () => {
+  // The session sidebar is already open on wide screens, so opening it did nothing.
+  const start = chat.indexOf('{#if activeBrowserTools.length > 0}');
+  const strip = chat.slice(start, chat.indexOf('{/if}\n', start));
+  assert.match(strip, /openToolGroup\(activeLocalServers\.length > 0 \? 'browser-mcp' : 'browser-extensions'\)/);
+  assert.doesNotMatch(strip, /showSessionPanel/);
+  for (const id of ['browser-mcp', 'browser-extensions']) {
+    assert.match(chat, new RegExp(`<details class="text-xs" id="${id}">`));
+  }
+});
