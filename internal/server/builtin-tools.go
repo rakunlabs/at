@@ -216,6 +216,7 @@ var builtinToolSchemas = []builtinToolDef{
 	}, "required": []string{"text"}}},
 
 	// ─── User Preference Tools ───
+	sendEmailToolDef,
 	{Name: "telegram_notify", Description: "Send a short progress notification to the Telegram chat that started the current task (for example 'Started', 'Topic selected: …', 'Uploaded privately: <url>'). The destination is the task's own chat and cannot be chosen; outside a Telegram-started task nothing is sent and the result says so. Keep messages short; at most 20 per task. The final result is delivered automatically, so do not repeat it here.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"message": map[string]any{"type": "string", "description": "Plain text, at most 1500 characters"}}, "required": []string{"message"}}},
 	{Name: "run_log", Description: "Record progress in the run log of the cron schedule that started this work, shown on the Cron schedules page. Call it at meaningful milestones (for example 'Topic selected: …', 'Video rendered', 'Uploaded: <url>') and once at the end with status completed, partial or failed plus a one-line summary of what was and was not done, so a person can tell from the log whether the run achieved its goal. The run is the current one and cannot be chosen; outside a scheduled run nothing is recorded and the result says so. At most 200 entries per run. telegram_notify messages are recorded here automatically, so do not repeat them.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"message": map[string]any{"type": "string", "description": "Plain text, at most 1500 characters"}, "status": map[string]any{"type": "string", "enum": []string{"completed", "partial", "failed"}, "description": "Only for the final report: the outcome of the whole run"}}, "required": []string{"message"}}},
 	{Name: "current_time", Description: "Get the current date and time from the server clock, in UTC and an optional IANA timezone (for example Europe/Istanbul). Defaults to UTC; does not automatically read saved user preferences. Returns RFC3339 timestamps, Unix seconds and UTC offset seconds. Requires no host execution.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"timezone": map[string]any{"type": "string", "description": "IANA timezone name, e.g. Europe/Istanbul or America/New_York. Defaults to UTC."}}}},
@@ -892,7 +893,7 @@ var builtinToolSchemas = []builtinToolDef{
 		},
 	}},
 	{Name: "node_config_get", Description: "Get a node config by ID, including its full `data` blob with sensitive fields unredacted. Used for editing.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"id": multiIDSchema("The node config ID.")}, "required": []string{"id"}}},
-	{Name: "node_config_create", Description: "Create a new node config. The `data` field is a JSON-encoded string (NOT an object) whose internal schema depends on `type`. For email: `{\"host\":\"smtp.example.com\",\"port\":587,\"username\":\"...\",\"password\":\"...\",\"from\":\"...\"}`.", InputSchema: map[string]any{
+	{Name: "node_config_create", Description: "Create a new node config. The `data` field is a JSON-encoded string (NOT an object) whose internal schema depends on `type`. For an email server (type email) over SMTP: `{\"host\":\"smtp.example.com\",\"port\":587,\"username\":\"...\",\"password\":\"...\",\"from\":\"...\"}`, or over Nightmail: `{\"provider\":\"nightmail\",\"api_key\":\"...\",\"from\":\"...\"}`. `allow_agents: true` lets agents send through it with send_email; `allowed_recipients` limits them to addresses or @domains. Turn allow_agents on only when the user asks for it.", InputSchema: map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"name": map[string]any{"type": "string", "description": "Node config name"},
@@ -901,7 +902,7 @@ var builtinToolSchemas = []builtinToolDef{
 		},
 		"required": []string{"name", "type"},
 	}},
-	{Name: "node_config_update", Description: "Update a node config by ID. Pass the full intended state (name + type required).", InputSchema: map[string]any{
+	{Name: "node_config_update", Description: "Update a node config by ID. Pass the full intended state (name + type required). A secret left out or sent as *** keeps its stored value while the server address is unchanged.", InputSchema: map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"id":   map[string]any{"type": "string"},

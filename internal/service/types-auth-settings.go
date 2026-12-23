@@ -34,7 +34,10 @@ type AuthSettings struct {
 	SignupAdmission      string `json:"signup_admission"`
 	DisplayTitle         string `json:"display_title"`
 	MFAPolicy            string `json:"mfa_policy"`
-	MaxSessions          int    `json:"max_sessions"`
+	// MFARequired makes every account set up an authenticator before it can use
+	// anything else. MFAPolicy only says that an enrolled one is always asked.
+	MFARequired bool `json:"mfa_required"`
+	MaxSessions int  `json:"max_sessions"`
 }
 
 func DefaultAuthSettings() AuthSettings {

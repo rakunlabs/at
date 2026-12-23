@@ -4,17 +4,17 @@
 
 <div>
   <label class="block">
-    <span class="text-[11px] font-medium text-dark-text-muted">SMTP Config</span>
+    <span class="text-[11px] font-medium text-dark-text-muted">Email server</span>
   <select
     bind:value={data.config_id}
     class="mt-0.5 w-full px-2 py-1 text-xs border border-dark-border-subtle focus:outline-none focus:ring-1 focus:ring-dark-border-subtle"
   >
-    <option value="">Select config</option>
+    <option value="">Select server</option>
     {#each nodeConfigs as nc}
       <option value={nc.id}>{nc.name}</option>
     {/each}
   </select></label>
-  <div class="mt-0.5 text-[10px] text-dark-text-muted">Configure SMTP servers in Node Configs</div>
+  <div class="mt-0.5 text-[10px] text-dark-text-muted">Add SMTP or Nightmail servers under Settings → Node configurations</div>
 </div>
 <div>
   <label class="block">

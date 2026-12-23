@@ -12,7 +12,6 @@ import (
 
 	"github.com/rakunlabs/ada"
 	str2duration "github.com/xhit/go-str2duration/v2"
-	"golang.org/x/time/rate"
 
 	"github.com/rakunlabs/at/internal/clientip"
 	"github.com/rakunlabs/at/internal/config"
@@ -32,7 +31,8 @@ type Settings struct {
 	version int64
 	native  *Auth
 	routes  http.Handler
-	limit   *rate.Limiter
+	limit   *SourceLimiter
+	mailer  Mailer
 	slots   chan struct{}
 }
 
@@ -94,13 +94,23 @@ func NewSettings(ctx context.Context, cfg config.Server, backend any) (*Settings
 	if err != nil {
 		return nil, err
 	}
-	m := &Settings{store: store, backend: backend, cfg: cfg, clientIP: resolver, limit: rate.NewLimiter(rate.Every(6*time.Second), 5), slots: make(chan struct{}, 2)}
+	m := &Settings{store: store, backend: backend, cfg: cfg, clientIP: resolver, limit: newLoginLimiter(), slots: make(chan struct{}, 2)}
 	if !state.SetupRequired {
 		if _, _, err := m.snapshot(state.Settings); err != nil {
 			return nil, err
 		}
 	}
 	return m, nil
+}
+
+// SetMailer enables security notices. Call it before serving requests.
+func (m *Settings) SetMailer(mailer Mailer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.mailer = mailer
+	if m.native != nil {
+		m.native.mailer = mailer
+	}
 }
 
 func (m *Settings) snapshot(v service.AuthSettings) (*Auth, http.Handler, error) {
@@ -118,6 +128,7 @@ func (m *Settings) snapshot(v service.AuthSettings) (*Auth, http.Handler, error)
 	}
 	// Changing policy must not reset password admission or concurrency limits.
 	a.LoginLimit, a.passwordSlots = m.limit, m.slots
+	a.mfaRequired, a.displayTitle, a.mailer = v.MFARequired, v.DisplayTitle, m.mailer
 	a.allowedOrigins = append([]string(nil), v.AllowedOrigins...)
 	mux := ada.New()
 	a.Register(mux, m.cfg.BasePath)
@@ -198,7 +209,7 @@ func (m *Settings) setup(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, 403, err.Error())
 		return
 	}
-	if !m.limit.Allow() {
+	if !m.limit.allow(m.clientIP, r) {
 		WriteError(w, 429, "setup rate limit exceeded")
 		return
 	}
@@ -234,6 +245,10 @@ func (m *Settings) setup(w http.ResponseWriter, r *http.Request) {
 	body.Username = normalizeNativeUsername(body.Username)
 	if !validNativeUsername(body.Username) {
 		WriteError(w, 400, "username must be 3-128 ASCII letters, digits, or ._@+-")
+		return
+	}
+	if message := weakPassword(body.Username, body.Password); message != "" {
+		WriteError(w, 400, message)
 		return
 	}
 	select {
@@ -304,6 +319,8 @@ type authSettingsRequest struct {
 	service.AuthSettings
 	SessionTTL  *string `json:"session_ttl,omitempty"`
 	RememberTTL *string `json:"remember_ttl,omitempty"`
+	// Proof is required to turn mfa_required off.
+	Proof string `json:"proof,omitempty"`
 }
 
 func (v authSettingsRequest) settings() (service.AuthSettings, error) {
@@ -344,6 +361,17 @@ func (m *Settings) settings(w http.ResponseWriter, r *http.Request) {
 	v, err := req.settings()
 	if err != nil {
 		WriteError(w, 400, err.Error())
+		return
+	}
+	current := m.load(w, r)
+	if current == nil {
+		return
+	}
+	if current.Settings.Version != v.Version {
+		WriteError(w, 409, "settings changed; reload settings and retry")
+		return
+	}
+	if !RuntimeFromRequest(r, nil).admitMFAPolicyChange(w, r, current.Settings.MFARequired, v.MFARequired, req.Proof) {
 		return
 	}
 	saved, err := m.store.SaveAuthSettings(r.Context(), v)

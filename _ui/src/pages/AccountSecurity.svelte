@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import QRCode from 'qrcode';
+  import AuthenticatorEnrollment from '../lib/components/AuthenticatorEnrollment.svelte';
+  import NotificationEmail from '../lib/components/NotificationEmail.svelte';
   import RecentAuth from '../lib/components/RecentAuth.svelte';
   import MyTemporaryAccess from '../lib/components/MyTemporaryAccess.svelte';
-  import { identityAPI, type IdentityLink } from '../lib/api/identity';
+  import { identityAPI, type AuthenticatorEnrollment as Enrollment, type IdentityLink } from '../lib/api/identity';
   import { listAuthPasskeys, passwordPolicyError, type AuthPasskey } from '../lib/api/auth';
   import { externalPopup } from '../lib/helper/auth-popup';
   import { isWebAuthnSupported, startRegistration } from '../lib/helper/webauthn';
@@ -20,12 +21,12 @@
     catch (e: any) { error = e?.response?.data?.message || 'Could not change the tracing preference.'; await loadTraceOptOut(); }
     finally { traceBusy = false; }
   }
-  let status = $state<{enabled: boolean; backup_codes_remaining: number} | null>(null);
+  let status = $state<{enabled: boolean; available?: boolean; backup_codes_remaining: number} | null>(null);
   let keys = $state<AuthPasskey[]>([]); let links = $state<IdentityLink[]>([]); let providers = $state<{id: string; label: string}[]>([]);
   let error = $state(''); let busy = $state(false); let loaded = $state(false); let notice = $state('');
   let purpose = $state(''); let action: ((proof: string) => Promise<void>) | undefined;
   let password = $state(''); let confirm = $state(''); let keyName = $state(''); let code = $state('');
-  let enrollment = $state<{enrollment: string; secret: string; otpauth_uri: string} | null>(null); let qr = $state('');
+  let enrollment = $state<Enrollment | null>(null);
   let linkProof = $state(''); let provider = $state('');
   let factorProof = $state(''); let factorPath = $state('');
   const controller = new AbortController();
@@ -33,19 +34,14 @@
     const [s, l, p, k] = await Promise.all([identityAPI.get('totp/status'), identityAPI.get('identities'), identityAPI.get('login-providers'), storeAuth.passkeys ? listAuthPasskeys() : Promise.resolve({items: []})]);
     status = s.data; links = l.data || []; providers = p.data || []; keys = k.items || []; loaded = true;
   } catch { error = 'Cannot load account security. Check your connection and reload.'; } finally { busy = false; } }
-  onMount(() => { void load(); void loadTraceOptOut(); return () => { controller.abort(); password = confirm = code = linkProof = factorProof = qr = ''; enrollment = null; }; });
+  onMount(() => { void load(); void loadTraceOptOut(); return () => { controller.abort(); password = confirm = code = linkProof = factorProof = ''; enrollment = null; }; });
   function authorize(p: string, fn: (proof: string) => Promise<void>) { purpose = p; action = fn; error = notice = ''; }
   async function authorized(proof: string) { await action?.(proof); purpose = ''; action = undefined; }
-  function holdBackup(codes: string[]) { securityCodes.values = codes; enrollment = null; qr = code = ''; storeAuth.securityHold = true; }
+  function holdBackup(codes: string[]) { securityCodes.values = codes; enrollment = null; code = ''; storeAuth.securityHold = true; }
   async function mutateFactor(path: string, proof: string) {
     storeAuth.securityHold = true;
     try { const { data } = await identityAPI.post(path, { proof, code }); code = ''; if (data?.backup_codes) holdBackup(data.backup_codes); else returnToLogin(); }
     catch (e) { storeAuth.securityHold = false; throw e; }
-  }
-  async function confirmEnrollment(e: SubmitEvent) { e.preventDefault(); if (busy) return; busy = true; error = ''; storeAuth.securityHold = true;
-    try { const { data } = await identityAPI.post('totp/confirm', { enrollment: enrollment!.enrollment, code }); holdBackup(data.backup_codes); }
-    catch { storeAuth.securityHold = false; error = 'Could not activate the authenticator. Enter a fresh code, or start enrollment again if it expired.'; }
-    finally { busy = false; code = ''; }
   }
   async function finishFactor(e: SubmitEvent) {
     e.preventDefault(); if (busy) return; busy = true; error = '';
@@ -93,17 +89,15 @@
     <section class="settings-section"><h2 class="settings-section-title">Authenticator</h2>
       <p class="settings-note">{status?.enabled ? `Enabled · ${status.backup_codes_remaining} backup codes remaining` : 'Add a second step to password, passkey and identity-provider sign-in.'}</p>
       {#if enrollment}
-        <p class="settings-note">Scan this QR code with your authenticator. It is generated locally in your browser. Enrollment expires after five minutes.</p>
-        {#if qr}<img src={qr} alt="Authenticator enrollment QR code" width="224" height="224" class="" />{/if}
-        <label>Manual setup key<input readonly value={enrollment.secret} class="font-mono" onclick={e => e.currentTarget.select()} /></label>
-        <p class="settings-note">Time-based (TOTP), 6 digits, SHA-1, 30-second period.</p>
-        <form class="space-y-4 max-w-md" onsubmit={confirmEnrollment}><label>Six-digit code<input bind:value={code} inputmode="numeric" pattern="[0-9]{6}" required autocomplete="one-time-code" /></label><button class="settings-primary" disabled={busy}>Activate authenticator</button> <button type="button" class="settings-button" disabled={busy} onclick={() => { enrollment = null; qr = code = ''; }}>Cancel enrollment</button></form>
+        <AuthenticatorEnrollment {enrollment} oncancel={() => { enrollment = null; }} />
       {:else if status?.enabled}
         <p class="settings-note">Regenerating codes or removing the authenticator ends all sessions.</p>
         {#if factorProof}<form class="space-y-4 max-w-md" onsubmit={finishFactor}><label>Fresh authenticator or unused backup code<input bind:value={code} required autocomplete="one-time-code" /></label><p class="settings-note">If you just used an authenticator code during verification, wait for the next code.</p><button class="settings-primary" disabled={busy}>{factorPath === 'totp/remove' ? 'Remove authenticator and sign out' : 'Generate new backup codes'}</button><button type="button" class="settings-button" disabled={busy} onclick={() => { factorProof = code = ''; }}>Cancel</button></form>
         {:else}<div class="flex flex-wrap gap-2"><button class="settings-button" disabled={!!purpose || busy} onclick={() => authorize('totp.backup-codes', async proof => { factorProof = proof; factorPath = 'totp/backup-codes/regenerate'; code = ''; })}>Regenerate backup codes</button><button class="settings-button" disabled={!!purpose || busy} onclick={() => authorize('totp.remove', async proof => { factorProof = proof; factorPath = 'totp/remove'; code = ''; })}>Remove authenticator</button></div>{/if}
-      {:else}<button class="settings-primary" disabled={!!purpose || busy} onclick={() => authorize('totp.enroll', async proof => { const { data } = await identityAPI.post('totp/enroll', { proof }); enrollment = data; qr = await QRCode.toDataURL(data.otpauth_uri, { width: 224, margin: 4 }); })}>Set up authenticator</button>{/if}
+      {:else if status?.available === false}<p class="settings-note">Not available yet: this installation has no encryption key, so authenticator secrets cannot be stored safely. An administrator must set <code>store.encryption_key</code> in the server configuration and restart AT.</p>
+      {:else}<button class="settings-primary" disabled={!!purpose || busy} onclick={() => authorize('totp.enroll', async proof => { const { data } = await identityAPI.post('totp/enroll', { proof }); enrollment = data; })}>Set up authenticator</button>{/if}
     </section>
+    <NotificationEmail />
     <section class="settings-section"><h2 class="settings-section-title">Password</h2><p class="settings-note">Set or change a local password using any current sign-in method. This ends all sessions.</p>
       <form class="space-y-4 max-w-md" onsubmit={e => { e.preventDefault(); error = passwordPolicyError(password) || (password !== confirm ? 'Passwords do not match.' : ''); if (!error) authorize('password.change', async proof => { await identityAPI.post('password', { new_password: password, proof }); password = confirm = ''; returnToLogin(); }); }}>
         <label>New password<input type="password" bind:value={password} required autocomplete="new-password" /><span class="settings-note">At least 8 characters.</span></label><label>Confirm password<input type="password" bind:value={confirm} required autocomplete="new-password" /></label><button class="settings-button" disabled={!!purpose || busy}>Change password</button>

@@ -16,7 +16,6 @@ import (
 	"github.com/rakunlabs/ada/middleware/auth/cookie"
 	"github.com/rakunlabs/ada/middleware/auth/issuer"
 
-	"github.com/rakunlabs/at/internal/httpx"
 	"github.com/rakunlabs/at/internal/service"
 )
 
@@ -183,7 +182,7 @@ func (a *Auth) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	pair := nativeAuthPair(u, s, access, refresh)
 	a.setCredentialCookies(w, r, pair, s.Remember)
-	httpx.JSON(w, pair.Identity, 200)
+	a.writeIdentity(w, r, pair.Identity)
 }
 
 // NewJanitor returns an Auth that can only run the credential janitor, for

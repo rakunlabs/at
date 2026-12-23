@@ -258,6 +258,7 @@ func (a *Auth) mobileToken(w http.ResponseWriter, r *http.Request) {
 		a.mobileFailure(w, err)
 		return
 	}
+	a.notifySecurity(r, u.ID, "New sign-in from a mobile app")
 	a.mobileTokens(w, u, s, access, refresh)
 }
 

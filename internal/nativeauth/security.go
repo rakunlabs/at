@@ -165,7 +165,10 @@ func securityAudit(action, user, outcome string) {
 func (a *Auth) securityError(w http.ResponseWriter, err error) {
 	if errors.Is(err, service.ErrAuthConflict) {
 		WriteError(w, 401, "invalid or expired security request")
+	} else if errors.Is(err, service.ErrAuthEncryptionRequired) {
+		WriteError(w, 409, "authenticator setup needs an installation encryption key; ask an administrator to set store.encryption_key and restart AT")
 	} else {
+		slog.Error("account security failed", "error", err.Error())
 		WriteError(w, 503, "account security unavailable")
 	}
 }
@@ -340,6 +343,11 @@ func (a *Auth) registerSecurity(mux *ada.Server, base string) {
 	self.Use(a.Require(false))
 	self.POST("/reauth/begin", a.reauthBegin)
 	self.POST("/reauth/finish", a.reauthFinish)
+	self.POST("/reauth/mfa", a.reauthMFA)
+	self.GET("/notification-email", a.notifyEmailStatus)
+	self.POST("/notification-email/begin", a.notifyEmailBegin)
+	self.POST("/notification-email/confirm", a.notifyEmailConfirm)
+	self.POST("/notification-email/remove", a.notifyEmailRemove)
 	self.GET("/totp/status", a.totpStatus)
 	self.POST("/totp/enroll", a.totpEnroll)
 	self.POST("/totp/confirm", a.totpConfirm)

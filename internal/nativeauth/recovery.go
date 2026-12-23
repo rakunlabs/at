@@ -108,7 +108,7 @@ func (a *Auth) recoveryInspect(w http.ResponseWriter, r *http.Request) {
 func (a *Auth) recoveryRedeem(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if !a.SameOrigin(w, r) || !a.passkeyRate(w) {
+	if !a.SameOrigin(w, r) || !a.passkeyRate(w, r) {
 		return
 	}
 	var req struct {
@@ -129,15 +129,21 @@ func (a *Auth) recoveryRedeem(w http.ResponseWriter, r *http.Request) {
 	defer func() { <-a.passwordSlots }()
 	// Validate authority before doing expensive hashing, then validate again in
 	// the replacement transaction after obtaining its account lock.
+	username := ""
 	err := a.security.UpdateAuthSecurity(r.Context(), user, "", -1, func(u *service.AuthSecurityUpdate) error {
 		if securityTransaction(u, req.Ticket, "", "recovery") == nil {
 			return service.ErrAuthConflict
 		}
+		username = u.User.Username
 		return nil
 	})
 	if err != nil {
 		securityAudit("recovery.redeem", user, "rejected")
 		a.securityError(w, err)
+		return
+	}
+	if message := weakPassword(username, req.Password); message != "" {
+		WriteError(w, 400, message)
 		return
 	}
 	hash, err := a.password.Hash(req.Password)
@@ -162,6 +168,7 @@ func (a *Auth) recoveryRedeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	securityAudit("recovery.redeem", user, "success")
+	a.notifySecurity(r, user, "Account recovered with a recovery link; password and sign-in methods were reset")
 	a.clearCredentialCookies(w, r)
 	w.WriteHeader(204)
 }

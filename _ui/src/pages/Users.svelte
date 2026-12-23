@@ -6,6 +6,7 @@
   import { isNativeAdmin, returnToLogin, storeAuth } from '@/lib/store/auth.svelte';
   import { storeNavbar } from '@/lib/store/store.svelte';
   import { addToast } from '@/lib/store/toast.svelte';
+  import RecentAuth from '@/lib/components/RecentAuth.svelte';
   import AdminRecovery from '@/lib/components/AdminRecovery.svelte';
   import UserLoginHistory from '@/lib/components/UserLoginHistory.svelte';
 
@@ -27,6 +28,8 @@
   let admin = $state(false);
   let resetTarget = $state('');
   let resetPassword = $state('');
+  // Creating an administrator and resetting a password need a fresh verification.
+  let verifying = $state<'' | 'create' | 'reset'>('');
   // One row is expanded at a time: the detail is a per-account query, and two
   // open panels would compete for the same vertical space on a phone.
   let expanded = $state('');
@@ -90,15 +93,16 @@
     }
   }
 
-  async function create(event: SubmitEvent) {
-    event.preventDefault();
+  async function create(proof = '') {
     if (busy) return;
     formError = passwordPolicyError(password);
     if (formError) return;
+    if (admin && !proof) { verifying = 'create'; return; }
+    verifying = '';
     if (admin && !window.confirm(`Give ${username} administrator access? Administrators control this entire AT installation, including secrets, files and users.`)) return;
     busy = true;
     try {
-      const identity = await createAuthUser({ username, password, admin });
+      const identity = await createAuthUser({ username, password, admin, ...(proof ? { proof } : {}) });
       creating = false;
       username = '';
       admin = false;
@@ -111,13 +115,15 @@
     } finally { password = ''; busy = false; }
   }
 
-  async function mutate(user: AuthUser, action: 'enable' | 'disable' | 'revoke' | 'password' | 'unlock' | 'delete') {
+  async function mutate(user: AuthUser, action: 'enable' | 'disable' | 'revoke' | 'password' | 'unlock' | 'delete', proof = '') {
     if (busy || loading) return;
     const self = user.id === storeAuth.identity?.subject;
     const label = authUserLabel(user);
     if (action === 'password') {
       formError = passwordPolicyError(resetPassword);
       if (formError) return;
+      if (!proof) { verifying = 'reset'; return; }
+      verifying = '';
     }
     const description = action === 'disable' ? 'Disable this account and end all its sessions? It cannot sign in until re-enabled.'
       : action === 'unlock' ? 'Clear the incorrect-password counter and allow password sign-in now?'
@@ -130,7 +136,7 @@
     error = '';
     formError = '';
     try {
-      if (action === 'password') await resetAuthUserPassword(user.id, resetPassword);
+      if (action === 'password') await resetAuthUserPassword(user.id, resetPassword, proof);
       else if (action === 'unlock') await unlockAuthUserLogin(user.id);
       else if (action === 'revoke') await revokeAuthUserSessions(user.id);
       else if (action === 'delete') await deleteAuthUser(user.id);
@@ -167,7 +173,7 @@
       </div>
       <div class="flex items-center gap-2">
         <button onclick={() => load(page, cursors[page])} disabled={busy || loading} class={iconButton} title="Refresh"><RefreshCw size={14} /></button>
-        <button class={primaryButton} disabled={busy || loading} aria-expanded={creating} aria-controls="create-user" onclick={() => { creating = !creating; resetTarget = ''; password = resetPassword = formError = ''; }}><Plus size={12} />{creating ? 'Close' : 'New User'}</button>
+        <button class={primaryButton} disabled={busy || loading} aria-expanded={creating} aria-controls="create-user" onclick={() => { creating = !creating; resetTarget = ''; password = resetPassword = formError = verifying = ''; }}><Plus size={12} />{creating ? 'Close' : 'New User'}</button>
       </div>
     </div>
 
@@ -177,9 +183,9 @@
       <div class="border border-dark-border mb-6 bg-dark-surface" id="create-user">
         <div class="flex items-center justify-between px-4 py-3 border-b border-dark-border">
           <span class="text-sm font-medium text-dark-text">Create local user</span>
-          <button onclick={() => { creating = false; password = formError = ''; }} class="p-1 hover:bg-dark-elevated text-dark-text-muted"><X size={14} /></button>
+          <button onclick={() => { creating = false; password = formError = verifying = ''; }} class="p-1 hover:bg-dark-elevated text-dark-text-muted"><X size={14} /></button>
         </div>
-        <form onsubmit={create} aria-busy={busy} class="p-4 space-y-4">
+        <form onsubmit={event => { event.preventDefault(); void create(); }} aria-busy={busy} class="p-4 space-y-4">
           <fieldset disabled={busy} class="space-y-4">
             <div class="grid grid-cols-4 gap-3 items-center">
               <label for="user-username" class="text-sm font-medium text-dark-text-secondary">Username</label>
@@ -198,10 +204,11 @@
           </fieldset>
           {#if formError && !resetTarget}<p role="alert" class="text-xs text-red-400">{formError}</p>{/if}
           <div class="flex justify-end gap-2 pt-3 border-t border-dark-border">
-            <button type="button" disabled={busy} class={smallButton} onclick={() => { creating = false; password = formError = ''; }}>Cancel</button>
+            <button type="button" disabled={busy} class={smallButton} onclick={() => { creating = false; password = formError = verifying = ''; }}>Cancel</button>
             <button disabled={busy} class={primaryButton}>{busy ? 'Creating…' : 'Create user'}</button>
           </div>
         </form>
+        {#if verifying === 'create'}<div class="px-4 pb-4"><RecentAuth purpose="user.admin" onproof={create} oncancel={() => verifying = ''} /></div>{/if}
       </div>
     {/if}
 
@@ -256,7 +263,7 @@
                       {#if user.password_locked_until}
                         <button class={iconButton} disabled={busy || loading} title="Unlock password sign-in" onclick={() => mutate(user, 'unlock')}><Unlock size={14} /></button>
                       {/if}
-                      <button class={iconButton} disabled={busy || loading} title="Reset password" onclick={() => { resetTarget = resetTarget === user.id ? '' : user.id; creating = false; password = resetPassword = formError = ''; }}><KeyRound size={14} /></button>
+                      <button class={iconButton} disabled={busy || loading} title="Reset password" onclick={() => { resetTarget = resetTarget === user.id ? '' : user.id; creating = false; password = resetPassword = formError = verifying = ''; }}><KeyRound size={14} /></button>
                       <button class={iconButton} disabled={busy || loading} title="Sign out all sessions" onclick={() => mutate(user, 'revoke')}><LogOut size={14} /></button>
                       <button class={iconButton} disabled={busy || loading || (!user.disabled && user.id === storeAuth.identity?.subject)} title={user.id === storeAuth.identity?.subject ? 'You cannot disable your own account' : user.disabled ? 'Enable account' : 'Disable account'} onclick={() => mutate(user, user.disabled ? 'enable' : 'disable')}><Power size={14} /></button>
                       <!-- Deletion confirms through the prompt rather than an
@@ -273,8 +280,9 @@
                       <input id="reset-password" type="password" required autocomplete="new-password" disabled={busy} bind:value={resetPassword} class={inputClass} />
                       <p class="text-xs text-dark-text-muted">At least 8 characters. All sessions end.{user.id === storeAuth.identity?.subject ? ' You will be signed out.' : ' Share the new password securely.'}</p>
                       {#if formError}<p role="alert" class="text-xs text-red-400">{formError}</p>{/if}
-                      <div class="flex gap-2"><button disabled={busy || loading} class={primaryButton}>{busy ? 'Resetting…' : 'Reset password'}</button><button type="button" disabled={busy} class={smallButton} onclick={() => { resetTarget = ''; resetPassword = formError = ''; }}>Cancel</button></div>
+                      <div class="flex gap-2"><button disabled={busy || loading} class={primaryButton}>{busy ? 'Resetting…' : 'Reset password'}</button><button type="button" disabled={busy} class={smallButton} onclick={() => { resetTarget = ''; resetPassword = formError = verifying = ''; }}>Cancel</button></div>
                     </form>
+                    {#if verifying === 'reset'}<div class="mt-3 max-w-md"><RecentAuth purpose="user.password" onproof={proof => mutate(user, 'password', proof)} oncancel={() => verifying = ''} /></div>{/if}
                   </td></tr>
                 {/if}
                 {#if expanded === user.id}

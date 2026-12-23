@@ -28,7 +28,6 @@ import (
 	"github.com/rakunlabs/ada/middleware/auth/password"
 	"github.com/rakunlabs/ada/middleware/auth/session"
 	"github.com/rakunlabs/ada/middleware/auth/strategy/passkey"
-	"golang.org/x/time/rate"
 
 	"github.com/rakunlabs/at/internal/clientip"
 	"github.com/rakunlabs/at/internal/config"
@@ -45,6 +44,9 @@ const nativeRememberTTL = 30 * 24 * time.Hour
 // 8 matches NIST SP 800-63B's minimum for user-chosen secrets. Length alone is
 // weak protection here, so enrol a second factor on administrator accounts.
 const nativePasswordMinLength = 8
+
+// passwordSlotWait lets sign-ins that arrive together queue briefly.
+const passwordSlotWait = 3 * time.Second
 
 // nativePasswordMaxBytes bounds the hashing work a single request can request.
 const nativePasswordMaxBytes = 1024
@@ -112,7 +114,7 @@ type Auth struct {
 	clientIP           clientip.Resolver
 	session            session.Session
 	password           password.PBKDF2
-	LoginLimit         *rate.Limiter
+	LoginLimit         *SourceLimiter
 	passwordSlots      chan struct{}
 	allowedOrigins     []string
 	oauthMu            sync.Mutex
@@ -122,6 +124,10 @@ type Auth struct {
 	mobileStore        service.AuthMobileStorer
 	mobileBeginMu      sync.Mutex
 	mobileBeginSources map[string]nativeMobileSource
+	// mfaRequired, displayTitle and mailer are set per settings snapshot.
+	mfaRequired  bool
+	displayTitle string
+	mailer       Mailer
 	// OnUserDeleted releases resources held outside the database for a
 	// deleted account (its developer home volume). Failures are logged only.
 	OnUserDeleted func(ctx context.Context, userID string)
@@ -167,7 +173,7 @@ func New(cfg config.Server, store any) (*Auth, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &Auth{store: authStore, cfg: c, clientIP: resolver, password: nativePasswordHasher(), LoginLimit: rate.NewLimiter(rate.Every(6*time.Second), 5), passwordSlots: make(chan struct{}, 2)}
+	a := &Auth{store: authStore, cfg: c, clientIP: resolver, password: nativePasswordHasher(), LoginLimit: newLoginLimiter(), passwordSlots: make(chan struct{}, 2)}
 	a.credentials, ok = store.(service.AuthCredentialStorer)
 	if !ok {
 		return nil, fmt.Errorf("native_auth requires a persistent AuthCredentialStorer")
@@ -329,6 +335,9 @@ func (a *Auth) Require(admin bool) func(http.Handler) http.Handler {
 					WriteError(w, 403, "management access is administrator-only")
 					return
 				}
+				if !a.mfaSetupRoute(r) && !a.AdmitMFA(w, r, pair.Identity.Subject) {
+					return
+				}
 				ctx := context.WithValue(r.Context(), SessionContextKey{}, pair)
 				ctx = context.WithValue(ctx, MobileContextKey{}, true)
 				next.ServeHTTP(w, r.WithContext(identity.WithContext(ctx, pair.Identity)))
@@ -348,6 +357,9 @@ func (a *Auth) Require(admin bool) func(http.Handler) http.Handler {
 			}
 			if admin && !pair.Identity.HasRole("admin") {
 				WriteError(w, http.StatusForbidden, "management access is administrator-only")
+				return
+			}
+			if !a.mfaSetupRoute(r) && !a.AdmitMFA(w, r, pair.Identity.Subject) {
 				return
 			}
 			ctx := context.WithValue(r.Context(), SessionContextKey{}, pair)
@@ -405,10 +417,12 @@ func validNativeUsername(name string) bool {
 }
 
 func (a *Auth) passwordSlot(w http.ResponseWriter) bool {
+	timer := time.NewTimer(passwordSlotWait)
+	defer timer.Stop()
 	select {
 	case a.passwordSlots <- struct{}{}:
 		return true
-	default:
+	case <-timer.C:
 		WriteError(w, 429, "authentication busy; retry later")
 		return false
 	}
@@ -418,7 +432,7 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	if !a.SameOrigin(w, r) {
 		return
 	}
-	if !a.LoginLimit.Allow() {
+	if !a.LoginLimit.allow(a.clientIP, r) {
 		w.Header().Set("Retry-After", "6")
 		WriteError(w, 429, "login rate limit exceeded")
 		return
@@ -487,8 +501,9 @@ func (a *Auth) finishCompletedLogin(w http.ResponseWriter, r *http.Request, u *s
 	a.setCredentialCookies(w, r, pair, remember)
 	securityAudit("login", u.ID, "success")
 	a.recordLoginEvent(r, u.ID, "login_success")
+	a.noteDevice(w, r, u.ID)
 	w.Header().Set("Cache-Control", "no-store")
-	httpx.JSON(w, pair.Identity, 200)
+	a.writeIdentity(w, r, pair.Identity)
 }
 
 func (a *Auth) createUser(bootstrap bool) http.HandlerFunc {
@@ -497,7 +512,7 @@ func (a *Auth) createUser(bootstrap bool) http.HandlerFunc {
 			return
 		}
 		if bootstrap {
-			if !a.LoginLimit.Allow() {
+			if !a.LoginLimit.allow(a.clientIP, r) {
 				WriteError(w, 429, "login rate limit exceeded")
 				return
 			}
@@ -512,6 +527,7 @@ func (a *Auth) createUser(bootstrap bool) http.HandlerFunc {
 			Username string `json:"username"`
 			Password string `json:"password"`
 			Admin    bool   `json:"admin"`
+			Proof    string `json:"proof"`
 		}
 		if !DecodeBody(w, r, &req) {
 			return
@@ -519,6 +535,13 @@ func (a *Auth) createUser(bootstrap bool) http.HandlerFunc {
 		req.Username = normalizeNativeUsername(req.Username)
 		if !validNativeUsername(req.Username) {
 			WriteError(w, 400, "username must be 3-128 ASCII letters, digits, or ._@+-")
+			return
+		}
+		if message := weakPassword(req.Username, req.Password); message != "" {
+			WriteError(w, 400, message)
+			return
+		}
+		if req.Admin && !bootstrap && !a.requireProof(w, r, "user.admin", req.Proof) {
 			return
 		}
 		if !a.passwordSlot(w) {
@@ -595,7 +618,7 @@ func (a *Auth) Register(mux *ada.Server, base string) {
 	self := mux.Group(base + "/auth")
 	self.Use(a.Require(false))
 	self.GET("/me", func(w http.ResponseWriter, r *http.Request) {
-		httpx.JSON(w, identity.FromContext(r.Context()), 200)
+		a.writeIdentity(w, r, identity.FromContext(r.Context()))
 	})
 	self.POST("/password", a.changePassword(false))
 	admin := mux.Group(base + "/auth/users")
@@ -626,7 +649,10 @@ func (a *Auth) sessionStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	var id *identity.Identity
 	if err == nil && pair != nil {
-		id = pair.Identity
+		if id, err = a.withMFAClaim(r.Context(), pair.Identity); err != nil {
+			WriteError(w, http.StatusServiceUnavailable, "authentication unavailable")
+			return
+		}
 	}
 	// This is a shape hint, not proof of validity; refresh still validates the
 	// credential transactionally and rotates only under the browser's lock.

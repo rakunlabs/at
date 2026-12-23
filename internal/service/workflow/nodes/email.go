@@ -1,24 +1,16 @@
 package nodes
 
 import (
-	"bufio"
 	"context"
-	"crypto/tls"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"net"
-	"net/http"
-	"net/url"
 	"strings"
-	"time"
 
 	"github.com/rytsh/mugo/templatex"
 
 	"github.com/rakunlabs/at/internal/render"
 	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/internal/service/mailer"
 	"github.com/rakunlabs/at/internal/service/workflow"
-	"github.com/wneessen/go-mail"
 )
 
 func (*emailNode) Meta() workflow.NodeMeta {
@@ -26,7 +18,7 @@ func (*emailNode) Meta() workflow.NodeMeta {
 		Type:        "email",
 		Label:       "Email",
 		Category:    "processing",
-		Description: "Send an email via SMTP with Go template support",
+		Description: "Send an email through one of the workspace's email servers, with Go template support",
 		Inputs: []workflow.PortMeta{
 			{Name: "data", Type: workflow.PortTypeData, Accept: []workflow.PortType{workflow.PortTypeText}, Label: "Data", Position: "left"},
 			{Name: "values", Type: workflow.PortTypeData, Label: "Values", Position: "left"},
@@ -40,7 +32,7 @@ func (*emailNode) Meta() workflow.NodeMeta {
 		},
 		Fields: []workflow.FieldMeta{
 			{Name: "label", Type: "string", Required: true, Description: "Display name"},
-			{Name: "config_id", Type: "string", Required: true, Description: "NodeConfig ID with SMTP settings"},
+			{Name: "config_id", Type: "string", Required: true, Description: "ID of the email server (node config of type email)"},
 			{Name: "to", Type: "string", Required: true, Description: "Recipient addresses (Go template, comma-separated)"},
 			{Name: "cc", Type: "string", Description: "CC addresses"},
 			{Name: "bcc", Type: "string", Description: "BCC addresses"},
@@ -56,13 +48,13 @@ func (*emailNode) Meta() workflow.NodeMeta {
 	}
 }
 
-// emailNode sends an email via SMTP using a referenced NodeConfig for server
+// emailNode sends an email using a referenced NodeConfig for server
 // settings. All string config fields (to, cc, bcc, subject, body, from,
 // reply_to) support Go text/template syntax.
 //
 // Config (node.Data):
 //
-//	"config_id":     string — ID of the NodeConfig (type "email") with SMTP settings (required)
+//	"config_id":     string — ID of the NodeConfig (type "email") with the server settings (required)
 //	"to":            string — comma-separated recipient list template (required)
 //	"cc":            string — comma-separated CC list template (optional)
 //	"bcc":           string — comma-separated BCC list template (optional)
@@ -74,17 +66,7 @@ func (*emailNode) Meta() workflow.NodeMeta {
 //	"attachments":   string — run-workspace file paths, one per line or comma-separated (template, optional)
 //	"inline_images": string — run-workspace image paths embedded in an HTML body (template, optional)
 //
-// NodeConfig Data (type "email"):
-//
-//	"host":                 string — SMTP server hostname
-//	"port":                 float64 — SMTP server port (25, 465, 587)
-//	"username":             string — SMTP auth username
-//	"password":             string — SMTP auth password (encrypted at rest)
-//	"from":                 string — default sender address
-//	"tls":                  bool   — use implicit TLS (port 465); false = STARTTLS
-//	"no_tls":               bool   — disable TLS entirely (plain SMTP, default false)
-//	"insecure_skip_verify": bool   — skip TLS verification (default false)
-//	"proxy":                string — HTTP Connect Proxy URL (optional, e.g. http://user:pass@proxy:8080)
+// The NodeConfig data is service.EmailServerConfig (SMTP or Nightmail).
 //
 // Input ports:
 //
@@ -181,19 +163,6 @@ func (n *emailNode) Validate(_ context.Context, reg *workflow.Registry) error {
 	return nil
 }
 
-// smtpConfig holds parsed SMTP settings from the NodeConfig Data blob.
-type smtpConfig struct {
-	Host               string `json:"host"`
-	Port               int    `json:"port"`
-	Username           string `json:"username"`
-	Password           string `json:"password"`
-	From               string `json:"from"`
-	TLS                bool   `json:"tls"`
-	NoTLS              bool   `json:"no_tls"`
-	InsecureSkipVerify bool   `json:"insecure_skip_verify"`
-	Proxy              string `json:"proxy"`
-}
-
 func (n *emailNode) Run(ctx context.Context, reg *workflow.Registry, inputs map[string]any) (workflow.NodeResult, error) {
 	// Look up SMTP configuration.
 	cfg, err := reg.NodeConfigLookup(n.configID)
@@ -203,26 +172,19 @@ func (n *emailNode) Run(ctx context.Context, reg *workflow.Registry, inputs map[
 	if cfg == nil {
 		return nil, fmt.Errorf("email: config %q not found", n.configID)
 	}
-	if cfg.Type != "email" {
+	if cfg.Type != service.NodeConfigTypeEmail {
 		return nil, fmt.Errorf("email: config %q has type %q, expected \"email\"", n.configID, cfg.Type)
 	}
-
-	var sc smtpConfig
-	if err := json.Unmarshal([]byte(cfg.Data), &sc); err != nil {
-		return nil, fmt.Errorf("email: parse config data: %w", err)
+	serverConfig, err := service.ParseEmailServer(cfg.Data)
+	if err != nil {
+		return nil, fmt.Errorf("email: config %q: %w", n.configID, err)
 	}
-
-	if sc.Host == "" {
-		return nil, fmt.Errorf("email: config %q missing 'host'", n.configID)
-	}
-	if sc.Port == 0 {
-		sc.Port = 587
-	}
+	server := serverConfig.Server()
 
 	// Build template context.
 	tmplCtx := buildTemplateContext(inputs)
 	extraFuncs := varFuncMap(reg)
-	extraFuncs["markdown"] = markdownToHTML
+	extraFuncs["markdown"] = mailer.MarkdownToHTML
 
 	// Inline images are resolved first so the body template can reference
 	// them with {{cid ...}}.
@@ -259,18 +221,12 @@ func (n *emailNode) Run(ctx context.Context, reg *workflow.Registry, inputs map[
 	body = appendUnreferencedImages(body, inlineImages)
 
 	// Resolve sender: node override > config default.
-	from := sc.From
-	if n.fromTmpl != "" {
-		rendered, err := renderEmailTemplate("from", n.fromTmpl, tmplCtx, extraFuncs)
-		if err != nil {
-			return nil, err
-		}
-		if rendered != "" {
-			from = rendered
-		}
+	from, err := renderEmailTemplate("from", n.fromTmpl, tmplCtx, extraFuncs)
+	if err != nil {
+		return nil, err
 	}
-	if from == "" {
-		return nil, fmt.Errorf("email: no 'from' address configured")
+	if from != "" {
+		server.From, server.FromName = from, ""
 	}
 
 	replyTo, err := renderEmailTemplate("reply_to", n.replyToTmpl, tmplCtx, extraFuncs)
@@ -283,88 +239,22 @@ func (n *emailNode) Run(ctx context.Context, reg *workflow.Registry, inputs map[
 		return nil, err
 	}
 
-	// Create the message
-	m := mail.NewMsg()
-	if err := m.From(from); err != nil {
-		return nil, fmt.Errorf("email: set from: %w", err)
-	}
-	if err := m.To(splitAddresses(to)...); err != nil {
-		return nil, fmt.Errorf("email: set to: %w", err)
-	}
-	if ccAddresses := splitAddresses(cc); len(ccAddresses) > 0 {
-		if err := m.Cc(ccAddresses...); err != nil {
-			return nil, fmt.Errorf("email: set cc: %w", err)
-		}
-	}
-	if bccAddresses := splitAddresses(bcc); len(bccAddresses) > 0 {
-		if err := m.Bcc(bccAddresses...); err != nil {
-			return nil, fmt.Errorf("email: set bcc: %w", err)
-		}
-	}
-	m.Subject(subject)
-	m.SetBodyString(mail.ContentType(n.contentType), body)
-
-	if replyTo != "" {
-		if err := m.ReplyTo(replyTo); err != nil {
-			return nil, fmt.Errorf("email: set reply-to: %w", err)
-		}
-	}
-	if err := embedInMessage(m, inlineImages); err != nil {
-		return nil, fmt.Errorf("email: %w", err)
-	}
-	if err := attachToMessage(m, attachments); err != nil {
-		return nil, fmt.Errorf("email: %w", err)
-	}
-
-	// Configure the client
-	opts := []mail.Option{
-		mail.WithPort(sc.Port),
-		mail.WithTimeout(30 * time.Second),
-	}
-
-	if sc.Username != "" || sc.Password != "" {
-		opts = append(opts, mail.WithSMTPAuth(mail.SMTPAuthPlain), mail.WithUsername(sc.Username), mail.WithPassword(sc.Password))
-	}
-
-	// TLS Configuration
-	if sc.NoTLS {
-		// No TLS at all (plain SMTP)
-		opts = append(opts, mail.WithTLSPolicy(mail.NoTLS))
+	message := mailer.Message{To: splitAddresses(to), Cc: splitAddresses(cc), Bcc: splitAddresses(bcc), ReplyTo: replyTo, Subject: subject, Attachments: attachments}
+	if n.contentType == "text/html" {
+		message.HTML = body
 	} else {
-		tlsConfig := &tls.Config{
-			ServerName:         sc.Host,
-			InsecureSkipVerify: sc.InsecureSkipVerify,
-		}
-		opts = append(opts, mail.WithTLSConfig(tlsConfig))
-
-		if sc.TLS {
-			// Implicit TLS (usually port 465)
-			opts = append(opts, mail.WithSSL(), mail.WithTLSPolicy(mail.TLSMandatory))
-		} else {
-			// STARTTLS (usually port 587) or plain
-			opts = append(opts, mail.WithTLSPolicy(mail.TLSOpportunistic))
-		}
+		message.Text = body
 	}
-
-	// Proxy Configuration
-	if sc.Proxy != "" {
-		proxyURL, err := url.Parse(sc.Proxy)
-		if err != nil {
-			return nil, fmt.Errorf("email: parse proxy url: %w", err)
-		}
-
-		dialFunc := func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return dialViaProxy(ctx, proxyURL, addr)
-		}
-		opts = append(opts, mail.WithDialContextFunc(dialFunc))
+	for _, img := range inlineImages {
+		file := img.File
+		file.ContentID = img.contentID
+		message.Inline = append(message.Inline, file)
 	}
-
-	c, err := mail.NewClient(sc.Host, opts...)
-	if err != nil {
-		return nil, fmt.Errorf("email: create client: %w", err)
+	// Mistakes in the step fail the node; only delivery reaches the error port.
+	if err := mailer.Validate(server, message); err != nil {
+		return nil, fmt.Errorf("email: %w", err)
 	}
-
-	sendErr := c.DialAndSend(m)
+	sendErr := mailer.Send(ctx, server, message)
 
 	outData := map[string]any{
 		"status": "sent",
@@ -372,14 +262,14 @@ func (n *emailNode) Run(ctx context.Context, reg *workflow.Registry, inputs map[
 	if len(attachments) > 0 {
 		names := make([]string, len(attachments))
 		for i, a := range attachments {
-			names[i] = a.name
+			names[i] = a.Name
 		}
 		outData["attachments"] = names
 	}
 	if len(inlineImages) > 0 {
 		names := make([]string, len(inlineImages))
 		for i, img := range inlineImages {
-			names[i] = img.name
+			names[i] = img.Name
 		}
 		outData["inline_images"] = names
 	}
@@ -399,7 +289,7 @@ func (n *emailNode) Run(ctx context.Context, reg *workflow.Registry, inputs map[
 
 // resolveAttachments combines the templated field with the attachments input
 // port and loads every file. No run workspace is needed when nothing is attached.
-func (n *emailNode) resolveAttachments(ctx context.Context, inputs map[string]any, tmplCtx map[string]any, funcs map[string]any) ([]emailAttachment, error) {
+func (n *emailNode) resolveAttachments(ctx context.Context, inputs map[string]any, tmplCtx map[string]any, funcs map[string]any) ([]mailer.File, error) {
 	rendered, err := renderEmailTemplate("attachments", n.attachTmpl, tmplCtx, funcs)
 	if err != nil {
 		return nil, err
@@ -465,65 +355,4 @@ func splitAddresses(s string) []string {
 		}
 	}
 	return addrs
-}
-
-// dialViaProxy establishes a connection to targetAddr via the HTTP proxy at proxyURL.
-func dialViaProxy(ctx context.Context, proxyURL *url.URL, targetAddr string) (net.Conn, error) {
-	proxyAddr := proxyURL.Host
-	if !strings.Contains(proxyAddr, ":") {
-		proxyAddr = net.JoinHostPort(proxyAddr, "8080")
-	}
-
-	d := net.Dialer{Timeout: 30 * time.Second}
-	conn, err := d.DialContext(ctx, "tcp", proxyAddr)
-	if err != nil {
-		return nil, fmt.Errorf("dial proxy: %w", err)
-	}
-
-	// "CONNECT target:port HTTP/1.1\r\nHost: target:port\r\n\r\n"
-	connectReq := &http.Request{
-		Method: "CONNECT",
-		URL:    &url.URL{Opaque: targetAddr},
-		Host:   targetAddr,
-		Header: make(http.Header),
-	}
-
-	if user := proxyURL.User; user != nil {
-		password, _ := user.Password()
-		auth := user.Username() + ":" + password
-		basicAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(auth))
-		connectReq.Header.Set("Proxy-Authorization", basicAuth)
-	}
-
-	if err := connectReq.Write(conn); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("write connect req: %w", err)
-	}
-
-	br := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(br, connectReq)
-	if err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("read connect resp: %w", err)
-	}
-	if resp.StatusCode != 200 {
-		_ = conn.Close()
-		return nil, fmt.Errorf("proxy connect failed: %s", resp.Status)
-	}
-
-	// If the buffer has data, we need to return a wrapped connection that yields that data first.
-	if br.Buffered() > 0 {
-		return &bufferedConn{Conn: conn, r: br}, nil
-	}
-
-	return conn, nil
-}
-
-type bufferedConn struct {
-	net.Conn
-	r *bufio.Reader
-}
-
-func (bc *bufferedConn) Read(b []byte) (int, error) {
-	return bc.r.Read(b)
 }

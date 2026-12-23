@@ -121,6 +121,39 @@ func WriteRunFile(ctx context.Context, relPath string, r io.Reader, limit int64,
 	}, nil
 }
 
+// ReadWorkspaceFile reads one file through the execution root, so containment
+// and file admission match the file tools. A file over limit bytes is refused.
+func ReadWorkspaceFile(ctx context.Context, workspacePath string, limit int64) ([]byte, error) {
+	root, name, err := service.OpenExecutionRoot(ctx, workspacePath, false)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close() //nolint:errcheck
+
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("open: %w", err)
+	}
+	defer f.Close() //nolint:errcheck
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat: %w", err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%s is a directory", workspacePath)
+	}
+	limit = max(limit, 0)
+	content, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read: %w", err)
+	}
+	if int64(len(content)) > limit {
+		return nil, fmt.Errorf("file is larger than the %d bytes left", limit)
+	}
+	return content, nil
+}
+
 // FileContentType prefers an explicit type, then the file extension, then a
 // sniff of the leading bytes.
 func FileContentType(explicit, name string, head []byte) string {

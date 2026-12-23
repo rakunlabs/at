@@ -28,7 +28,7 @@ func TestNativeRefreshHTTPAndStableCeremonies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.LoginLimit = rate.NewLimiter(rate.Inf, 1000)
+	a.LoginLimit = nativeauth.NewSourceLimiter(rate.Inf, 1000)
 	mux := ada.New()
 	a.Register(mux, "/at")
 	login := nativeauthtest.Request(mux, "POST", "/at/auth/login", `{"username":"reader","password":"`+strings.Repeat("x", 32)+`","remember_me":true}`, a.Origin(), nil)
@@ -153,7 +153,7 @@ func TestNativeRefreshConnectorRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.LoginLimit = rate.NewLimiter(rate.Inf, 100)
+	a.LoginLimit = nativeauth.NewSourceLimiter(rate.Inf, 100)
 	vars := newFakeVariableStore()
 	vars.vars["id"] = &service.Variable{Key: "test_client_id", Value: "client"}
 	vars.vars["secret"] = &service.Variable{Key: "test_client_secret", Value: "secret"}

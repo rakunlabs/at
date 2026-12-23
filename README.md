@@ -44,12 +44,23 @@ server:
   # workspace:
   #   root: /mnt/at-workspace       # task workspaces + persistent assets
 store:
-  # encryption_key: "change-me"     # encrypts stored credentials
+  # encryption_key: "change-me"     # encrypts stored credentials; required for authenticator (2FA) and SSO setup
   postgres:
     datasource: "postgres://user:pass@localhost:5432/at?sslmode=disable"
 ```
 
 Changing `encryption_key` requires rotating it first in Settings → System → Encryption.
+
+### Sign-in security
+
+- **Two-factor sign-in** is set up per account under Settings → Account security.
+  Settings → Authentication → *Require an authenticator for every account*
+  (off by default) makes it mandatory.
+- **Email** (Settings → Email) sends security notices through an SMTP server or
+  [Nightmail](https://github.com/anomalyco/nightmail). Each account confirms its
+  address under Account security.
+- Behind a reverse proxy set `trusted_proxies`; otherwise all visitors share the
+  proxy's address and one sign-in rate limit.
 
 ## Documentation
 

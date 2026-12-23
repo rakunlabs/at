@@ -24,7 +24,7 @@ func nativeFixture(t *testing.T) (*nativeauth.Auth, *nativeauthtest.FakeStore, *
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.LoginLimit = rate.NewLimiter(rate.Inf, 100)
+	a.LoginLimit = nativeauth.NewSourceLimiter(rate.Inf, 100)
 	mux := ada.New()
 	a.Register(mux, "/at")
 	api := mux.Group("/at/api")

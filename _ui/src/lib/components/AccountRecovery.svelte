@@ -2,14 +2,14 @@
   import AuthShell from './AuthShell.svelte';
   import { onMount } from 'svelte';
   import { identityAPI } from '../api/identity';
-  import { passwordPolicyError } from '../api/auth';
+  import { passwordPolicyError, authErrorMessage } from '../api/auth';
   let { ticket, oncomplete }: { ticket: string; oncomplete: () => void } = $props();
   let valid = $state(false); let busy = $state(true); let password = $state(''); let confirm = $state(''); let error = $state('');
   async function inspect() { busy = true; try { valid = (await identityAPI.post('recovery/inspect', { ticket })).data.valid === true; if (!valid) throw new Error(); } catch { error = 'This recovery link could not be verified. It may be expired or already used. Ask the administrator for a new link.'; } finally { busy = false; } }
   onMount(() => { void inspect(); return () => { password = confirm = ''; }; });
   async function redeem(e: SubmitEvent) { e.preventDefault(); error = passwordPolicyError(password) || (password !== confirm ? 'Passwords do not match.' : ''); if (error || busy) return; busy = true;
     try { await identityAPI.post('recovery/redeem', { ticket, password }); password = confirm = ''; oncomplete(); }
-    catch { error = 'Recovery could not be completed. Request a new link if this one has expired or was already used.'; }
+    catch (e) { error = authErrorMessage(e, 'Recovery could not be completed. Request a new link if this one has expired or was already used.'); }
     finally { busy = false; }
   }
 </script>

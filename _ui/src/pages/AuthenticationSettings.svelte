@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import RecentAuth from '../lib/components/RecentAuth.svelte';
   import { identityAPI, validateSettings, parseAuthDuration, formatAuthDuration, type AuthSettings, type IdentityProvider } from '../lib/api/identity';
   import { authErrorMessage } from '../lib/api/auth';
   import { storeNavbar } from '../lib/store/store.svelte';
@@ -9,7 +10,8 @@
   let error = $state(''); let notice = $state(''); let busy = $state(false); let editing = $state<IdentityProvider | null>(null);
   let secret = $state(''); let clearSecret = $state(false); let scopes = $state('openid profile email'); let rolesClaims = $state(''); let allowedEmails = $state(''); let audiences = $state('');
   let additionalOrigins = $state(''); let sessionLifetime = $state(''); let rememberedLifetime = $state(''); let originalOrigin = $state('');
-  function adopt(value: AuthSettings) { settings = value; originalOrigin = value.origin; additionalOrigins = (value.allowed_origins || []).join('\n'); sessionLifetime = formatAuthDuration(value.session_ttl_seconds); rememberedLifetime = formatAuthDuration(value.remember_ttl_seconds); }
+  let savedMFARequired = $state(false); let verifyPolicy = $state(false);
+  function adopt(value: AuthSettings) { settings = value; savedMFARequired = value.mfa_required; verifyPolicy = false; originalOrigin = value.origin; additionalOrigins = (value.allowed_origins || []).join('\n'); sessionLifetime = formatAuthDuration(value.session_ttl_seconds); rememberedLifetime = formatAuthDuration(value.remember_ttl_seconds); }
   async function load() { busy = true; error = ''; try { const [s, p] = await Promise.all([identityAPI.get('settings'), identityAPI.get('identity-providers')]); adopt(s.data); providers = p.data || []; } catch { error = 'Could not load authentication settings. Retry when the server is available.'; } finally { busy = false; } }
   onMount(() => { if (isNativeAdmin()) void load(); return () => { secret = ''; }; });
   async function run(action: () => Promise<void>) { busy = true; error = notice = ''; try { await action(); notice = 'Changes saved.'; } catch (e) { error = authErrorMessage(e, 'Could not save. Reload the latest configuration and retry.'); } finally { busy = false; secret = ''; } }
@@ -27,15 +29,18 @@
   async function saveProvider(e: SubmitEvent) { e.preventDefault(); if (!editing || busy || claimSourceMissing) return; const p = editing;
     await run(async () => { const { has_client_secret, ...config } = p; const body = { ...config, scopes: scopes.split(/\s+/).filter(Boolean), roles_claims: rolesClaims.split('\n').map(v => v.trim()).filter(Boolean), allowed_emails: allowedEmailList, audiences: audiences.split('\n').map(v => v.trim()).filter(Boolean), ...(secret ? { client_secret: secret } : {}), ...(clearSecret ? { clear_client_secret: true } : {}) }; if (p.id) await identityAPI.put(`identity-providers/${encodeURIComponent(p.id)}`, body); else await identityAPI.post('identity-providers', body); editing = null; await load(); });
   }
-  async function savePolicy(e: SubmitEvent) {
-    e.preventDefault(); if (!settings || busy) return;
+  async function savePolicy(proof = '') {
+    if (!settings || busy) return;
     const session = parseAuthDuration(sessionLifetime), remembered = parseAuthDuration(rememberedLifetime);
     if (!Number.isFinite(session) || !Number.isFinite(remembered)) { error = 'Enter durations such as 8h, 30d or 4w1d2h. Units: w, d, h, m, s; use whole seconds or longer.'; return; }
     const next = { ...settings, origin: settings.origin.trim(), allowed_origins: additionalOrigins.split('\n').map(s => s.trim()).filter(Boolean), session_ttl_seconds: session, remember_ttl_seconds: remembered };
     error = validateSettings(next); if (error) return;
+    // Turning the requirement off needs a fresh verification.
+    if (savedMFARequired && !next.mfa_required && !proof) { verifyPolicy = true; return; }
+    verifyPolicy = false;
     await run(async () => {
       const { session_ttl_seconds, remember_ttl_seconds, ...body } = next;
-      adopt((await identityAPI.put('settings', { ...body, session_ttl: sessionLifetime.trim(), remember_ttl: rememberedLifetime.trim() })).data);
+      adopt((await identityAPI.put('settings', { ...body, session_ttl: sessionLifetime.trim(), remember_ttl: rememberedLifetime.trim(), ...(proof ? { proof } : {}) })).data);
     });
   }
 </script>
@@ -45,7 +50,7 @@
   {#if error}<p role="alert" class="settings-error">{error}</p>{/if}{#if notice}<p role="status" class="settings-note">{notice}</p>{/if}
   {#if notice && originalOrigin !== location.origin}<a class="settings-button inline-block break-all" href={`${originalOrigin}${new URL('.', document.baseURI).pathname}#/settings/authentication`}>Continue at the primary address</a>{/if}
   <button class="settings-button" disabled={busy} onclick={load}>{busy ? 'Working…' : 'Reload settings'}</button>
-  {#if settings}<form class="settings-section" onsubmit={savePolicy}>
+  {#if settings}<form class="settings-section" onsubmit={e => { e.preventDefault(); void savePolicy(); }}>
     <h2 class="settings-section-title">Sign-in policy</h2><label>Display title<input bind:value={settings.display_title} required maxlength="120" /></label>
     <label>Primary sign-in address<input type="url" bind:value={settings.origin} required placeholder="https://at.example.com" spellcheck="false" /><span class="settings-note">The main address for OAuth callbacks, passkeys and mobile sign-in. Include the scheme, without a path or trailing slash.</span></label>
     {#if settings.origin !== originalOrigin}<p class="settings-note">After changing the primary address, sign in there. Update OAuth callback URLs at your providers; passkeys registered for a different hostname must be enrolled again.</p>{/if}
@@ -53,12 +58,14 @@
     <label><input type="checkbox" bind:checked={settings.local_login_enabled} />Allow local password and passkey sign-in</label><p class="settings-note">Disabling local sign-in requires an enabled provider linked to an active installation administrator.</p>
     <label><input type="checkbox" bind:checked={settings.local_login_collapsed} disabled={!settings.local_login_enabled} />Hide the local sign-in form until it is requested</label><p class="settings-note">Presentation only: the sign-in screen leads with your identity providers and reveals the username and password form from a control in its header. Every local account can still sign in.</p>
     <label><input type="checkbox" checked={!settings.passkey_login_disabled} disabled={!settings.local_login_enabled} onchange={e => settings && (settings.passkey_login_disabled = !e.currentTarget.checked)} />Allow passkey sign-in</label><p class="settings-note">Turning this off removes the passkey button from the sign-in screen and refuses the sign-in ceremony. Accounts keep their passkeys and can still add, remove and verify with them under Account security.</p>
+    <label><input type="checkbox" bind:checked={settings.mfa_required} />Require an authenticator for every account</label><p class="settings-note">Accounts without one, including those using passkeys or an identity provider, must set it up right after signing in and can do nothing else until then. API tokens keep working. Set up your own authenticator first.</p>
     <div class="grid sm:grid-cols-2 gap-3"><label>Session lifetime<input bind:value={sessionLifetime} required spellcheck="false" placeholder="8h" aria-describedby="session-lifetime-hint" /><span id="session-lifetime-hint" class="settings-note">Between 10m and 1d. Default: 8h.</span></label><label>Remembered lifetime<input bind:value={rememberedLifetime} required spellcheck="false" placeholder="4w2d" aria-describedby="remembered-lifetime-hint" /><span id="remembered-lifetime-hint" class="settings-note">At least the session lifetime, up to 30d (4w2d).</span></label></div>
     <p class="settings-note">Combine weeks (w), days (d), hours (h), minutes (m) and seconds (s): <code>4w1d2h</code> = 29 days and 2 hours.</p>
     <label>New external-account admission<select bind:value={settings.signup_admission}><option value="invite_only">Invitation only</option><option value="approval_required">Administrator approval required</option></select></label>
-    <p class="settings-note">Enrolled authenticators are always required. Maximum 20 sessions per account. Lifetime changes apply to new sessions. Configuration version {settings.version}.</p>
+    <p class="settings-note">An authenticator that is set up is always asked for. Maximum 20 sessions per account. Lifetime changes apply to new sessions. Configuration version {settings.version}.</p>
     <button class="settings-primary" disabled={busy}>Save sign-in policy</button>
-  </form>{/if}
+  </form>
+  {#if verifyPolicy}<RecentAuth purpose="settings.mfa" onproof={savePolicy} oncancel={() => verifyPolicy = false} />{/if}{/if}
   <section class="settings-section"><div class="flex flex-wrap justify-between items-center gap-3"><h2 class="settings-section-title">Identity providers</h2><button class="settings-button" disabled={busy} onclick={() => edit()}>Add provider</button></div>
     <p class="settings-note">Every provider is an OAuth2 authorization-code client with explicitly configured endpoints. There is no issuer URL and no discovery, so a sign-in never depends on a remote document. Provider claims grant permissions only through workspace mappings.</p>
     {#if providers.length === 0}<p class="settings-note">No identity providers configured.</p>{/if}

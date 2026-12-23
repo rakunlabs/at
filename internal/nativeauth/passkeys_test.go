@@ -31,7 +31,7 @@ func TestNativePasskeySignedPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.LoginLimit = rate.NewLimiter(rate.Inf, 10000)
+	a.LoginLimit = NewSourceLimiter(rate.Inf, 10000)
 	mux := ada.New()
 	a.Register(mux, "/at")
 	session := nativeauthtest.LoginCookie(t, mux, "reader")
@@ -240,7 +240,7 @@ func TestNativePasskeyDiscoverableLoginPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.LoginLimit = rate.NewLimiter(rate.Inf, 10000)
+	a.LoginLimit = NewSourceLimiter(rate.Inf, 10000)
 	mux := ada.New()
 	a.Register(mux, "/at")
 	session := nativeauthtest.LoginCookie(t, mux, "reader")
@@ -356,7 +356,7 @@ func TestNativePasskeyLoginAdmissionDeadlinePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.LoginLimit = rate.NewLimiter(rate.Inf, 100)
+	a.LoginLimit = NewSourceLimiter(rate.Inf, 100)
 	mux := ada.New()
 	a.Register(mux, "/at")
 	session := nativeauthtest.LoginCookie(t, mux, "reader")
@@ -473,7 +473,7 @@ func TestNativePasskeyGuardsPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.LoginLimit = rate.NewLimiter(rate.Inf, 1000)
+	a.LoginLimit = NewSourceLimiter(rate.Inf, 1000)
 	mux := ada.New()
 	a.Register(mux, "/at")
 	session := nativeauthtest.LoginCookie(t, mux, "reader")
@@ -527,7 +527,7 @@ func TestNativePasskeyGuardsPostgres(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"rpId":"at.example"`) {
 		t.Fatal("Host affected RP", w.Code, w.Body)
 	}
-	a.LoginLimit = rate.NewLimiter(0, 0)
+	a.LoginLimit = NewSourceLimiter(0, 0)
 	if w := nativeauthtest.PasskeyRequest(mux, "/at/auth/passkeys/login/begin", `{"username":"reader"}`, a.cfg.Origin); w.Code != 429 {
 		t.Fatal("passkey rate limit bypassed")
 	}

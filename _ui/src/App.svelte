@@ -10,6 +10,7 @@
   import NativeLogin from './lib/components/NativeLogin.svelte';
   import FirstSetup from './lib/components/FirstSetup.svelte';
   import AccountRecovery from './lib/components/AccountRecovery.svelte';
+  import MFASetup from './lib/components/MFASetup.svelte';
   import BackupCodes from './lib/components/BackupCodes.svelte';
   import MobileAuthorize from './pages/MobileAuthorize.svelte';
   import McpAuthorize from './pages/McpAuthorize.svelte';
@@ -61,7 +62,7 @@
   let waiting = $derived(!workspaceAdmitted() && !settingsArea);
   async function checkSession() {
     if (checking || storeAuth.securityHold || ticket) return; checking = true; const start = revision;
-    try { const identity = await authSession.checkSession(); if (start !== revision || storeAuth.securityHold) return; storeAuth.identity = identity; if (!identity) { await loadLoginProviders(); if (start !== revision || storeAuth.securityHold) return; authState = 'login'; return; } if (!window.location.hash.startsWith('#/mobile-authorize?')) await loadWorkspaceAccess(); if (start !== revision || storeAuth.securityHold) return; authState = 'ready'; error = ''; notice = ''; }
+    try { const identity = await authSession.checkSession(); if (start !== revision || storeAuth.securityHold) return; storeAuth.identity = identity; if (identity?.claims?.mfa_setup_required) { authState = 'ready'; error = notice = ''; return; } if (!identity) { await loadLoginProviders(); if (start !== revision || storeAuth.securityHold) return; authState = 'login'; return; } if (!window.location.hash.startsWith('#/mobile-authorize?')) await loadWorkspaceAccess(); if (start !== revision || storeAuth.securityHold) return; authState = 'ready'; error = ''; notice = ''; }
     catch (e) { if (start !== revision || storeAuth.securityHold) return; if (isSetupRequired(e)) { storeAuth.identity = null; authState = 'setup'; error = ''; } else if (isAuthUnauthorized(e) || e instanceof ReauthenticationRequired) { storeAuth.identity = null; authState = 'login'; } else { if (authState !== 'ready') authState = 'error'; error = 'Connection unavailable. Your open screen is preserved; reconnect to verify access and save changes.'; } }
     finally { checking = false; }
   }
@@ -107,6 +108,7 @@
 {:else if authState === 'setup'}<FirstSetup oncomplete={async () => { notice = 'Administrator created. Sign in to continue.'; await initialize(); }} />
 {:else if authState === 'login'}<NativeLogin onlogin={checkSession} sessionNotice={notice} />
 {:else if authState === 'loading' || authState === 'error'}{#if authState === 'error' || connecting}<AuthShell title={authState === 'loading' ? 'Connecting to AT…' : 'Connection unavailable'} subtitle={authState === 'loading' ? 'Checking your session with the server.' : ''}>{#if error}<p role="alert" class="settings-error">{error}</p><button class="settings-button w-full min-h-11 sm:min-h-0" onclick={initialize}>Retry connection</button>{:else}<p class="settings-note" role="status">One moment…</p>{/if}</AuthShell>{/if}
+{:else if storeAuth.identity?.claims?.mfa_setup_required}<MFASetup onlogout={logout} />
 {:else if router.location === '/mobile-authorize'}<MobileAuthorize query={router.querystring || ''} enabled={true} onlogin={() => { revision++; storeAuth.identity = null; authState = 'login'; }} />
 {:else if router.location === '/oauth/mcp/authorize'}<McpAuthorize query={router.querystring || ''} onlogin={() => { revision++; storeAuth.identity = null; authState = 'login'; }} />
 {:else}

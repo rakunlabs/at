@@ -38,6 +38,11 @@ export async function updateNodeConfig(id: string, data: { name: string; type: s
   return res.data;
 }
 
+/** Sends one email through a saved email server. */
+export async function testNodeConfig(id: string, to: string): Promise<{ ok: boolean; message: string }> {
+  return (await api.post(`/node-configs/${id}/test`, { to }, { timeout: 40000 })).data;
+}
+
 export async function deleteNodeConfig(id: string): Promise<void> {
   await api.delete(`/node-configs/${id}`);
 }

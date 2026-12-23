@@ -70,7 +70,7 @@ export function createSessionTransport(env: Environment) {
     if (target.origin !== base.origin || target.username || target.password || !target.pathname.startsWith(base.pathname)) return '';
     return target.pathname.slice(base.pathname.length);
   };
-  const selfPath = (value: string) => /^auth\/(workspaces|identities|identity-providers|settings|totp)(\/|$)/.test(value);
+  const selfPath = (value: string) => /^auth\/(workspaces|identities|identity-providers|settings|totp|notification-email)(\/|$)/.test(value);
   const protectedPath = (value: string) => selfPath(value) || value.startsWith('api/') || value === 'auth/me' || value === 'auth/users' || value.startsWith('auth/users/') || value === 'auth/passkeys' || /^auth\/mobile\/requests\/[^/]+$/.test(value);
   const protectedMutation = (value: string) => selfPath(value) || value.startsWith('auth/reauth/') || value === 'auth/invitations/accept' || value === 'auth/password' || value === 'auth/users' || value.startsWith('auth/users/') || value.startsWith('auth/passkeys/enroll/') || /^auth\/passkeys\/[^/]+\/delete$/.test(value) || value === 'auth/mobile/approve' || value === 'auth/mobile/deny';
   const rawMe = () => env.fetch(new URL('auth/me', base), { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(15000) });

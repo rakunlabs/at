@@ -121,12 +121,12 @@ test('mutations encode IDs, send exact bodies and accept empty 204 responses', a
   assert.equal(await api.setAuthUserEnabled('a/b', true), undefined);
   await api.setAuthUserEnabled('a/b', false);
   await api.revokeAuthUserSessions('a/b');
-  await api.resetAuthUserPassword('a/b', 'new passphrase here');
+  await api.resetAuthUserPassword('a/b', 'new passphrase here', 'proof');
   await api.changeAuthPassword('old passphrase here', 'new passphrase here');
   assert.deepEqual(calls, [
     ['post', 'users/a%2Fb/enable'], ['post', 'users/a%2Fb/disable'],
     ['post', 'users/a%2Fb/revoke-sessions'],
-    ['post', 'users/a%2Fb/password', { password: 'new passphrase here' }],
+    ['post', 'users/a%2Fb/password', { password: 'new passphrase here', proof: 'proof' }],
     ['post', 'password', { current_password: 'old passphrase here', new_password: 'new passphrase here' }],
   ]);
 });

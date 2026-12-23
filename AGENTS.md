@@ -1354,6 +1354,43 @@ session-version revocation. GET `/auth/users/{id}/login-events` is installation-
 admin-only. Audit storage failures are logged explicitly; last successful
 sign-in metadata survives event retention. History begins at deployment.
 
+### Sign-in hardening (required 2FA, step-up, email notices)
+
+Migration 143. `AuthSettings.MFARequired` (`mfa_required`, default false) makes
+every account enrol an authenticator. Enforcement is `Auth.AdmitMFA`
+(`nativeauth/mfa-policy.go`), called by `Auth.Require` and
+`workspaceAuthentication`; **any new session check must call it**. Only
+`mfaSetupRoute` paths stay open, and `/auth/me`, `/auth/session`, login and
+refresh carry `claims.mfa_setup_required`, which makes the app render
+`MFASetup.svelte`. API tokens and service bindings are not affected. Turning it
+on needs an encryption key and the administrator's own authenticator; turning it
+off needs a `settings.mfa` proof.
+
+Step-up (`/auth/reauth/*`): with an authenticator, password and passkey
+verification answer `mfa_required` and finish at `POST /auth/reauth/mfa`.
+`totp.*` purposes skip that, because their requests carry a code themselves.
+`current_password` requests are refused for such accounts
+(`verifyCurrentPassword`). Every password check shares the five-failure lockout
+(`attemptPassword`). Resetting another password needs a `user.password` proof
+and creating an administrator a `user.admin` proof. TOTP secrets need
+`store.encryption_key`; without one enrolment answers 409 and `/auth/totp/status`
+reports `available: false`.
+
+`SourceLimiter` (`login-limit.go`) limits sign-in per client address (IPv6 per
+/64), in memory per replica. New passwords are refused when they are in the
+embedded common-password list or derived from the username
+(`password-policy.go`); sign-in never applies this.
+
+**Email.** Notices use `internal/service/mailer` (see *Email servers* below).
+Settings live encrypted in `mail_settings` (`/api/v1/settings/mail`, `/test`;
+UI Settings → Email); masked secrets are never reused for another server. The
+queue is in memory and best effort. Notices (`nativeauth/notifications.go`) go to
+`auth_users.notify_email`, confirmed with an emailed code, else to the verified
+address of a linked identity. A new browser is recognised by a random `_device`
+cookie whose hash is in `auth_known_devices` (dropped after 365 unused days).
+Regressions: `nativeauth/hardening_test.go`, `totp_test.go`,
+`mailer/mailer_test.go`, `postgres/mail_test.go`.
+
 ### Installation accounts (Users)
 
 `/settings/users` is the installation-admin account directory. Three properties
@@ -4596,6 +4633,37 @@ The public route needs no account, always serves `attachment` with
 `CSP: sandbox`, counts downloads, and answers 404 for unknown, expired or
 revoked keys and while `files` is disabled. Deleting the file removes its
 links. Regression: `TestStorageFoldersAndShareLinks`.
+
+## Email servers (`send_email`, Email workflow step)
+
+`internal/service/mailer` is the only sender: `mailer.Send(ctx, MailServer,
+Message)` over `smtp` or `nightmail` (files go to `/v1/attachments/upload`
+first; stable `Idempotency-Key`). SMTP never sends a password unencrypted except
+to loopback. A new provider is a constant, a settings block and validation in
+`service/types-mail.go` and a case in `mailer.Send`.
+
+Workspace servers are **node configs of type `email`**
+(`service.EmailServerConfig`; any number per workspace; UI Settings → Node
+configurations, `POST /node-configs/{id}/test`). `password` and `api_key` are
+encrypted; an update that omits one or sends `***` keeps the stored value only
+while the server address is unchanged (`keepNodeConfigSecrets`), and `""`
+removes it. The installation's notice server (`mail_settings`) is separate and
+not reachable by agents.
+
+`send_email` (non-host, "Other" family; `builtin-tools-email.go`) uses only
+servers with `allow_agents`, resolved through the run account's
+`node_configs.use`. Recipients (to, cc, bcc) are reduced to bare addresses and
+checked against `allowed_recipients` (addresses or exact `@domain`; empty =
+anyone). Attachments are local files, `files:<path>` or `media:<id>`; local paths
+outside the execution root are refused even with host file authority, so server
+files cannot be mailed out. Limit: a burst of 60 per server, then one per minute,
+per replica. The body is Markdown with raw HTML dropped.
+
+`RotateEncryptionKey` also covers secret variables, secret user preferences and
+node configs (`rotate-secrets.go`); it used to skip them, which made them
+unreadable. Values the current key cannot open are logged and left unchanged.
+Regressions: `builtin-tools-email_test.go`, `mailer/mailer_test.go`,
+`postgres/mail_test.go`, `nodes/email-attachments_test.go`.
 
 ## `url_fetch` returns readable text
 

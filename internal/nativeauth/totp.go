@@ -27,7 +27,11 @@ func (a *Auth) totpStatus(w http.ResponseWriter, r *http.Request) {
 		a.securityError(w, err)
 		return
 	}
-	httpx.JSON(w, map[string]any{"enabled": enabled, "backup_codes_remaining": remaining}, 200)
+	available := true
+	if store, ok := a.security.(interface{ EncryptionEnabled() bool }); ok {
+		available = store.EncryptionEnabled()
+	}
+	httpx.JSON(w, map[string]any{"enabled": enabled, "available": available, "backup_codes_remaining": remaining}, 200)
 }
 
 func (a *Auth) totpEnroll(w http.ResponseWriter, r *http.Request) {
@@ -127,6 +131,7 @@ func (a *Auth) totpConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	securityAudit("totp.activate", u.ID, "success")
+	a.notifySecurity(r, u.ID, "Authenticator enabled")
 	a.clearCredentialCookies(w, r)
 	httpx.JSON(w, map[string]any{"backup_codes": codes, "login_required": true}, 200)
 }
@@ -186,6 +191,11 @@ func (a *Auth) totpMutate(regenerate bool) http.HandlerFunc {
 			return
 		}
 		securityAudit(purpose, u.ID, "success")
+		if regenerate {
+			a.notifySecurity(r, u.ID, "Backup codes regenerated")
+		} else {
+			a.notifySecurity(r, u.ID, "Authenticator removed")
+		}
 		a.clearCredentialCookies(w, r)
 		if regenerate {
 			httpx.JSON(w, map[string]any{"backup_codes": codes, "login_required": true}, 200)

@@ -24,6 +24,71 @@ function builtin(
 
 /** Built-in guides ship with the app and cannot be edited or deleted. */
 export const builtinGuides: DisplayGuide[] = [
+  builtin('reverse-proxy', 'Reverse proxy and client IP', 'Let AT see the real address of visitors behind a proxy', 'Network', `
+## Why it matters
+
+AT records the address of every sign-in and limits sign-in attempts per address. Behind a reverse proxy (Turna, nginx, Traefik, an ingress) every request comes from the proxy, so without this setting **all visitors share one address and one sign-in limit**.
+
+## Setting it
+
+This is set in the server configuration, not in the UI, and needs a restart. It decides whose word AT takes for a visitor's address, so only the person who runs the server should change it.
+
+\`\`\`yaml
+# at.yaml
+server:
+  trusted_proxies: ["private"]
+  # trusted_proxy_header: X-Forwarded-For   # default; also X-Real-IP or Forwarded
+\`\`\`
+
+| Where the proxy runs | Value |
+|---|---|
+| Same machine, connecting through 127.0.0.1 | \`["loopback"]\` |
+| Docker, Kubernetes or an internal network | \`["private"]\` |
+| A known address | \`["10.0.0.5"]\` or \`["10.0.0.0/24"]\` |
+
+- \`private\` does not include \`loopback\`. Use \`["loopback", "private"]\` when both apply.
+- List only proxies you run. The proxy must add the address it sees to \`X-Forwarded-For\`, or replace the header with it. If it passes the visitor's own header through unchanged, visitors can fake their address.
+- Without a proxy, leave the setting out.
+
+nginx: \`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\`
+
+## Checking it
+
+Restart AT, sign in, then open **Settings → Users**, expand your account and open **Sign-in history**. The newest entry must show your own address, not the proxy's.
+`),
+  builtin('email', 'Sending email', 'Email servers for agents, workflows and security notices', 'Mail', `
+## Two places
+
+| | Used for | Where |
+|---|---|---|
+| **Email servers** | Agents and workflows. Add as many as you need; each belongs to a workspace. | Settings → Node configurations |
+| **Security notices** | New sign-ins, password and authenticator changes. One per installation. | Settings → Email |
+
+Both support an SMTP server or [Nightmail](https://github.com/anomalyco/nightmail). Only administrators can configure them. Use the send icon next to a server to send a test email.
+
+## From an agent or Chats
+
+1. Edit the email server and turn on **Agents may send**.
+2. Fill in **Allowed recipients**, for example \`@example.com\`. With an empty list agents can write to anyone, and a web page or file an agent reads could trick it into sending data out.
+3. Enable the \`send_email\` tool on the agent, or in the Chats workbench. In Sessions and channels you can also add it to the agent's confirmation-required tools, so a person approves every email.
+4. If the tool answers *execution authority denied*, allow \`send_email\` for the workspace under **Settings → Execution**.
+
+With several servers, tell the agent which one to use by name.
+
+Attachments, up to 20 files and 25 MB in total:
+
+| Source | Meaning |
+|---|---|
+| \`report.pdf\` | A file the agent made in its work directory |
+| \`files:reports/june.pdf\` | A file from the Files page |
+| \`media:<id>\` | An image or file made in the conversation |
+
+Each server accepts 60 emails from agents at once, then one per minute.
+
+## From a workflow
+
+Add an **Email** step and choose the server. Recipients, subject and body are templates. Attach files with the *Attachments* field or by connecting a step that produces a file to the \`attachments\` port. A workflow can use every email server of its workspace, whether or not agents may.
+`),
   builtin('free-tiers', 'Personal free-tier setup', 'Connect your own accounts without pooling other users’ credentials', 'KeyRound', `
 ## Connect your own free-tier accounts
 

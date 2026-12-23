@@ -45,7 +45,8 @@ func LoginCookie(t *testing.T, mux http.Handler, user string) *http.Cookie {
 		t.Fatalf("login: %d %s", w.Code, w.Body)
 	}
 	cookies := w.Result().Cookies()
-	if len(cookies) != 2 {
+	// The third cookie, present with a full server, only recognises the browser.
+	if len(cookies) != 2 && (len(cookies) != 3 || !strings.HasSuffix(cookies[2].Name, "_device")) {
 		t.Fatalf("cookies: %+v", cookies)
 	}
 	c := cookies[0]

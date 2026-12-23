@@ -34,7 +34,7 @@ func TestPasswordLoginLockoutPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		a.LoginLimit = rate.NewLimiter(rate.Inf, 100)
+		a.LoginLimit = NewSourceLimiter(rate.Inf, 100)
 		mux := ada.New()
 		a.Register(mux, "/at")
 		return a, mux

@@ -28,7 +28,7 @@ func nativeFixture(t *testing.T) (*Auth, *nativeauthtest.FakeStore, *ada.Server)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.LoginLimit = rate.NewLimiter(rate.Inf, 100)
+	a.LoginLimit = NewSourceLimiter(rate.Inf, 100)
 	mux := ada.New()
 	a.Register(mux, "/at")
 	api := mux.Group("/at/api")
@@ -220,7 +220,7 @@ func TestNativeAuthInputAndBootstrap(t *testing.T) {
 	if w := bootstrap(); w.Code != 409 {
 		t.Fatal("bootstrap repeated")
 	}
-	a.LoginLimit = rate.NewLimiter(0, 1)
+	a.LoginLimit = NewSourceLimiter(0, 1)
 	_ = nativeauthtest.Request(mux, "POST", "/at/auth/login", `{}`, a.cfg.Origin, nil)
 	if w := nativeauthtest.Request(mux, "POST", "/at/auth/login", `{}`, a.cfg.Origin, nil); w.Code != 429 {
 		t.Fatal("login rate limit ignored")

@@ -22,6 +22,8 @@ import {
   Key,
   Globe,
   Activity,
+  Mail,
+  Network,
 } from 'lucide-svelte';
 
 /**
@@ -54,6 +56,8 @@ export const iconMap = {
   Key,
   Globe,
   Activity,
+  Mail,
+  Network,
 };
 
 export type GuideIconName = keyof typeof iconMap;

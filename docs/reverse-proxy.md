@@ -134,3 +134,17 @@ location ~ ^/\.well-known/(oauth-authorization-server|openid-configuration|oauth
   (`/.well-known/oauth-authorization-server`,
   `/.well-known/openid-configuration`). AT answers those too; route them only
   if no other application on the host uses them.
+
+## The visitor's address
+
+AT limits sign-in attempts and records sign-ins by client address. Tell it which
+proxies to believe, otherwise every visitor shares the proxy's address:
+
+```yaml
+server:
+  trusted_proxies: ["private"]   # "loopback" for a proxy on the same machine
+```
+
+The proxy must append the address it sees to `X-Forwarded-For` or replace the
+header. The built-in guide *Reverse proxy and client IP* (Documentation) has the
+details.

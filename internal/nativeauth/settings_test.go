@@ -128,8 +128,8 @@ func TestAuthSettingsRuntimePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first.limit = rate.NewLimiter(rate.Inf, 100)
-	second.limit = rate.NewLimiter(rate.Inf, 100)
+	first.limit = NewSourceLimiter(rate.Inf, 100)
+	second.limit = NewSourceLimiter(rate.Inf, 100)
 	mux := ada.New()
 	first.Register(mux, cfg.BasePath)
 	w := settingsHTTPRequest(mux, "GET", "/auth/status", nil, nil)
@@ -211,7 +211,7 @@ func TestAuthSettingsLocalLoginCollapsedPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.limit = rate.NewLimiter(rate.Inf, 100)
+	m.limit = NewSourceLimiter(rate.Inf, 100)
 	if w := settingsHTTPRequest(m, "POST", "/auth/setup", map[string]string{"username": "admin", "password": "a strong initial password", "origin": "https://at.example"}, nil); w.Code != 201 {
 		t.Fatalf("setup: %d %s", w.Code, w.Body)
 	}
@@ -262,7 +262,7 @@ func TestAuthSettingsPasskeyLoginDisabledPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.limit = rate.NewLimiter(rate.Inf, 100)
+	m.limit = NewSourceLimiter(rate.Inf, 100)
 	if w := settingsHTTPRequest(m, "POST", "/auth/setup", map[string]string{"username": "admin", "password": "a strong initial password", "origin": "https://at.example"}, nil); w.Code != 201 {
 		t.Fatalf("setup: %d %s", w.Code, w.Body)
 	}
@@ -331,7 +331,7 @@ func TestAuthSettingsOriginsAndDurationsRuntimePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.limit = rate.NewLimiter(rate.Inf, 100)
+	m.limit = NewSourceLimiter(rate.Inf, 100)
 	w := settingsHTTPRequest(m, "POST", "/auth/setup", map[string]string{"username": "admin", "password": "a strong initial password", "origin": "https://at.example"}, nil)
 	if w.Code != 201 {
 		t.Fatalf("setup: %d %s", w.Code, w.Body)

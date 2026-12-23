@@ -7,6 +7,10 @@ import (
 )
 
 var ErrAuthConflict = errors.New("auth conflict")
+
+// ErrAuthEncryptionRequired refuses storing an account factor while the
+// installation has no encryption key.
+var ErrAuthEncryptionRequired = errors.New("account security requires encryption")
 var ErrAuthSessionLimit = errors.New("maximum live sessions reached")
 
 // AuthRefreshEarlyError is a non-consuming refusal, unlike credential replay.

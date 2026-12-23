@@ -45,7 +45,7 @@ const platformRoutes = [
   // Policy reads are workspace-admitted, but this configuration surface is
   // only useful to installation administrators who can change the policy.
   '/settings/execution',
-  '/terminal', '/users', '/pricing', '/settings/users', '/settings/authentication', '/settings/features', '/settings/storage', '/settings/system', '/settings/git-credentials',
+  '/terminal', '/users', '/pricing', '/settings/users', '/settings/authentication', '/settings/features', '/settings/mail', '/settings/storage', '/settings/system', '/settings/git-credentials',
   '/marketplaces', '/integrations', '/variables',
   '/node-configs', '/webhooks', '/crons', '/mcp-servers', '/settings/mcp-clients',
 ];
@@ -79,6 +79,7 @@ export const configurationLinks = [
   { path: '/settings/workspace', label: 'Workspace', description: 'Members, invitations and workspace details' },
   { path: '/settings/permissions', label: 'Permissions', description: 'Bundles, denies, mappings and effective access' },
   { path: '/settings/authentication', label: 'Authentication', description: 'Local sign-in, admission policy and identity providers' },
+  { path: '/settings/mail', label: 'Email', description: 'SMTP or Nightmail delivery of security notices' },
   { path: '/settings/users', label: 'Users', description: 'Installation accounts and full account recovery' },
   { path: '/settings/execution', label: 'Execution', description: 'Restricted and trusted-host policy' },
   { path: '/settings/storage', label: 'Storage', description: 'Durable backend for media, files, assets and space snapshots' },
@@ -92,7 +93,7 @@ export const configurationLinks = [
   { path: '/connections', label: 'Connections', description: 'External-service credentials and connectors' },
   { path: '/variables', label: 'Variables', description: 'Workspace variables and secrets' },
   { path: '/mcp-servers', label: 'MCP servers', description: 'Tool servers and endpoints' },
-  { path: '/node-configs', label: 'Node configurations', description: 'Reusable workflow node settings' },
+  { path: '/node-configs', label: 'Node configurations', description: 'Email servers for workflows and agents' },
   { path: '/webhooks', label: 'Webhooks', description: 'Workflow HTTP triggers' },
   { path: '/crons', label: 'Cron schedules', description: 'Scheduled triggers, manual runs and run history' },
   { path: '/marketplaces', label: 'Marketplaces', description: 'Skill catalogs and installation' },

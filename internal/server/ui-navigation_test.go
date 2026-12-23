@@ -38,7 +38,7 @@ var uiCapabilityElsewhere = map[string]string{
 // platform routes whose surface is not registered on apiGroup at all (native
 // auth administration), so there is no business policy to assert against.
 var uiPlatformOutsideAPIGroup = []string{
-	"/users", "/settings/users", "/settings/authentication", "/settings/system",
+	"/users", "/settings/users", "/settings/authentication", "/settings/system", "/settings/mail",
 	// RuntimeExecutionPolicyAPI permits workspace reads, but policy changes
 	// require an installation administrator via PrepareExecutionPolicyChange.
 	"/settings/execution",

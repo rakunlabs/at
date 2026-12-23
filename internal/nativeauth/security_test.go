@@ -65,7 +65,7 @@ func TestSecurityPasskeyRecentAuthPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.LoginLimit = rate.NewLimiter(rate.Inf, 100)
+	a.LoginLimit = NewSourceLimiter(rate.Inf, 100)
 	mux := ada.New()
 	a.Register(mux, "/at")
 	session := nativeauthtest.LoginCookie(t, mux, "reader")
@@ -163,7 +163,7 @@ func TestSecurityHTTPPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.LoginLimit = rate.NewLimiter(rate.Inf, 100)
+	a.LoginLimit = NewSourceLimiter(rate.Inf, 100)
 	mux := ada.New()
 	a.Register(mux, "/at")
 	password := strings.Repeat("p", 20)
@@ -480,7 +480,7 @@ func TestSecurityFactorRemovalPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.LoginLimit = rate.NewLimiter(rate.Inf, 100)
+	a.LoginLimit = NewSourceLimiter(rate.Inf, 100)
 	mux := ada.New()
 	a.Register(mux, "/at")
 	session := nativeauthtest.LoginCookie(t, mux, "reader")

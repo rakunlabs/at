@@ -259,6 +259,21 @@ func TestNativeAuthSelfPasswordChangeConflict(t *testing.T) {
 	}
 }
 
+// passwordProof verifies the fixture password for one sensitive change.
+func passwordProof(t *testing.T, mux http.Handler, session *http.Cookie, purpose string) string {
+	t.Helper()
+	w := nativeauthtest.PasskeyRequest(mux, "/at/auth/reauth/begin", `{"purpose":"`+purpose+`","method":"password"}`, "https://at.example", session)
+	var out struct{ Challenge, Proof string }
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 {
+		t.Fatalf("begin verification: %d %s", w.Code, w.Body)
+	}
+	w = nativeauthtest.PasskeyRequest(mux, "/at/auth/reauth/finish", `{"challenge":"`+out.Challenge+`","password":"`+nativeauthtest.Password+`"}`, "https://at.example", session, w.Result().Cookies()[0])
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Proof == "" {
+		t.Fatalf("verification: %d %s", w.Code, w.Body)
+	}
+	return out.Proof
+}
+
 func TestNativeAuthUserLifecyclePostgres(t *testing.T) {
 	p := postgrestest.New(t, nil)
 	adminUser, err := p.CreateAuthUser(t.Context(), service.AuthUser{Username: "admin", PasswordHash: nativeauthtest.PasswordHash}, true)
@@ -283,7 +298,11 @@ func TestNativeAuthUserLifecyclePostgres(t *testing.T) {
 		t.Fatalf("postgres listing: %d %s", w.Code, w.Body)
 	}
 	for _, suffix := range []string{"disable", "password", "enable"} {
-		w := nativeauthtest.Request(mux, "POST", "/at/auth/users/"+readerUser.ID+"/"+suffix, `{"password":"a new sufficiently long password"}`, a.cfg.Origin, admin)
+		body := `{"password":"a new sufficiently long password"}`
+		if suffix == "password" {
+			body = `{"password":"a new sufficiently long password","proof":"` + passwordProof(t, mux, admin, "user.password") + `"}`
+		}
+		w := nativeauthtest.Request(mux, "POST", "/at/auth/users/"+readerUser.ID+"/"+suffix, body, a.cfg.Origin, admin)
 		if w.Code != 204 {
 			t.Fatalf("postgres %s: %d %s", suffix, w.Code, w.Body)
 		}

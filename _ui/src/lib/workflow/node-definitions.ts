@@ -99,7 +99,7 @@ export const workflowNodeDefinitions = [
   {
     type: 'email',
     label: 'Email',
-    description: 'Send email via SMTP',
+    description: 'Send email via SMTP or Nightmail',
     paletteGroup: 'Processing',
     createDefaultData: () => ({
       label: 'Email',

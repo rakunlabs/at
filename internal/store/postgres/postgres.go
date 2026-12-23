@@ -730,6 +730,13 @@ func (p *Postgres) RotateEncryptionKey(ctx context.Context, newKey []byte) error
 		return fmt.Errorf("rotate workspace local MCP servers: %w", err)
 	}
 
+	if err := p.rotateSecretColumns(ctx, tx, p.encKey, newKey); err != nil {
+		return fmt.Errorf("rotate variables, preferences and node configs: %w", err)
+	}
+	if err := p.rotateMailSettingsKey(ctx, tx, p.encKey, newKey); err != nil {
+		return fmt.Errorf("rotate email settings: %w", err)
+	}
+
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit transaction: %w", err)
 	}

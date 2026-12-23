@@ -1,25 +1,15 @@
 package nodes
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
-	"io"
 	"path"
 	"strings"
 
-	"github.com/wneessen/go-mail"
-
-	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/internal/service/mailer"
+	"github.com/rakunlabs/at/internal/service/workflow"
 )
-
-// emailAttachment is one resolved file ready to be attached.
-type emailAttachment struct {
-	name        string
-	contentType string
-	content     []byte
-}
 
 // attachmentSpec is one requested attachment before its bytes are loaded:
 // either a stored file (workspacePath) or inline base64 content.
@@ -135,17 +125,17 @@ func parseAttachmentObject(runDir string, v map[string]any) ([]attachmentSpec, e
 // loadAttachments reads every requested file through the execution root, so
 // containment and file admission match the file tools. Count and total size
 // are bounded because the whole message is assembled in memory.
-func loadAttachments(ctx context.Context, specs []attachmentSpec) ([]emailAttachment, error) {
+func loadAttachments(ctx context.Context, specs []attachmentSpec) ([]mailer.File, error) {
 	if len(specs) > maxAttachmentCount {
 		return nil, fmt.Errorf("too many attachments: %d (maximum %d)", len(specs), maxAttachmentCount)
 	}
 	var total int64
-	out := make([]emailAttachment, 0, len(specs))
+	out := make([]mailer.File, 0, len(specs))
 	for _, spec := range specs {
 		content := spec.inline
 		if !spec.hasInline {
 			var err error
-			content, err = readWorkspaceFile(ctx, spec.workspacePath, maxAttachmentTotalBytes-total)
+			content, err = workflow.ReadWorkspaceFile(ctx, spec.workspacePath, maxAttachmentTotalBytes-total)
 			if err != nil {
 				return nil, fmt.Errorf("attachment %q: %w", spec.name, err)
 			}
@@ -154,53 +144,11 @@ func loadAttachments(ctx context.Context, specs []attachmentSpec) ([]emailAttach
 		if total > maxAttachmentTotalBytes {
 			return nil, fmt.Errorf("attachments exceed %d bytes in total", maxAttachmentTotalBytes)
 		}
-		out = append(out, emailAttachment{
-			name:        spec.name,
-			contentType: attachmentContentType(spec.contentType, spec.name, content),
-			content:     content,
+		out = append(out, mailer.File{
+			Name:        spec.name,
+			ContentType: attachmentContentType(spec.contentType, spec.name, content),
+			Content:     content,
 		})
 	}
 	return out, nil
-}
-
-func readWorkspaceFile(ctx context.Context, workspacePath string, limit int64) ([]byte, error) {
-	root, name, err := service.OpenExecutionRoot(ctx, workspacePath, false)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close() //nolint:errcheck
-
-	f, err := root.Open(name)
-	if err != nil {
-		return nil, fmt.Errorf("open: %w", err)
-	}
-	defer f.Close() //nolint:errcheck
-
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat: %w", err)
-	}
-	if info.IsDir() {
-		return nil, fmt.Errorf("%s is a directory", workspacePath)
-	}
-	if limit < 0 {
-		limit = 0
-	}
-	content, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("read: %w", err)
-	}
-	if int64(len(content)) > limit {
-		return nil, fmt.Errorf("attachments exceed %d bytes in total", maxAttachmentTotalBytes)
-	}
-	return content, nil
-}
-
-func attachToMessage(m *mail.Msg, attachments []emailAttachment) error {
-	for _, a := range attachments {
-		if err := m.AttachReader(a.name, bytes.NewReader(a.content), mail.WithFileContentType(mail.ContentType(a.contentType))); err != nil {
-			return fmt.Errorf("attach %q: %w", a.name, err)
-		}
-	}
-	return nil
 }

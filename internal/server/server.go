@@ -27,6 +27,7 @@ import (
 	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/at/internal/service/container"
 	"github.com/rakunlabs/at/internal/service/loopgov"
+	"github.com/rakunlabs/at/internal/service/mailer"
 	"github.com/rakunlabs/at/internal/service/workflow"
 
 	mfolder "github.com/rakunlabs/ada/handler/folder"
@@ -142,6 +143,7 @@ type Server struct {
 
 	// nodeConfigStore is the persistent store for node configurations (e.g. SMTP settings).
 	nodeConfigStore service.NodeConfigStorer
+	emailLimits     emailLimiter
 
 	// agentStore is the persistent store for agent definitions.
 	agentStore service.AgentStorer
@@ -693,6 +695,11 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 		s.clientIPs = resolver
 	}
 	s.webhookListeners = newWebhookListenerManager(s)
+	if mailStore, ok := store.(service.MailSettingsStorer); ok {
+		mail := mailer.NewService(mailStore)
+		mail.Start(ctx)
+		runtimeAuth.SetMailer(mail)
+	}
 
 	// Wire the OAuth refresh persistence callback on every initially-loaded
 	// provider. This is a no-op for providers that don't use an OAuth
@@ -1162,6 +1169,7 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	apiGroup.GET("/v1/node-configs/{id}", s.GetNodeConfigAPI)
 	apiGroup.PUT("/v1/node-configs/{id}", s.UpdateNodeConfigAPI)
 	apiGroup.DELETE("/v1/node-configs/{id}", s.DeleteNodeConfigAPI)
+	apiGroup.POST("/v1/node-configs/{id}/test", s.TestNodeConfigAPI)
 
 	// Agent management
 	apiGroup.GET("/v1/agents", s.ListAgentsAPI)
@@ -1595,6 +1603,9 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	settingsGroup.PUT("/agent-runtime", s.AgentRuntimeSettingsAPI)
 	settingsGroup.GET("/system", s.SystemSettingsAPI)
 	settingsGroup.PUT("/system", s.SystemSettingsAPI)
+	settingsGroup.GET("/mail", s.MailSettingsAPI)
+	settingsGroup.PUT("/mail", s.MailSettingsAPI)
+	settingsGroup.POST("/mail/test", s.MailSettingsTestAPI)
 
 	// ////////////////////////////////////////////
 

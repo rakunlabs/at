@@ -9,7 +9,7 @@ async function moduleURL(path, replacements = []) {
   return `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
 }
 const identityURL = await moduleURL('../src/lib/api/identity.ts', [["from 'axios'", `from '${import.meta.resolve('axios')}'`]]);
-const {validateSettings, parseAuthDuration, formatAuthDuration} = await import(identityURL);
+const {validateSettings, parseAuthDuration, formatAuthDuration, recentAuthErrorMessage} = await import(identityURL);
 const {validAuthMessage,localContinuation} = await import(await moduleURL('../src/lib/helper/auth-popup.ts', [["from '../api/identity'", `from '${identityURL}'`]]));
 test('auth settings enforce version, integral bounded lifetimes and immutable security policy fields', () => {
   const base = {version:1,origin:'https://at.example',session_ttl_seconds:28800,remember_ttl_seconds:2592000,signup_admission:'invite_only',mfa_policy:'enrolled_required',max_sessions:20};
@@ -41,4 +41,13 @@ test('continuations are local paths and reject scheme-relative, foreign and back
   const base = 'https://at.example/at/';
   assert.equal(localContinuation('/at/#/mobile-authorize?request_id=id',base),'/at/#/mobile-authorize?request_id=id');
   for (const value of ['//evil.example','https://evil.example','/\\evil.example','javascript:alert(1)','/path\nheader',null]) assert.equal(localContinuation(value,base),undefined);
+});
+test('step-up errors separate a refused password from a failed change', () => {
+  const failure = (status, message) => ({isAxiosError:true, response:{status, data:{message}}});
+  assert.match(recentAuthErrorMessage(failure(401,'invalid or expired security request'), false), /Check your password/);
+  assert.match(recentAuthErrorMessage(failure(401,'invalid or expired security request'), true), /You were verified/);
+  assert.match(recentAuthErrorMessage(failure(409,'needs an installation encryption key'), true), /You were verified, but the change failed: needs an installation encryption key/);
+  assert.match(recentAuthErrorMessage(failure(429,'authentication busy; retry later'), false), /busy/);
+  assert.match(recentAuthErrorMessage({isAxiosError:true}, false), /Cannot reach/);
+  assert.equal(recentAuthErrorMessage(new Error('Popup closed'), false), 'Popup closed');
 });

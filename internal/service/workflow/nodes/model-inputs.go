@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/internal/service/workflow"
 )
 
 // LLM Call and Agent Call accept an "attachments" input: anything upstream produced
@@ -116,7 +117,7 @@ func resolveModelInputs(ctx context.Context, value any) ([]modelInput, error) {
 		content := spec.inline
 		if !spec.hasInline {
 			var err error
-			content, err = readWorkspaceFile(ctx, spec.workspacePath, maxModelInputTotalBytes-total)
+			content, err = workflow.ReadWorkspaceFile(ctx, spec.workspacePath, maxModelInputTotalBytes-total)
 			if err != nil {
 				return nil, fmt.Errorf("file %q: %w", spec.name, err)
 			}

@@ -101,8 +101,8 @@ func (a *Auth) savePasskeyBegin(w http.ResponseWriter, r *http.Request, c servic
 	httpx.JSON(w, map[string]any{"publicKey": options}, 200)
 }
 
-func (a *Auth) passkeyRate(w http.ResponseWriter) bool {
-	if !a.LoginLimit.Allow() {
+func (a *Auth) passkeyRate(w http.ResponseWriter, r *http.Request) bool {
+	if !a.LoginLimit.allow(a.clientIP, r) {
 		w.Header().Set("Retry-After", "6")
 		WriteError(w, 429, "authentication rate limit exceeded")
 		return false
@@ -111,7 +111,7 @@ func (a *Auth) passkeyRate(w http.ResponseWriter) bool {
 }
 
 func (a *Auth) passkeyReauth(w http.ResponseWriter, r *http.Request, currentPassword string) (*service.AuthUser, string) {
-	if !a.passkeyRate(w) || !a.passwordSlot(w) {
+	if !a.passkeyRate(w, r) || !a.passwordSlot(w) {
 		return nil, ""
 	}
 	defer func() { <-a.passwordSlots }()
@@ -143,7 +143,10 @@ func (a *Auth) passkeyReauth(w http.ResponseWriter, r *http.Request, currentPass
 	if u != nil && !a.admitSecurityAccount(w, r, u.ID) {
 		return nil, ""
 	}
-	if u == nil || u.Disabled || u.SessionVersion != live.SessionVersion || a.password.Verify(u.PasswordHash, currentPassword) != nil {
+	if u != nil && !u.Disabled && !a.verifyCurrentPassword(w, r, u, currentPassword) {
+		return nil, ""
+	}
+	if u == nil || u.Disabled || u.SessionVersion != live.SessionVersion {
 		WriteError(w, 401, "reauthentication required")
 		return nil, ""
 	}
@@ -190,7 +193,7 @@ func (a *Auth) passkeyEnrollBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Auth) passkeyLoginBegin(w http.ResponseWriter, r *http.Request) {
-	if !a.SameOrigin(w, r) || !a.passkeyRate(w) {
+	if !a.SameOrigin(w, r) || !a.passkeyRate(w, r) {
 		return
 	}
 	var req struct {
@@ -261,7 +264,7 @@ func (a *Auth) passkeyFinish(purpose string) http.HandlerFunc {
 			WriteError(w, 401, "invalid ceremony")
 			return
 		}
-		if !a.SameOrigin(w, r) || !a.passkeyRate(w) {
+		if !a.SameOrigin(w, r) || !a.passkeyRate(w, r) {
 			return
 		}
 		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -330,6 +333,7 @@ func (a *Auth) passkeyFinish(purpose string) http.HandlerFunc {
 				}
 				return
 			}
+			a.notifySecurity(r, u.ID, "Passkey added")
 			w.WriteHeader(204)
 			return
 		}
@@ -423,6 +427,7 @@ func (a *Auth) passkeyDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	a.notifySecurity(r, u.ID, "Passkey removed")
 	a.clearCredentialCookies(w, r)
 	w.WriteHeader(204)
 }

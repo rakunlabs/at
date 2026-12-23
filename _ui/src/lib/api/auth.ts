@@ -14,6 +14,8 @@ export interface AuthIdentity {
     session_id?: string;
     session_expires_at?: string;
     remember_me?: boolean;
+    /** The installation requires an authenticator this account does not have. */
+    mfa_setup_required?: boolean;
   };
 }
 
@@ -204,6 +206,8 @@ export interface CreateAuthUser {
   username: string;
   password: string;
   admin: boolean;
+  /** Step-up proof, required to create an administrator. */
+  proof?: string;
 }
 
 export async function getAuthIdentity(): Promise<AuthIdentity> {
@@ -246,8 +250,8 @@ export async function unlockAuthUserLogin(id: string): Promise<void> {
   await api.post(`users/${encodeURIComponent(id)}/unlock-login`);
 }
 
-export async function resetAuthUserPassword(id: string, password: string): Promise<void> {
-  await api.post(`users/${encodeURIComponent(id)}/password`, { password });
+export async function resetAuthUserPassword(id: string, password: string, proof: string): Promise<void> {
+  await api.post(`users/${encodeURIComponent(id)}/password`, { password, proof });
 }
 
 export async function changeAuthPassword(current_password: string, new_password: string): Promise<void> {

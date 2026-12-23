@@ -4,7 +4,7 @@ export const identityAPI = axios.create({ baseURL: 'auth' });
 export interface AuthSettings {
   version: number; origin: string; allowed_origins?: string[]; session_ttl_seconds: number; remember_ttl_seconds: number;
   local_login_enabled: boolean; local_login_collapsed: boolean; passkey_login_disabled: boolean; signup_admission: 'invite_only' | 'approval_required';
-  display_title: string; mfa_policy: 'enrolled_required'; max_sessions: number;
+  display_title: string; mfa_policy: 'enrolled_required'; mfa_required: boolean; max_sessions: number;
 }
 /**
  * A plain OAuth2 authorization-code client. There is no protocol selector and
@@ -33,8 +33,20 @@ export interface IdentityProvider {
   exchange_provisioning?: boolean;
 }
 export interface IdentityLink { id: string; provider_id: string; issuer: string; subject: string; email?: string; email_verified: boolean }
+export interface AuthenticatorEnrollment { enrollment: string; secret: string; otpauth_uri: string }
 export interface RecentProof { proof: string; expires_in: number }
 export const verifyMFA = async (challenge: string, code: string) => (await identityAPI.post<LoginResult>('mfa/verify', { challenge, code })).data;
+
+/** Explains a failed step-up; `verified` means the identity check itself passed. */
+export function recentAuthErrorMessage(error: unknown, verified: boolean): string {
+  if (!axios.isAxiosError(error)) return error instanceof Error && error.message ? error.message : 'Verification failed. Try again.';
+  if (!error.response) return 'Cannot reach the server. Check your connection and try again.';
+  const message = error.response.data?.message;
+  if (error.response.status !== 401 && message) return `${verified ? 'You were verified, but the change failed' : 'Verification failed'}: ${message}.`;
+  return verified
+    ? 'You were verified, but the change was refused or the verification expired. Verify again.'
+    : 'Verification was not accepted. Check your password or use another sign-in method, then try again. Accounts created through an identity provider may have no local password.';
+}
 export function validateSettings(s: AuthSettings): string {
   if (!Number.isInteger(s.version) || s.version < 1) return 'Reload settings before saving.';
   const origins = [s.origin, ...(s.allowed_origins || [])];

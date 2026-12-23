@@ -194,13 +194,14 @@ func (a *Auth) changePassword(admin bool) http.HandlerFunc {
 		if admin {
 			var req struct {
 				Password string `json:"password"`
+				Proof    string `json:"proof"`
 			}
 			if !DecodeBody(w, r, &req) {
 				return
 			}
-			next = req.Password
+			next, proof = req.Password, req.Proof
 		} else {
-			if !a.LoginLimit.Allow() {
+			if !a.LoginLimit.allow(a.clientIP, r) {
 				w.Header().Set("Retry-After", "6")
 				WriteError(w, 429, "authentication rate limit exceeded")
 				return
@@ -222,6 +223,7 @@ func (a *Auth) changePassword(admin bool) http.HandlerFunc {
 		defer func() { <-a.passwordSlots }()
 		self := identity.FromContext(r.Context()).Subject
 		id := r.PathValue("id")
+		username := ""
 		var version *int64
 		if !admin {
 			id = self
@@ -230,15 +232,30 @@ func (a *Auth) changePassword(admin bool) http.HandlerFunc {
 				WriteError(w, 503, "authentication unavailable")
 				return
 			}
-			if u == nil || u.Disabled || (proof == "" && a.password.Verify(u.PasswordHash, current) != nil) {
+			if u == nil || u.Disabled {
 				WriteError(w, 401, "invalid credentials")
 				return
 			}
-			version = &u.SessionVersion
+			if proof == "" && !a.verifyCurrentPassword(w, r, u, current) {
+				return
+			}
+			username, version = u.Username, &u.SessionVersion
+		} else if u, err := a.store.GetAuthUserByID(r.Context(), id); err != nil {
+			WriteError(w, 503, "authentication unavailable")
+			return
+		} else if u != nil {
+			username = u.Username
+		}
+		if message := weakPassword(username, next); message != "" {
+			WriteError(w, 400, message)
+			return
 		}
 		hash, err := a.password.Hash(next)
 		if err != nil {
 			WriteError(w, 400, nativePasswordMessage(next))
+			return
+		}
+		if admin && !a.requireProof(w, r, "user.password", proof) {
 			return
 		}
 		if !admin && proof != "" {
@@ -259,6 +276,7 @@ func (a *Auth) changePassword(admin bool) http.HandlerFunc {
 				a.securityError(w, err)
 				return
 			}
+			a.notifySecurity(r, id, "Password changed")
 			a.clearCredentialCookies(w, r)
 			w.WriteHeader(204)
 			return
@@ -275,6 +293,11 @@ func (a *Auth) changePassword(admin bool) http.HandlerFunc {
 		if !found {
 			WriteError(w, 404, "user not found")
 			return
+		}
+		if admin && id != self {
+			a.notifySecurity(r, id, "Password reset by an administrator")
+		} else {
+			a.notifySecurity(r, id, "Password changed")
 		}
 		mobile, _ := r.Context().Value(MobileContextKey{}).(bool)
 		if id == self && !mobile {

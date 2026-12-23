@@ -73,6 +73,9 @@ func transformAuthSecrets(s *service.AuthSecurityState, key []byte, encrypt bool
 			return nil
 		}
 		if len(key) != 32 {
+			if encrypt {
+				return service.ErrAuthEncryptionRequired
+			}
 			return fmt.Errorf("account security requires encryption")
 		}
 		var err error
@@ -215,6 +218,11 @@ func (p *Postgres) UpdateAuthSecurity(ctx context.Context, userID, sessionID str
 					}
 				}
 			}
+		}
+	}
+	if u.NotifyEmail != nil {
+		if _, err := tx.Update(p.tableAuthUsers).Set(goqu.Record{"notify_email": *u.NotifyEmail}).Where(goqu.Ex{"id": userID}).Executor().ExecContext(ctx); err != nil {
+			return fmt.Errorf("save notification email: %w", err)
 		}
 	}
 	if u.Session != nil {

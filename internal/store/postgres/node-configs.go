@@ -32,7 +32,7 @@ type nodeConfigRow struct {
 // sensitiveFields lists fields that should be encrypted/decrypted within
 // the JSON data blob, keyed by config type.
 var sensitiveFields = map[string][]string{
-	"email": {"password"},
+	"email": {"password", "api_key"},
 }
 
 func (p *Postgres) ListNodeConfigs(ctx context.Context, q *query.Query) (*service.ListResult[service.NodeConfig], error) {
@@ -181,6 +181,9 @@ func (p *Postgres) CreateNodeConfig(ctx context.Context, nc service.NodeConfig) 
 	encKey := p.encKey
 	p.encKeyMu.RUnlock()
 
+	if err := service.ValidateNodeConfig(nc.Type, nc.Data); err != nil {
+		return nil, err
+	}
 	storeData, err := encryptNodeConfigData(nc.Type, nc.Data, encKey)
 	if err != nil {
 		return nil, err
@@ -239,6 +242,22 @@ func (p *Postgres) UpdateNodeConfig(ctx context.Context, id string, nc service.N
 	encKey := p.encKey
 	p.encKeyMu.RUnlock()
 
+	var stored nodeConfigRow
+	found, err := w.tx.From(p.tableNodeConfigs).Select("type", "data").Where(w.predicate, goqu.I("id").Eq(id)).ForUpdate(goqu.Wait).ScanStructContext(ctx, &stored)
+	if err != nil {
+		return nil, fmt.Errorf("lock node config %q: %w", id, err)
+	}
+	if !found {
+		return nil, nil
+	}
+	if stored.Type == nc.Type {
+		if nc.Data, err = keepNodeConfigSecrets(nc.Type, nc.Data, stored.Data, encKey); err != nil {
+			return nil, err
+		}
+	}
+	if err := service.ValidateNodeConfig(nc.Type, nc.Data); err != nil {
+		return nil, err
+	}
 	storeData, err := encryptNodeConfigData(nc.Type, nc.Data, encKey)
 	if err != nil {
 		return nil, err
@@ -318,6 +337,59 @@ func nodeConfigRowToRecord(row nodeConfigRow, encKey []byte) (*service.NodeConfi
 		UpdatedBy:   row.UpdatedBy,
 	}, nil
 }
+
+// secretTargets names the settings that decide where a secret is sent.
+var secretTargets = map[string]map[string][]string{
+	"email": {"password": {"host", "port", "proxy"}, "api_key": {"base_url"}},
+}
+
+// keepNodeConfigSecrets fills secrets a client left out or sent masked from
+// the stored data; an empty string removes one. A stored secret is never
+// carried over to another server.
+func keepNodeConfigSecrets(configType, next, stored string, encKey []byte) (string, error) {
+	fields := sensitiveFields[configType]
+	if len(fields) == 0 || next == "" {
+		return next, nil
+	}
+	var to, from map[string]any
+	if json.Unmarshal([]byte(next), &to) != nil || to == nil {
+		return next, nil
+	}
+	missing := false
+	for _, field := range fields {
+		if v, ok := to[field]; !ok || v == service.MailSecretMask {
+			missing = true
+			delete(to, field)
+		}
+	}
+	if !missing {
+		return next, nil
+	}
+	// An unreadable stored secret can only be replaced, not kept.
+	if stored, err := decryptNodeConfigData(configType, stored, encKey); err == nil {
+		_ = json.Unmarshal([]byte(stored), &from)
+	}
+	for _, field := range fields {
+		old, _ := from[field].(string)
+		if _, ok := to[field]; ok || old == "" {
+			continue
+		}
+		for _, target := range secretTargets[configType][field] {
+			same := fmt.Sprint(to[target]) == fmt.Sprint(from[target]) || emptySetting(to[target]) && emptySetting(from[target])
+			if !same {
+				return "", fmt.Errorf("%w: %s changed; enter the %s again", service.ErrInvalidNodeConfig, target, field)
+			}
+		}
+		to[field] = old
+	}
+	out, err := json.Marshal(to)
+	if err != nil {
+		return "", fmt.Errorf("marshal node config data: %w", err)
+	}
+	return string(out), nil
+}
+
+func emptySetting(v any) bool { return v == nil || v == "" }
 
 // encryptNodeConfigData encrypts sensitive fields within the JSON data blob.
 func encryptNodeConfigData(configType, data string, encKey []byte) (string, error) {

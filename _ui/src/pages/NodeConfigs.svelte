@@ -6,13 +6,14 @@
     createNodeConfig,
     updateNodeConfig,
     deleteNodeConfig,
+    testNodeConfig,
     type NodeConfig,
   } from '@/lib/api/node-configs';
   import { formatDate } from '@/lib/helper/format';
   import { toggleSort, buildSortParam } from '@/lib/helper/sort';
   import DataTable from '@/lib/components/DataTable.svelte';
   import SortableHeader, { type SortEntry } from '@/lib/components/SortableHeader.svelte';
-  import { Settings, Plus, Pencil, Trash2, X, Save, RefreshCw, Eye, EyeOff } from 'lucide-svelte';
+  import { Settings, Plus, Pencil, Send, Trash2, X, Save, RefreshCw, Eye, EyeOff } from 'lucide-svelte';
 
   storeNavbar.title = 'Node Configs';
 
@@ -39,6 +40,14 @@
   let formType = $state('email');
 
   // Email config fields
+  let formProvider = $state<'smtp' | 'nightmail'>('smtp');
+  let formBaseURL = $state('');
+  let formAPIKey = $state('');
+  let formHasStoredKey = $state(false);
+  let formFromName = $state('');
+  let formAllowAgents = $state(false);
+  let formRecipients = $state('');
+  let testing = $state<{ id: string; to: string; busy: boolean; message: string; ok: boolean } | null>(null);
   let formHost = $state('');
   let formPort = $state(587);
   let formUsername = $state('');
@@ -90,6 +99,9 @@
   function resetForm() {
     formName = '';
     formType = 'email';
+    formProvider = 'smtp';
+    formBaseURL = formAPIKey = formFromName = formRecipients = '';
+    formHasStoredKey = formAllowAgents = false;
     formHost = '';
     formPort = 587;
     formUsername = '';
@@ -119,6 +131,12 @@
     try {
       const data = JSON.parse(config.data);
       if (config.type === 'email') {
+        formProvider = data.provider === 'nightmail' ? 'nightmail' : 'smtp';
+        formBaseURL = data.base_url || '';
+        formHasStoredKey = !!data.api_key;
+        formFromName = data.from_name || '';
+        formAllowAgents = data.allow_agents === true;
+        formRecipients = (data.allowed_recipients || []).join('\n');
         formHost = data.host || '';
         formPort = data.port || 587;
         formUsername = data.username || '';
@@ -128,7 +146,7 @@
         formInsecureSkipVerify = data.insecure_skip_verify || false;
         formProxy = data.proxy || '';
         formPassword = '';
-        formHasStoredPassword = !!(data.username || data.password);
+        formHasStoredPassword = !!data.password;
       }
     } catch {
       // ignore parse errors
@@ -139,11 +157,22 @@
 
   function buildDataJSON(): string {
     if (formType === 'email') {
+      const common = {
+        provider: formProvider,
+        from: formFrom.trim(),
+        from_name: formFromName.trim(),
+        allow_agents: formAllowAgents,
+        allowed_recipients: formRecipients.split('\n').map((v) => v.trim()).filter(Boolean),
+      };
+      // A secret left out keeps its stored value; an empty one removes it.
+      if (formProvider === 'nightmail') {
+        return JSON.stringify({ ...common, base_url: formBaseURL.trim(), ...(formAPIKey ? { api_key: formAPIKey.trim() } : {}) });
+      }
       const data: Record<string, any> = {
+        ...common,
         host: formHost.trim(),
         port: formPort,
         username: formUsername.trim(),
-        from: formFrom.trim(),
         tls: formTls,
         no_tls: formNoTls,
         insecure_skip_verify: formInsecureSkipVerify,
@@ -151,6 +180,8 @@
       };
       if (formPassword) {
         data.password = formPassword;
+      } else if (!formUsername.trim()) {
+        data.password = '';
       }
       return JSON.stringify(data);
     }
@@ -163,7 +194,12 @@
       return;
     }
 
-    if (formType === 'email' && !formHost.trim()) {
+    if (formType === 'email' && formProvider === 'nightmail' && !formAPIKey.trim() && !formHasStoredKey) {
+      addToast('The Nightmail API key is required', 'warn');
+      return;
+    }
+
+    if (formType === 'email' && formProvider === 'smtp' && !formHost.trim()) {
       addToast('SMTP host is required', 'warn');
       return;
     }
@@ -203,11 +239,30 @@
     }
   }
 
+  async function sendTest(event: SubmitEvent) {
+    event.preventDefault();
+    if (!testing || testing.busy) return;
+    const current = testing;
+    current.busy = true;
+    current.message = '';
+    try {
+      const result = await testNodeConfig(current.id, current.to.trim());
+      current.ok = result.ok;
+      current.message = result.message;
+    } catch (e: any) {
+      current.ok = false;
+      current.message = e?.response?.data?.message || 'The test could not be completed.';
+    } finally {
+      current.busy = false;
+    }
+  }
+
   function parseConfigSummary(config: NodeConfig): string {
     try {
       const data = JSON.parse(config.data);
       if (config.type === 'email') {
-        return `${data.host || '?'}:${data.port || '?'}`;
+        const target = data.provider === 'nightmail' ? 'Nightmail' : `${data.host || '?'}:${data.port || '?'}`;
+        return data.allow_agents ? `${target} · agents may send` : target;
       }
     } catch {
       // ignore
@@ -280,12 +335,26 @@
             bind:value={formType}
             class="col-span-3 border border-dark-border-subtle px-3 py-1.5 text-sm bg-dark-elevated text-dark-text focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-dark-border-subtle"
           >
-            <option value="email">Email (SMTP)</option>
+            <option value="email">Email server</option>
           </select>
         </div>
 
         <!-- Email-specific fields -->
         {#if formType === 'email'}
+          <div class="grid grid-cols-4 gap-3 items-center">
+            <label for="form-provider" class="text-sm font-medium text-dark-text-secondary">Provider</label>
+            <select id="form-provider" bind:value={formProvider} class="col-span-3 border border-dark-border-subtle px-3 py-1.5 text-sm bg-dark-elevated text-dark-text"><option value="smtp">SMTP server</option><option value="nightmail">Nightmail</option></select>
+          </div>
+          {#if formProvider === 'nightmail'}
+          <div class="grid grid-cols-4 gap-3 items-center">
+            <label for="form-base-url" class="text-sm font-medium text-dark-text-secondary">Address</label>
+            <input id="form-base-url" type="url" bind:value={formBaseURL} placeholder="https://nightmail.dev" class="col-span-3 border border-dark-border-subtle px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-dark-border-subtle bg-dark-elevated text-dark-text placeholder-dark-text-muted" />
+          </div>
+          <div class="grid grid-cols-4 gap-3 items-center">
+            <label for="form-api-key" class="text-sm font-medium text-dark-text-secondary">API key</label>
+            <input id="form-api-key" type="password" autocomplete="new-password" bind:value={formAPIKey} placeholder={formHasStoredKey ? '(stored - leave blank to keep)' : 'A send-only key is enough'} class="col-span-3 border border-dark-border-subtle px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-dark-border-subtle bg-dark-elevated text-dark-text placeholder-dark-text-muted" />
+          </div>
+          {:else}
           <!-- Host -->
           <div class="grid grid-cols-4 gap-3 items-center">
             <label for="form-host" class="text-sm font-medium text-dark-text-secondary">Host</label>
@@ -348,6 +417,7 @@
             </div>
           </div>
 
+          {/if}
           <!-- From -->
           <div class="grid grid-cols-4 gap-3 items-center">
             <label for="form-from" class="text-sm font-medium text-dark-text-secondary">Default From</label>
@@ -360,6 +430,11 @@
             />
           </div>
 
+          <div class="grid grid-cols-4 gap-3 items-center">
+            <label for="form-from-name" class="text-sm font-medium text-dark-text-secondary">Sender name</label>
+            <input id="form-from-name" type="text" maxlength="200" bind:value={formFromName} placeholder="(optional) Acme Reports" class="col-span-3 border border-dark-border-subtle px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-dark-border-subtle bg-dark-elevated text-dark-text placeholder-dark-text-muted" />
+          </div>
+          {#if formProvider === 'smtp'}
           <!-- TLS toggle -->
           <div class="grid grid-cols-4 gap-3 items-center">
             <label for="form-tls" class="text-sm font-medium text-dark-text-secondary">Implicit TLS</label>
@@ -419,6 +494,23 @@
               class="col-span-3 border border-dark-border-subtle px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-dark-border-subtle bg-dark-elevated text-dark-text placeholder-dark-text-muted"
             />
           </div>
+          {/if}
+          <div class="grid grid-cols-4 gap-3 items-start">
+            <span class="text-sm font-medium text-dark-text-secondary">Agents</span>
+            <label class="col-span-3 flex items-start gap-2 text-sm">
+              <input type="checkbox" bind:checked={formAllowAgents} class="mt-0.5 w-4 h-4" />
+              <span>Agents may send<span class="block text-xs text-dark-text-muted">Offers this server to the <code>send_email</code> tool, in every agent and chat of this workspace that has the tool. Workflows can use it either way.</span></span>
+            </label>
+          </div>
+          {#if formAllowAgents}
+            <div class="grid grid-cols-4 gap-3 items-start">
+              <label for="form-recipients" class="text-sm font-medium text-dark-text-secondary">Allowed recipients</label>
+              <div class="col-span-3">
+                <textarea id="form-recipients" rows="3" bind:value={formRecipients} spellcheck="false" placeholder="@example.com&#10;ada@example.org" class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-dark-border-subtle bg-dark-elevated text-dark-text placeholder-dark-text-muted"></textarea>
+                <p class="text-xs text-dark-text-muted">One address or @domain per line; subdomains are separate. {#if !formRecipients.trim()}<span class="text-oc-peach">Empty: agents can write to anyone. A web page or file an agent reads could trick it into sending data out, so a list is recommended.</span>{/if}</p>
+              </div>
+            </div>
+          {/if}
         {/if}
 
         <!-- Actions -->
@@ -460,7 +552,7 @@
       searchPlaceholder="Search by name..."
       emptyIcon={Settings}
       emptyTitle="No node configs configured"
-      emptyDescription="Node configs store reusable settings like SMTP servers for workflow nodes"
+      emptyDescription="Add email servers here for workflows and agents"
     >
       {#snippet header()}
         <SortableHeader field="name" label="Name" {sorts} onsort={handleSort} />
@@ -478,6 +570,15 @@
           <td class="px-4 py-2.5 text-xs text-dark-text-muted">{formatDate(config.updated_at)}</td>
           <td class="px-4 py-2.5 text-right">
             <div class="flex justify-end gap-1">
+              {#if config.type === 'email'}
+                <button
+                  onclick={() => { testing = testing?.id === config.id ? null : { id: config.id, to: '', busy: false, message: '', ok: false }; }}
+                  class="p-1.5 hover:bg-dark-highest text-dark-text-faint hover:text-dark-text"
+                  title="Send a test email"
+                >
+                  <Send size={14} />
+                </button>
+              {/if}
               <button
                 onclick={() => openEdit(config)}
                 class="p-1.5 hover:bg-dark-highest text-dark-text-faint hover:text-dark-text"
@@ -510,6 +611,15 @@
             </div>
           </td>
         </tr>
+        {#if testing?.id === config.id}
+          <tr><td colspan="5" class="px-4 py-3">
+            <form class="flex flex-wrap items-center gap-2" onsubmit={sendTest}>
+              <input type="email" required bind:value={testing.to} aria-label="Test recipient" placeholder="you@example.com" class=+inp+ />
+              <button disabled={testing.busy} class="px-3 py-1.5 text-sm text-dark-base bg-accent hover:bg-accent-hover disabled:opacity-50">{testing.busy ? 'Sending…' : 'Send test email'}</button>
+              {#if testing.message}<span role="status" class={['text-xs', testing.ok ? 'text-oc-green' : 'text-oc-red']}>{testing.message}</span>{/if}
+            </form>
+          </td></tr>
+        {/if}
       {/snippet}
     </DataTable>
   {/if}

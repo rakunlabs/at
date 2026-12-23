@@ -95,5 +95,9 @@ func (p *Postgres) CleanupAuthLoginEvents(ctx context.Context, limit uint) error
 	if _, err := p.goqu.Delete(table).Where(goqu.I("id").In(expired)).Executor().ExecContext(ctx); err != nil {
 		return fmt.Errorf("expire login events: %w", err)
 	}
+	devices := p.authSecurityTable("auth_known_devices")
+	if _, err := p.goqu.Delete(devices).Where(goqu.I("last_seen").Lt(goqu.L("clock_timestamp() - interval '365 days'"))).Executor().ExecContext(ctx); err != nil {
+		return fmt.Errorf("expire known devices: %w", err)
+	}
 	return nil
 }

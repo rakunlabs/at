@@ -86,6 +86,9 @@ func (s *Server) workspaceAuthentication(selected bool, capability string) func(
 				nativeError(w, 401, "authentication required")
 				return
 			}
+			if !a.AdmitMFA(w, r, pair.Identity.Subject) {
+				return
+			}
 			ctx := context.WithValue(r.Context(), nativeauth.SessionContextKey{}, pair)
 			ctx = context.WithValue(ctx, nativeauth.MobileContextKey{}, mobile)
 			ctx = identity.WithContext(ctx, pair.Identity)

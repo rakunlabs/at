@@ -1,17 +1,13 @@
 package nodes
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"html"
 	"regexp"
 	"strings"
 
-	"github.com/gomarkdown/markdown"
-	mdhtml "github.com/gomarkdown/markdown/html"
-	"github.com/gomarkdown/markdown/parser"
-	"github.com/wneessen/go-mail"
+	"github.com/rakunlabs/at/internal/service/mailer"
 )
 
 // Inline images are embedded as multipart/related parts and referenced from
@@ -21,7 +17,7 @@ import (
 
 // inlineImage is one embedded image and the Content-ID the body refers to.
 type inlineImage struct {
-	emailAttachment
+	mailer.File
 	contentID string
 }
 
@@ -62,15 +58,19 @@ func (n *emailNode) resolveInlineImages(ctx context.Context, inputs map[string]a
 	images := make([]inlineImage, 0, len(loaded))
 	used := make(map[string]bool, len(loaded))
 	for i, a := range loaded {
-		if !strings.HasPrefix(a.contentType, "image/") {
-			return nil, fmt.Errorf("email: inline image %q is %s, not an image", a.name, a.contentType)
+		if !strings.HasPrefix(a.ContentType, "image/") {
+			return nil, fmt.Errorf("email: inline image %q is %s, not an image", a.Name, a.ContentType)
 		}
-		id := contentIDUnsafe.ReplaceAllString(a.name, "_")
+		id := contentIDUnsafe.ReplaceAllString(a.Name, "_")
+		// Nightmail accepts at most 78 characters.
+		if len(id) > 48 {
+			id = id[len(id)-48:]
+		}
 		if id == "" || used[id] {
 			id = fmt.Sprintf("image-%d-%s", i+1, id)
 		}
 		used[id] = true
-		images = append(images, inlineImage{emailAttachment: a, contentID: id + "@at"})
+		images = append(images, inlineImage{File: a, contentID: id + "@at"})
 	}
 	return images, nil
 }
@@ -80,7 +80,7 @@ func (n *emailNode) resolveInlineImages(ctx context.Context, inputs map[string]a
 func inlineImageFuncs(images []inlineImage, tmplCtx map[string]any, funcs map[string]any) {
 	list := make([]any, len(images))
 	for i, img := range images {
-		list[i] = map[string]any{"name": img.name, "cid": "cid:" + img.contentID, "content_type": img.contentType}
+		list[i] = map[string]any{"name": img.Name, "cid": "cid:" + img.contentID, "content_type": img.ContentType}
 	}
 	tmplCtx["inline_images"] = list
 	funcs["cid"] = func(key any) (string, error) {
@@ -92,7 +92,7 @@ func inlineImageFuncs(images []inlineImage, tmplCtx map[string]any, funcs map[st
 			return "", fmt.Errorf("cid: no inline image at index %d", k)
 		case string:
 			for _, img := range images {
-				if img.name == k {
+				if img.Name == k {
 					return "cid:" + img.contentID, nil
 				}
 			}
@@ -111,7 +111,7 @@ func appendUnreferencedImages(body string, images []inlineImage) string {
 		if strings.Contains(body, "cid:"+img.contentID) {
 			continue
 		}
-		fmt.Fprintf(&b, "\n<p><img src=\"cid:%s\" alt=\"%s\" style=\"max-width:100%%;height:auto\"></p>", img.contentID, html.EscapeString(img.name))
+		fmt.Fprintf(&b, "\n<p><img src=\"cid:%s\" alt=\"%s\" style=\"max-width:100%%;height:auto\"></p>", img.contentID, html.EscapeString(img.Name))
 	}
 	if b.Len() == 0 {
 		return body
@@ -120,25 +120,4 @@ func appendUnreferencedImages(body string, images []inlineImage) string {
 		return body[:i] + b.String() + "\n" + body[i:]
 	}
 	return body + b.String()
-}
-
-func embedInMessage(m *mail.Msg, images []inlineImage) error {
-	for _, img := range images {
-		if err := m.EmbedReader(img.name, bytes.NewReader(img.content),
-			mail.WithFileContentType(mail.ContentType(img.contentType)),
-			mail.WithFileContentID("<"+img.contentID+">"),
-		); err != nil {
-			return fmt.Errorf("embed %q: %w", img.name, err)
-		}
-	}
-	return nil
-}
-
-// markdownToHTML renders model-written Markdown for an HTML email body. Raw
-// HTML in the input is dropped, because the text comes from a model or another
-// upstream node rather than from the person who wrote the template.
-func markdownToHTML(text string) string {
-	p := parser.NewWithExtensions(parser.CommonExtensions | parser.AutoHeadingIDs)
-	r := mdhtml.NewRenderer(mdhtml.RendererOptions{Flags: mdhtml.SkipHTML | mdhtml.Safelink | mdhtml.HrefTargetBlank})
-	return string(markdown.ToHTML([]byte(text), p, r))
 }

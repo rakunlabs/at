@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -9,13 +10,14 @@ import (
 	"github.com/rakunlabs/query"
 
 	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/internal/service/mailer"
 )
 
 // ─── Node Config CRUD API ───
 
 // sensitiveNodeConfigFields lists fields that should be redacted in list responses, keyed by config type.
 var sensitiveNodeConfigFields = map[string][]string{
-	"email": {"password"},
+	"email": {"password", "api_key"},
 }
 
 // ListNodeConfigsAPI handles GET /api/v1/node-configs.
@@ -131,6 +133,10 @@ func (s *Server) CreateNodeConfigAPI(w http.ResponseWriter, r *http.Request) {
 	req.UpdatedBy = userEmail
 
 	record, err := s.nodeConfigStore.CreateNodeConfig(r.Context(), req)
+	if errors.Is(err, service.ErrInvalidNodeConfig) {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		slog.Error("create node config failed", "name", req.Name, "error", err)
 		httpResponse(w, fmt.Sprintf("failed to create node config: %v", err), http.StatusInternalServerError)
@@ -173,6 +179,10 @@ func (s *Server) UpdateNodeConfigAPI(w http.ResponseWriter, r *http.Request) {
 	req.UpdatedBy = userEmail
 
 	record, err := s.nodeConfigStore.UpdateNodeConfig(r.Context(), id, req)
+	if errors.Is(err, service.ErrInvalidNodeConfig) {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		slog.Error("update node config failed", "id", id, "error", err)
 		httpResponse(w, fmt.Sprintf("failed to update node config: %v", err), http.StatusInternalServerError)
@@ -222,7 +232,7 @@ func redactNodeConfigData(configType, data string) string {
 	}
 
 	for _, field := range fields {
-		if _, ok := m[field]; ok {
+		if v, ok := m[field]; ok && v != "" {
 			m[field] = "***"
 		}
 	}
@@ -232,4 +242,39 @@ func redactNodeConfigData(configType, data string) string {
 		return data
 	}
 	return string(out)
+}
+
+// TestNodeConfigAPI handles POST /api/v1/node-configs/{id}/test: it sends one
+// email through a saved email server.
+func (s *Server) TestNodeConfigAPI(w http.ResponseWriter, r *http.Request) {
+	if s.nodeConfigStore == nil {
+		httpResponse(w, "store not configured", http.StatusServiceUnavailable)
+		return
+	}
+	var req struct {
+		To string `json:"to"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		httpResponse(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	record, err := s.nodeConfigStore.GetNodeConfig(r.Context(), r.PathValue("id"))
+	if err != nil {
+		slog.Error("get node config failed", "id", r.PathValue("id"), "error", err)
+		httpResponse(w, "could not load the email server", http.StatusInternalServerError)
+		return
+	}
+	if record == nil || record.Type != service.NodeConfigTypeEmail {
+		httpResponse(w, "email server not found", http.StatusNotFound)
+		return
+	}
+	message := "The server accepted the test email. Check the inbox and the spam folder."
+	server, err := service.ParseEmailServer(record.Data)
+	if err == nil {
+		err = mailer.Send(r.Context(), server.Server(), testEmail(req.To))
+	}
+	if err != nil {
+		message = err.Error()
+	}
+	httpResponseJSON(w, map[string]any{"ok": err == nil, "message": message}, http.StatusOK)
 }

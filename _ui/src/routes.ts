@@ -34,6 +34,7 @@ const AuthenticationSettings = () => import('@/pages/AuthenticationSettings.svel
 const WorkspaceSettings = () => import('@/pages/WorkspaceSettings.svelte');
 const Permissions = () => import('@/pages/Permissions.svelte');
 const ExecutionSettings = () => import('@/pages/ExecutionSettings.svelte');
+const MailSettings = () => import('@/pages/MailSettings.svelte');
 const StorageSettings = () => import('@/pages/StorageSettings.svelte');
 const TraceExportSettings = () => import('@/pages/TraceExportSettings.svelte');
 const TracePrivacySettings = () => import('@/pages/TracePrivacySettings.svelte');
@@ -140,6 +141,7 @@ export default {
   '/settings/workspace': lazy(WorkspaceSettings),
   '/settings/permissions': lazy(Permissions),
   '/settings/execution': guarded(ExecutionSettings, '/settings/execution', adminOnly),
+  '/settings/mail': lazy(MailSettings),
   '/settings/storage': lazy(StorageSettings),
   '/settings/trace-export': lazy(TraceExportSettings),
   '/settings/trace-privacy': lazy(TracePrivacySettings),

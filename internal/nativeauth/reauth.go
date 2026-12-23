@@ -16,7 +16,7 @@ import (
 
 func validRecentPurpose(p string) bool {
 	switch p {
-	case "totp.enroll", "totp.remove", "totp.backup-codes", "password.change", "passkey.enroll", "passkey.delete", "identity.link", "identity.unlink", "recovery.issue":
+	case "totp.enroll", "totp.remove", "totp.backup-codes", "password.change", "passkey.enroll", "passkey.delete", "identity.link", "identity.unlink", "recovery.issue", "user.password", "user.admin", "settings.mfa", "email.change":
 		return true
 	}
 	return false
@@ -121,10 +121,17 @@ func (a *Auth) reauthFinish(w http.ResponseWriter, r *http.Request) {
 		a.securityError(w, err)
 		return
 	}
+	mfaRaw, mfaHash, err := securityToken(u.ID)
+	if err != nil {
+		a.securityError(w, err)
+		return
+	}
 	if !a.passwordSlot(w) {
 		return
 	}
 	defer func() { <-a.passwordSlots }()
+	var attempt passwordAttempt
+	var needsCode bool
 	var purpose string
 	var verified bool
 	var keyID string
@@ -144,7 +151,8 @@ func (a *Auth) reauthFinish(w http.ResponseWriter, r *http.Request) {
 			expires = c.Expires
 			update.Deadline = c.Expires
 			if c.Method == "password" {
-				verified = a.password.Verify(update.User.PasswordHash, req.Password) == nil
+				attempt = a.attemptPassword(update, req.Password)
+				verified = attempt.verified
 			} else if c.Method == "passkey" && a.passkey != nil {
 				var ceremony passkey.SessionData
 				if json.Unmarshal(c.Data, &ceremony) != nil {
@@ -177,11 +185,17 @@ func (a *Auth) reauthFinish(w http.ResponseWriter, r *http.Request) {
 			}
 			if verified {
 				c.Expires = update.Now
+				if needsCode = reauthNeedsCode(&update.State, purpose); needsCode {
+					return beginReauthMFA(update, mfaHash, c.Binding, sid, purpose, expires)
+				}
 			}
 			return nil
 		}
 		return nil
 	})
+	if err == nil && a.refusePasswordAttempt(w, r, u.ID, attempt) {
+		return
+	}
 	if err == nil && !verified {
 		err = service.ErrAuthConflict
 	}
@@ -191,6 +205,10 @@ func (a *Auth) reauthFinish(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		securityAudit("reauth", u.ID, "rejected")
 		a.securityError(w, err)
+		return
+	}
+	if needsCode {
+		httpx.JSON(w, map[string]any{"mfa_required": true, "challenge": mfaRaw, "next": "reauth_mfa", "expires_in": 300}, 200)
 		return
 	}
 	a.issueRecentAuthProof(w, r.WithContext(context.WithValue(r.Context(), nativeCeremonyDeadlineContextKey{}, expires)), u, sid, purpose)

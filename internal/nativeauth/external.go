@@ -452,7 +452,7 @@ func (e *nativeExternalAuth) begin(w http.ResponseWriter, r *http.Request) {
 	if req.Purpose != "login" {
 		var err error
 		if req.Purpose == "link" {
-			intent.Account, err = e.hooks.Recent(w, r, "identity_link", req.RecentProof)
+			intent.Account, err = e.hooks.Recent(w, r, "identity.link", req.RecentProof)
 		} else {
 			// Reauth proves the primary method, so requiring a recent proof here
 			// would make external-only accounts unable to obtain their first proof.
@@ -683,6 +683,7 @@ func (e *nativeExternalAuth) callbackResult(w http.ResponseWriter, r *http.Reque
 	c := service.AuthExternalCompletion{ProviderID: p.ID, ProviderVersion: p.Version, LinkID: l.ID, Remember: i.Remember, Deadline: i.Flow.ExpiresAt, Account: i.Account, ReauthPurpose: i.ReauthPurpose, MobileRequestID: i.MobileRequestID}
 	switch i.Purpose {
 	case "link":
+		e.a.notifySecurity(r, i.Account.UserID, "External account linked: "+p.Label)
 		httpx.JSON(w, l, 200)
 	case "reauth":
 		e.hooks.Reauthenticate(w, r, u, c)
@@ -711,7 +712,7 @@ func (e *nativeExternalAuth) unlink(w http.ResponseWriter, r *http.Request) {
 	if !DecodeBody(w, r, &req) {
 		return
 	}
-	a, err := e.hooks.Recent(w, r, "identity_unlink", req.Proof)
+	a, err := e.hooks.Recent(w, r, "identity.unlink", req.Proof)
 	if err != nil {
 		WriteError(w, 401, "recent browser authentication required")
 		return
@@ -720,6 +721,7 @@ func (e *nativeExternalAuth) unlink(w http.ResponseWriter, r *http.Request) {
 		externalError(w, err)
 		return
 	}
+	e.a.notifySecurity(r, a.UserID, "External account unlinked")
 	w.WriteHeader(204)
 }
 
