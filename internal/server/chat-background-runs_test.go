@@ -8,10 +8,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/internal/store/postgres"
 )
 
 // chatRunProvider answers with a scripted sequence and can hold one call open
@@ -498,28 +500,33 @@ func TestChatBackgroundRunResumeWaitsForReceipt(t *testing.T) {
 	}
 }
 
+// resumeRecordingStore keeps the run ID of the last resume request. The
+// stored request is cleared when the run ends, which for a run with nothing
+// to do is milliseconds later, so polling the table for it can miss it.
+type resumeRecordingStore struct {
+	*postgres.Postgres
+	runID atomic.Value
+}
+
+func (r *resumeRecordingStore) MarkPlaygroundRunResume(ctx context.Context, owner, conversationID, runID string) error {
+	r.runID.Store(runID)
+	return r.Postgres.MarkPlaygroundRunResume(ctx, owner, conversationID, runID)
+}
+
 // startedRunProvenance runs the conversation once so a real execution
 // provenance (with the person's session) exists, and returns its run ID.
 func startedRunProvenance(t *testing.T, s *Server, token, conversationID string) string {
 	t.Helper()
-	agents, _ := s.chatAgentStore()
-	// The run records its resume request at start; read it before it ends.
-	var runID string
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for i := 0; i < 500 && runID == ""; i++ {
-			if got, _ := agents.TakePlaygroundRunResumes(t.Context(), time.Hour, 0); len(got) == 1 {
-				runID = got[0].RunID
-				return
-			}
-			time.Sleep(2 * time.Millisecond)
-		}
-	}()
-	chatRunRequest(s, token, "POST", "/"+conversationID+"/run", `{"trigger":"queued"}`, map[string]string{"X-AT-Stream-ID": "chat-run-stream-0096"})
-	<-done
+	db, ok := s.store.(*postgres.Postgres)
+	if !ok {
+		t.Fatalf("unexpected store %T", s.store)
+	}
+	store := &resumeRecordingStore{Postgres: db}
+	s.store = store
+	w := chatRunRequest(s, token, "POST", "/"+conversationID+"/run", `{"trigger":"queued"}`, map[string]string{"X-AT-Stream-ID": "chat-run-stream-0096"})
+	runID, _ := store.runID.Load().(string)
 	if runID == "" {
-		t.Fatal("no provenance recorded")
+		t.Fatalf("no provenance recorded: %d %s", w.Code, w.Body)
 	}
 	return runID
 }
