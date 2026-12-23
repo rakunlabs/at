@@ -169,7 +169,7 @@ func prepareTestRun(graph service.WorkflowGraph, inputs map[string]any, entries 
 		pin.Selection = append([]string(nil), pin.Selection...)
 		pins[id] = pin
 	}
-	filtered := service.WorkflowGraph{}
+	filtered := service.WorkflowGraph{Settings: graph.Settings}
 	for _, node := range graph.Nodes {
 		if selected[node.ID] {
 			filtered.Nodes = append(filtered.Nodes, node)

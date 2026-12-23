@@ -45,8 +45,15 @@ func HasDurableWait(graph service.WorkflowGraph, entries []string) bool {
 	return false
 }
 
-// Durable execution initially checkpoints the serial DAG, including ordinary
-// conditional branches. Fan-out stacks need a separate multi-invocation format.
+// RunsDurable reports whether a workflow run must be started as a durable
+// execution: it waits, or it is set to survive restarts. A caller that waits
+// for the result (sync) gets an ordinary run unless the workflow has a Wait.
+func RunsDurable(graph service.WorkflowGraph, entries []string, sync bool) bool {
+	return HasDurableWait(graph, entries) || (!sync && graph.Settings != nil && graph.Settings.Durable)
+}
+
+// Durable execution checkpoints the serial DAG, including conditional
+// branches. A Loop with everything it runs per item is one checkpointed step.
 func ValidateDurableGraph(graph service.WorkflowGraph, entries []string) error {
 	ids := make(map[string]bool)
 	for _, node := range graph.Nodes {
@@ -62,13 +69,71 @@ func ValidateDurableGraph(graph service.WorkflowGraph, entries []string) error {
 	if len(reachable) > 240 {
 		return fmt.Errorf("durable workflow exceeds 240 reachable nodes")
 	}
+	order, err := topoSort(reachable, graph.Edges)
+	if err != nil {
+		return err
+	}
+	plan, err := planLoops(graph, order, reachable)
+	if err != nil {
+		return err
+	}
 	for _, node := range graph.Nodes {
-		if reachable[node.ID] && node.Type == "loop" {
-			return fmt.Errorf("durable Wait does not yet support Loop fan-out; use a non-Loop workflow")
+		if reachable[node.ID] && node.Type == "wait" && len(plan.scope[node.ID]) > 0 {
+			return fmt.Errorf("%s: a Wait step cannot run inside a Loop; place it before the Loop or after a Collect step", rawNodeRef(node))
 		}
 	}
-	_, err := topoSort(reachable, graph.Edges)
-	return err
+	return nil
+}
+
+// durableOrder is a topological order in which everything a Loop body reads
+// from outside comes before the Loop, so the whole body can run at once.
+func durableOrder(graph service.WorkflowGraph, reachable map[string]bool, states map[string]*nodeState, plan *loopPlan) ([]string, error) {
+	edges := append([]service.WorkflowEdge(nil), graph.Edges...)
+	for _, node := range graph.Nodes {
+		if !reachable[node.ID] || node.Type != loopNodeType || len(plan.scope[node.ID]) > 0 {
+			continue
+		}
+		body := plan.loopBody(node.ID, states)
+		for id := range body {
+			for _, conns := range states[id].inputs {
+				for _, conn := range conns {
+					if conn.nodeID != node.ID && !body[conn.nodeID] {
+						edges = append(edges, service.WorkflowEdge{Source: conn.nodeID, Target: node.ID})
+					}
+				}
+			}
+		}
+		for _, id := range plan.collectors[node.ID] {
+			edges = append(edges, service.WorkflowEdge{Source: node.ID, Target: id})
+		}
+	}
+	return topoSort(reachable, edges)
+}
+
+// checkpointLoop stores a finished Loop for its Collect steps.
+func checkpointLoop(results *loopResults) service.WorkflowNodeCheckpoint {
+	collected := make(map[string]any, len(results.collected))
+	for id, items := range results.collected {
+		collected[id] = items
+	}
+	return service.WorkflowNodeCheckpoint{Kind: "loop", Data: map[string]any{"collected": collected, "errors": results.errors, "total": results.total}}
+}
+
+func restoreLoop(data map[string]any) *loopResults {
+	results := &loopResults{collected: map[string][]any{}}
+	if collected, ok := data["collected"].(map[string]any); ok {
+		for id, items := range collected {
+			results.collected[id], _ = items.([]any)
+		}
+	}
+	results.errors, _ = data["errors"].([]any)
+	switch total := data["total"].(type) {
+	case float64:
+		results.total = int(total)
+	case int:
+		results.total = total
+	}
+	return results
 }
 
 // PortableJSON refuses streams, functions and structs instead of silently
@@ -189,14 +254,24 @@ func (e *Engine) RunDurable(ctx context.Context, graph service.WorkflowGraph, in
 			}
 		}
 	}
-	states, err := engine.parseGraph(ctx, graph, reg, reachable)
-	if err != nil {
-		return nil, fmt.Errorf("durable graph validation: %w", err)
-	}
 	order, err := topoSort(reachable, graph.Edges)
 	if err != nil {
 		return nil, err
 	}
+	plan, err := planLoops(graph, order, reachable)
+	if err != nil {
+		return nil, fmt.Errorf("durable graph validation: %w", err)
+	}
+	states, err := engine.parseGraph(ctx, graph, reg, reachable, plan)
+	if err != nil {
+		return nil, fmt.Errorf("durable graph validation: %w", err)
+	}
+	loopRun := engine.newGraphRun(graph, states, order, plan, func(map[string]any, error) {})
+	order, err = durableOrder(graph, reachable, states, plan)
+	if err != nil {
+		return nil, err
+	}
+	loops := make(map[string]*loopResults)
 	results := make(map[string]NodeResult)
 	for id, saved := range checkpoint.Nodes {
 		switch saved.Kind {
@@ -204,6 +279,8 @@ func (e *Engine) RunDurable(ctx context.Context, graph service.WorkflowGraph, in
 			results[id] = NewResult(saved.Data)
 		case "selection":
 			results[id] = NewSelectionResult(saved.Data, saved.Selection)
+		case "loop":
+			loops[id] = restoreLoop(saved.Data)
 		case "skipped":
 		default:
 			return nil, fmt.Errorf("invalid checkpoint result kind for %q", id)
@@ -218,6 +295,11 @@ func (e *Engine) RunDurable(ctx context.Context, graph service.WorkflowGraph, in
 		}
 		st := states[id]
 		nodeInputs, active := engine.gatherInputs(id, states, results)
+		if loop, ok := plan.collects[id]; ok {
+			if active = loops[loop] != nil; active {
+				nodeInputs = loops[loop].inputs(id)
+			}
+		}
 		if !active {
 			checkpoint.Nodes[id] = service.WorkflowNodeCheckpoint{Kind: "skipped"}
 			if err := save(checkpoint, "running"); err != nil {
@@ -256,8 +338,30 @@ func (e *Engine) RunDurable(ctx context.Context, graph service.WorkflowGraph, in
 		}
 		entry := service.WorkflowNodeCheckpoint{Kind: "skipped"}
 		if !stopped && result != nil {
-			if _, fanout := result.(NodeResultFanOut); fanout {
-				return nil, fmt.Errorf("durable execution cannot checkpoint fan-out results")
+			if fanOut, ok := result.(NodeResultFanOut); ok {
+				// The body runs under the Loop's in-flight marker: a restart in
+				// the middle blocks the run instead of repeating items.
+				loop := &loopResults{}
+				if len(fanOut.Items()) > 0 {
+					group := &loopGroup{loop: id, items: fanOut.Items(), options: fanOutOptions(fanOut), body: plan.loopBody(id, states)}
+					loop, err = loopRun.runLoop(ctx, group, results, reg)
+					if err != nil {
+						return nil, err
+					}
+					for member := range group.body {
+						checkpoint.Nodes[member] = service.WorkflowNodeCheckpoint{Kind: "skipped"}
+					}
+				}
+				entry = checkpointLoop(loop)
+				if err := PortableJSON(entry.Data); err != nil {
+					return nil, fmt.Errorf("checkpoint %s: %w", id, err)
+				}
+				checkpoint.Nodes[id], loops[id] = entry, loop
+				checkpoint.Outputs, checkpoint.InFlight = reg.Outputs(), ""
+				if err := save(checkpoint, "running"); err != nil {
+					return nil, fmt.Errorf("persist completed loop: %w", err)
+				}
+				continue
 			}
 			if err := PortableJSON(result.Data()); err != nil {
 				return nil, fmt.Errorf("checkpoint %s: %w", id, err)

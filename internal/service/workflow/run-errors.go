@@ -39,11 +39,15 @@ const maxHandledErrors = 20
 
 // recordHandledError keeps a failure the run survived via on_error.
 func (r *Registry) recordHandledError(st *nodeState, err error) {
+	r.recordHandled(st.node.ID, st.noder.Type(), err)
+}
+
+func (r *Registry) recordHandled(nodeID, nodeType string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.handledCount++
 	if len(r.handled) < maxHandledErrors {
-		r.handled = append(r.handled, service.WorkflowRunHandledError{NodeID: st.node.ID, NodeType: st.noder.Type(), Error: err.Error()})
+		r.handled = append(r.handled, service.WorkflowRunHandledError{NodeID: nodeID, NodeType: nodeType, Error: err.Error()})
 	}
 }
 

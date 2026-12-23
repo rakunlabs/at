@@ -76,7 +76,21 @@ func (n *templateNode) Run(_ context.Context, reg *workflow.Registry, inputs map
 	// If there is a single "data" key holding a map, use its contents
 	// directly as the template context so users can write {{.field}}
 	// instead of {{.data.field}}.
+	// Drawn in the editor the input arrives as "input"; its fields are then
+	// available both directly and as {{.input.field}}.
 	ctx := any(inputs)
+	if drawn, ok := inputs["input"].(map[string]any); ok && inputs["data"] == nil {
+		merged := make(map[string]any, len(drawn)+len(inputs)+1)
+		for k, v := range drawn {
+			merged[k] = v
+		}
+		for k, v := range withDataAlias(inputs) {
+			if _, taken := drawn[k]; !taken || k == "input" {
+				merged[k] = v
+			}
+		}
+		ctx = merged
+	}
 	if len(inputs) == 1 {
 		if data, ok := inputs["data"]; ok {
 			if m, ok := data.(map[string]any); ok {

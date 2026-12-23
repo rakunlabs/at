@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rakunlabs/query"
 )
@@ -15,6 +18,33 @@ import (
 type WorkflowGraph struct {
 	Nodes []WorkflowNode `json:"nodes"`
 	Edges []WorkflowEdge `json:"edges"`
+	// Settings apply to the whole run. They are part of the graph so a
+	// version always runs with the settings it was saved with.
+	Settings *WorkflowSettings `json:"settings,omitempty"`
+}
+
+// WorkflowMaxTimeoutSeconds bounds WorkflowSettings.TimeoutSeconds (7 days).
+const WorkflowMaxTimeoutSeconds = 7 * 24 * 3600
+
+// WorkflowSettings are run-wide options. The zero value is how workflows ran
+// before settings existed.
+type WorkflowSettings struct {
+	// Parallel runs steps that do not depend on each other at the same time.
+	Parallel bool `json:"parallel,omitempty"`
+	// TimeoutSeconds ends the run after this long; 0 means no limit. Durable
+	// runs ignore it because they may wait for days.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+	// Durable saves progress after every step, so a run survives a restart.
+	// Workflows containing a Wait step are always durable.
+	Durable bool `json:"durable,omitempty"`
+}
+
+// Validate checks the setting bounds.
+func (s *WorkflowSettings) Validate() error {
+	if s != nil && (s.TimeoutSeconds < 0 || s.TimeoutSeconds > WorkflowMaxTimeoutSeconds) {
+		return fmt.Errorf("settings.timeout_seconds must be between 0 and %d", WorkflowMaxTimeoutSeconds)
+	}
+	return nil
 }
 
 // WorkflowNode represents a single node in a workflow graph.
@@ -62,6 +92,31 @@ type Workflow struct {
 	UpdatedAt     string        `json:"updated_at"`
 	CreatedBy     string        `json:"created_by"`
 	UpdatedBy     string        `json:"updated_by"`
+	// LatestVersion is the newest saved version; it differs from ActiveVersion
+	// while saved changes are not published. Reported for a single workflow.
+	LatestVersion *int `json:"latest_version,omitempty"`
+	// ExpectedUpdatedAt is write-only: an update naming the updated_at it was
+	// based on is refused with ErrWorkflowChanged when someone saved since.
+	ExpectedUpdatedAt string `json:"expected_updated_at,omitempty"`
+}
+
+// ErrWorkflowChanged reports an update based on an outdated workflow.
+var ErrWorkflowChanged = errors.New("the workflow was changed by someone else since it was opened")
+
+// CheckExpected reports ErrWorkflowChanged when expected names another
+// revision than w. An empty expected skips the check.
+func (w *Workflow) CheckExpected(expected string) error {
+	if expected == "" {
+		return nil
+	}
+	at, err := time.Parse(time.RFC3339Nano, expected)
+	if err != nil {
+		return fmt.Errorf("expected_updated_at: %w", err)
+	}
+	if current, err := time.Parse(time.RFC3339Nano, w.UpdatedAt); err != nil || !current.Equal(at) {
+		return ErrWorkflowChanged
+	}
+	return nil
 }
 
 // WorkflowVersion represents an immutable snapshot of a workflow at a point in time.
@@ -101,6 +156,8 @@ type WorkflowCopier interface {
 type WorkflowVersionStorer interface {
 	ListWorkflowVersions(ctx context.Context, workflowID string) ([]WorkflowVersion, error)
 	GetWorkflowVersion(ctx context.Context, workflowID string, version int) (*WorkflowVersion, error)
+	// LatestWorkflowVersion returns the newest version, or nil without one.
+	LatestWorkflowVersion(ctx context.Context, workflowID string) (*WorkflowVersion, error)
 	CreateWorkflowVersion(ctx context.Context, v WorkflowVersion) (*WorkflowVersion, error)
 	SetActiveVersion(ctx context.Context, workflowID string, version int) error
 }

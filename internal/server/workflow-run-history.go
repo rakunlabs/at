@@ -69,9 +69,14 @@ type runRecorder struct {
 
 // startRunHistory opens a history row for runID. It never fails the run: a
 // history write error is logged and the run proceeds unrecorded.
-func (s *Server) startRunHistory(ctx context.Context, runID, workflowID, source, triggerID string) runRecorder {
+//
+// The step summary is always kept. Inputs, outputs and step data follow the
+// same rule as trace bodies: only with body capture on, and never for a run
+// that trace privacy covers.
+func (s *Server) startRunHistory(ctx context.Context, engine *workflow.Engine, record workflow.RunRecord) runRecorder {
+	runID, workflowID := record.RunID, record.WorkflowID
 	noop := runRecorder{finish: func(*workflow.RunResult, error) {}}
-	recorded, ok := historySources[source]
+	recorded, ok := historySources[record.Source]
 	if !ok {
 		return noop
 	}
@@ -89,7 +94,7 @@ func (s *Server) startRunHistory(ctx context.Context, runID, workflowID, source,
 	startCtx, cancel := context.WithTimeout(writeCtx, workflowRunWriteTimeout)
 	err := store.StartWorkflowRun(startCtx, service.WorkflowRun{
 		ID: runID, WorkspaceID: p.WorkspaceID, WorkflowID: workflowID, OwnerUserID: p.UserID,
-		Source: recorded, TriggerID: triggerID,
+		Source: recorded, TriggerID: record.TriggerID, Version: record.Version, EntryNodeIDs: record.EntryNodeIDs,
 	})
 	cancel()
 	if err != nil {
@@ -98,11 +103,33 @@ func (s *Server) startRunHistory(ctx context.Context, runID, workflowID, source,
 	}
 	s.workflowRunsLive.add(runID)
 
+	capture := s.llmAuditEnabled(writeCtx)
+	log := workflow.NewRunLog(capture)
+	engine.SetRunLog(log)
+	var data *service.WorkflowRunData
+	if capture {
+		// Before the run: a step may modify its input.
+		data = &service.WorkflowRunData{}
+		data.Inputs, data.InputsOmitted = workflow.SnapshotRunData(record.Inputs)
+	}
+
 	var once sync.Once
 	return runRecorder{finish: func(result *workflow.RunResult, runErr error) {
 		once.Do(func() {
 			defer s.workflowRunsLive.remove(runID)
 			finish := runFinish(ctx, result, runErr)
+			steps, stepData, traceID := log.Result()
+			finish.Steps, finish.TraceID = steps, traceID
+			facts := service.TraceObservationFacts{WorkspaceID: p.WorkspaceID, UserID: p.UserID, Source: "workflow"}
+			privacy, _ := s.tracePrivacyPolicy(writeCtx).Decide(facts)
+			privacy = service.StricterTracePrivacy(privacy, s.traceSuppression(p.WorkspaceID, traceID))
+			if data != nil && privacy == service.TracePrivacyNone {
+				if result != nil {
+					data.Outputs, data.OutputsOmitted = workflow.SnapshotRunData(result.Outputs)
+				}
+				data.Steps = stepData
+				finish.Data = data
+			}
 			finishCtx, cancel := context.WithTimeout(writeCtx, workflowRunWriteTimeout)
 			defer cancel()
 			if err := store.FinishWorkflowRun(finishCtx, runID, finish); err != nil {
@@ -176,6 +203,25 @@ func (s *Server) sweepWorkflowRunsOnce(ctx context.Context, store service.Workfl
 	}
 	if interrupted > 0 || deleted > 0 {
 		slog.Info("workflow run history: swept", "interrupted", interrupted, "deleted", deleted)
+	}
+}
+
+// GetWorkflowRunAPI handles GET /api/v1/workflows/{id}/runs/{run}.
+func (s *Server) GetWorkflowRunAPI(w http.ResponseWriter, r *http.Request) {
+	store, ok := s.store.(service.WorkflowRunStorer)
+	if !ok {
+		httpResponse(w, "store not configured", http.StatusServiceUnavailable)
+		return
+	}
+	run, err := store.GetWorkflowRun(r.Context(), r.PathValue("id"), r.PathValue("run"))
+	switch {
+	case errors.Is(err, service.ErrAccessDenied), errors.Is(err, service.ErrExecutionDenied), err == nil && run == nil:
+		httpResponse(w, "run not found", http.StatusNotFound)
+	case err != nil:
+		slog.Error("get workflow run failed", "run_id", r.PathValue("run"), "error", err)
+		httpResponse(w, "failed to load the run", http.StatusInternalServerError)
+	default:
+		httpResponseJSON(w, run, http.StatusOK)
 	}
 }
 

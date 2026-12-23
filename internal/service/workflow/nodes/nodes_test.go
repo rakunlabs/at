@@ -262,17 +262,20 @@ func TestLoop_ArrayOfPrimitives(t *testing.T) {
 	}
 }
 
-func TestLoop_EmptyArray_StopBranch(t *testing.T) {
+func TestLoop_EmptyArray(t *testing.T) {
 	node := makeNode(t, "loop", map[string]any{
 		"expression": "data",
 	})
 
 	reg := newTestRegistry()
-	_, err := node.Run(context.Background(), reg, map[string]any{
+	result, err := node.Run(context.Background(), reg, map[string]any{
 		"data": []any{},
 	})
-	if !errors.Is(err, workflow.ErrStopBranch) {
-		t.Fatalf("expected ErrStopBranch, got %v", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fo, ok := result.(workflow.NodeResultFanOut); !ok || len(fo.Items()) != 0 {
+		t.Fatalf("expected an empty fan-out, got %#v", result)
 	}
 }
 

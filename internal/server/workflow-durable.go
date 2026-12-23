@@ -157,45 +157,54 @@ func durableAPIError(w http.ResponseWriter, err error) {
 	}
 }
 
+// durableWorkflowSlots is how many durable workflows one replica runs at once.
+// Waiting workflows hold no slot.
+const durableWorkflowSlots = 16
+
 func (s *Server) startDurableWorkflows(ctx context.Context) {
 	store, ok := s.store.(service.WorkflowExecutionStorer)
 	if !ok {
 		return
 	}
-	s.durableWake = make(chan struct{}, 2)
-	for i := 0; i < 2; i++ {
-		worker := ulid.Make().String()
-		go func() {
-			maintenance := service.WithExecutionMaintenance(ctx)
-			ticker := time.NewTicker(5 * time.Second)
-			defer ticker.Stop()
-			for {
-				if ctx.Err() != nil {
-					return
-				}
-				sources := []string{"__disabled__"}
-				for source, feature := range map[string]string{"api": service.FeatureWorkflowBuilder, "cron": service.FeatureCronTriggers, "webhook": service.FeatureWebhookTriggers} {
-					if enabled, err := s.isFeatureEnabled(ctx, feature); err == nil && enabled {
-						sources = append(sources, source)
-					}
-				}
-				job, err := store.ClaimWorkflowExecution(maintenance, worker, sources...)
-				if err != nil && ctx.Err() == nil {
-					slog.Error("claim durable workflow", "error", err)
-				}
-				if job != nil {
-					s.runDurableWorkflow(maintenance, store, job, worker)
-					continue
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-				case <-s.durableWake:
+	s.durableWake = make(chan struct{}, 1)
+	maintenance := service.WithExecutionMaintenance(ctx)
+	slots := make(chan struct{}, durableWorkflowSlots)
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case slots <- struct{}{}:
+			}
+			sources := []string{"__disabled__"}
+			for source, feature := range map[string]string{"api": service.FeatureWorkflowBuilder, "cron": service.FeatureCronTriggers, "webhook": service.FeatureWebhookTriggers} {
+				if enabled, err := s.isFeatureEnabled(ctx, feature); err == nil && enabled {
+					sources = append(sources, source)
 				}
 			}
-		}()
-	}
+			worker := ulid.Make().String()
+			job, err := store.ClaimWorkflowExecution(maintenance, worker, sources...)
+			if err != nil && ctx.Err() == nil {
+				slog.Error("claim durable workflow", "error", err)
+			}
+			if job != nil {
+				go func() {
+					defer func() { <-slots }()
+					s.runDurableWorkflow(maintenance, store, job, worker)
+				}()
+				continue
+			}
+			<-slots
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			case <-s.durableWake:
+			}
+		}
+	}()
 }
 
 func (s *Server) durableRuntime(ctx context.Context, job *service.WorkflowExecution) (context.Context, error) {

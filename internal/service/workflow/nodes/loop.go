@@ -17,14 +17,21 @@ import (
 //
 //	"expression": string — JS expression returning an array (required)
 //	                       e.g. "data.items", "data.results.filter(r => r.active)"
+//	"concurrency":   number — items running at the same time (1-50, default 10)
+//	"on_item_error": string — "stop" (default) fails the run with the first
+//	                       failed item; "continue" runs the other items and
+//	                       reports failures to Collect and run history
 //
 // Input ports:  "data" — upstream data exposed as `data` in JS
 // Output ports: port 0 — each fan-out item is sent here
 //
-// Returns NodeResultFanOut. If the expression evaluates to an empty array
-// or a non-array value, the branch stops via ErrStopBranch.
+// Returns NodeResultFanOut. An empty array runs nothing per item but still
+// lets a Collect step report an empty list; null or undefined stops the
+// branch via ErrStopBranch.
 type loopNode struct {
-	expression string
+	expression  string
+	concurrency int
+	onItemError string
 }
 
 func init() {
@@ -34,7 +41,23 @@ func init() {
 func newLoopNode(node service.WorkflowNode) (workflow.Noder, error) {
 	expr, _ := node.Data["expression"].(string)
 
-	return &loopNode{expression: expr}, nil
+	n := &loopNode{expression: expr, concurrency: workflow.DefaultFanOutConcurrency, onItemError: "stop"}
+	switch v := node.Data["concurrency"].(type) {
+	case nil:
+	case float64:
+		if v != float64(int(v)) {
+			return nil, fmt.Errorf("loop: 'concurrency' must be a whole number")
+		}
+		n.concurrency = int(v)
+	case int:
+		n.concurrency = v
+	default:
+		return nil, fmt.Errorf("loop: 'concurrency' must be a number")
+	}
+	if v, ok := node.Data["on_item_error"].(string); ok && v != "" {
+		n.onItemError = v
+	}
+	return n, nil
 }
 
 func (n *loopNode) Type() string { return "loop" }
@@ -44,7 +67,7 @@ func (n *loopNode) Meta() workflow.NodeMeta {
 		Type:        "loop",
 		Label:       "Loop",
 		Category:    "flow_control",
-		Description: "Iterate over an array and fan out each item as a parallel branch",
+		Description: "Run the following steps once per array item, several at a time. Add a Collect step to continue once with all results",
 		Inputs: []workflow.PortMeta{
 			{Name: "data", Type: workflow.PortTypeData, Accept: []workflow.PortType{workflow.PortTypeText}, Label: "Data", Position: "left"},
 		},
@@ -54,6 +77,8 @@ func (n *loopNode) Meta() workflow.NodeMeta {
 		Fields: []workflow.FieldMeta{
 			{Name: "label", Type: "string", Required: true, Description: "Display name"},
 			{Name: "expression", Type: "string", Required: true, Description: "JavaScript expression returning an array; access input as 'data'"},
+			{Name: "concurrency", Type: "number", Default: workflow.DefaultFanOutConcurrency, Description: "Items running at the same time (1-50)"},
+			{Name: "on_item_error", Type: "string", Default: "stop", Enum: []string{"stop", "continue"}, Description: "stop: the first failed item fails the run; continue: run the other items"},
 		},
 		Color: "violet",
 	}
@@ -63,6 +88,12 @@ func (n *loopNode) Validate(_ context.Context, _ *workflow.Registry) error {
 	if n.expression == "" {
 		return fmt.Errorf("loop: 'expression' is required")
 	}
+	if n.concurrency < 1 || n.concurrency > workflow.MaxFanOutConcurrency {
+		return fmt.Errorf("loop: 'concurrency' must be between 1 and %d", workflow.MaxFanOutConcurrency)
+	}
+	if n.onItemError != "stop" && n.onItemError != "continue" {
+		return fmt.Errorf("loop: 'on_item_error' must be stop or continue")
+	}
 	return nil
 }
 
@@ -71,7 +102,7 @@ func (n *loopNode) Run(ctx context.Context, reg *workflow.Registry, inputs map[s
 	defer workflow.InterruptOnDone(ctx, vm)()
 
 	// Set up global helpers and wrap io.ReadCloser values (e.g. HTTP body).
-	if err := workflow.SetupGojaVM(vm, inputs, reg.VarLookup); err != nil {
+	if err := workflow.SetupGojaVM(vm, withDataAlias(inputs), reg.VarLookup); err != nil {
 		return nil, fmt.Errorf("loop: %w", err)
 	}
 
@@ -105,19 +136,23 @@ func (n *loopNode) Run(ctx context.Context, reg *workflow.Registry, inputs map[s
 		items = []map[string]any{{"item": exported, "index": 0}}
 	}
 
-	if len(items) == 0 {
-		return nil, workflow.ErrStopBranch
-	}
-
-	return workflow.NewFanOutResult(items), nil
+	return workflow.NewFanOutResultWithOptions(items, workflow.FanOutOptions{
+		Concurrency:     n.concurrency,
+		ContinueOnError: n.onItemError == "continue",
+	}), nil
 }
 
 // toMap wraps a value as a map with "item" and "index" keys.
-// If the value is already a map[string]any, it adds the index to it.
+// If the value is already a map[string]any, the index is added to a copy: the
+// map belongs to the upstream step's result.
 func toMap(v any, index int) map[string]any {
 	if m, ok := v.(map[string]any); ok {
-		m["index"] = index
-		return m
+		out := make(map[string]any, len(m)+1)
+		for k, value := range m {
+			out[k] = value
+		}
+		out["index"] = index
+		return out
 	}
 	return map[string]any{"item": v, "index": index}
 }

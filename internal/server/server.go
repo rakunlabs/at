@@ -780,63 +780,14 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 
 	// Initialize cron trigger scheduler if trigger store is available.
 	{
-		providerLookup := func(key string) (service.LLMProvider, string, error) {
-			// getProviderInfo, not a raw map read: it also refuses disabled
-			// providers, so a scheduled run cannot use a parked provider.
-			info, ok := s.getProviderInfo(key)
-			if !ok {
-				return nil, "", s.providerUnavailableError(key)
-			}
-			return info.provider, info.defaultModel, nil
-		}
-
-		// Build a skill lookup for the scheduler (uses background context).
-		var schedulerSkillLookup workflow.SkillLookup
-		if store != nil {
-			schedulerSkillLookup = func(nameOrID string) (*service.Skill, error) {
-				sk, err := store.GetSkill(ctx, nameOrID)
-				if err != nil {
-					return nil, err
-				}
-				if sk != nil {
-					return sk, nil
-				}
-				return store.GetSkillByName(ctx, nameOrID)
-			}
-		}
-
-		// Build a variable lookup for the scheduler.
-		var schedulerVarLookup workflow.VarLookup
-		var schedulerVarLister workflow.VarLister
-		if store != nil {
-			schedulerVarLookup = nonSecretVariableLookup(ctx, store)
-			schedulerVarLister = nonSecretVariableLister(ctx, store)
-		}
-
-		// Build a node config lookup for the scheduler.
-		var schedulerNodeConfigLookup workflow.NodeConfigLookup
-		if store != nil {
-			schedulerNodeConfigLookup = func(id string) (*service.NodeConfig, error) {
-				return store.GetNodeConfig(ctx, id)
-			}
-		}
-
-		s.scheduler = workflow.NewScheduler(store, providerLookup, schedulerSkillLookup, schedulerVarLookup, schedulerVarLister, schedulerNodeConfigLookup, s.varSaveFunc(), s.dispatchBuiltinTool, s.builtinToolDefsForWorkflow(), s.chatMessageCreatorFunc(), s.chatSessionLookupFunc(), s.recordUsageFunc(), s.checkBudgetFunc(), s.recordObservationFunc(), s.goalAncestryFunc(), cl)
-		s.scheduler.SetMCPSetTools(s.listExecutionMCPSetTools, s.callExecutionMCPSetTool)
-		s.scheduler.SetSpaceMCPTools(s.spaceMCPToolset)
+		s.scheduler = workflow.NewScheduler(store, s.buildWorkflowEngine, cl)
 		s.scheduler.SetRunRegistrar(s.registerRun)
-		s.scheduler.SetRunRecorder(func(ctx context.Context, runID, workflowID, source, triggerID string) func(*workflow.RunResult, error) {
-			return s.startRunHistory(ctx, runID, workflowID, source, triggerID).finish
+		s.scheduler.SetRunRecorder(func(ctx context.Context, engine *workflow.Engine, record workflow.RunRecord) func(*workflow.RunResult, error) {
+			return s.startRunHistory(ctx, engine, record).finish
 		})
 		// Cron runs execute under the trigger's persisted workspace principal,
 		// never an ambient installation-wide context.
 		s.scheduler.SetExecutionContext(s.runtimeSchedulerContext)
-		s.scheduler.SetScopedVarLister(s.runtimeVariableLister)
-		s.scheduler.SetScopedProviderLookup(s.runtimeProviderLookup)
-		s.scheduler.SetConnectionLookup(s.connectionLookupFunc())
-		s.scheduler.SetWorkflowByNameLookup(s.workflowByNameLookupFunc())
-		s.scheduler.SetWorkflowExecutor(s.workflowExecutorFunc())
-		s.scheduler.SetLoopGov(s.loopGov)
 		s.scheduler.SetDurableLauncher(func(ctx context.Context, id string, graph service.WorkflowGraph, inputs map[string]any, entries []string, source string) error {
 			_, err := s.enqueueDurableWorkflow(ctx, id, graph, inputs, entries, source)
 			return err
@@ -1071,6 +1022,7 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	apiGroup.POST("/v1/workflows/run-stream/{id}", s.RunWorkflowStreamAPI)
 	apiGroup.GET("/v1/workflows/{id}/executions", s.ListWorkflowExecutionsAPI)
 	apiGroup.GET("/v1/workflows/{id}/runs", s.ListWorkflowRunsAPI)
+	apiGroup.GET("/v1/workflows/{id}/runs/{run}", s.GetWorkflowRunAPI)
 	apiGroup.GET("/v1/workflows/{id}/executions/{execution}", s.GetWorkflowExecutionAPI)
 	apiGroup.POST("/v1/workflows/{id}/executions/{execution}/{action}", s.DecideWorkflowExecutionAPI)
 	apiGroup.GET("/v1/workflows/{id}", s.GetWorkflowAPI)
@@ -2071,13 +2023,10 @@ func (s *Server) versionLookupFunc() workflow.VersionLookupFunc {
 		if wf == nil || wf.ActiveVersion == nil {
 			return nil, nil
 		}
-		ver, err := s.workflowVersionStore.GetWorkflowVersion(ctx, workflowID, *wf.ActiveVersion)
+		graph, _, err := workflow.PublishedGraph(ctx, s.workflowVersionStore, wf)
 		if err != nil {
-			return nil, fmt.Errorf("get workflow version %s v%d: %w", workflowID, *wf.ActiveVersion, err)
+			return nil, err
 		}
-		if ver == nil {
-			return nil, nil
-		}
-		return &ver.Graph, nil
+		return &graph, nil
 	}
 }

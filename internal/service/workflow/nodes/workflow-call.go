@@ -140,9 +140,10 @@ func (n *workflowCallNode) Run(ctx context.Context, reg *workflow.Registry, inpu
 	if targetWF.ActiveVersion != nil && reg.VersionLookup != nil {
 		activeGraph, err := reg.VersionLookup(ctx, n.workflowID)
 		if err != nil {
-			// Log but fall back to draft graph on error.
-			_ = err
-		} else if activeGraph != nil {
+			// Never fall back to the draft: it may hold unpublished work.
+			return nil, fmt.Errorf("workflow_call: load the published version of %q: %w", n.workflowID, err)
+		}
+		if activeGraph != nil {
 			graphToRun = *activeGraph
 		}
 	}

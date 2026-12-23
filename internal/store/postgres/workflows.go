@@ -227,7 +227,7 @@ func (p *Postgres) CreateWorkflow(ctx context.Context, w service.Workflow) (*ser
 	}
 
 	id := ulid.Make().String()
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond) // postgres precision
 
 	query, _, err := p.goqu.Insert(p.tableWorkflows).Rows(
 		goqu.Record{
@@ -266,7 +266,7 @@ func (p *Postgres) CreateWorkflow(ctx context.Context, w service.Workflow) (*ser
 		Description: w.Description,
 		Graph:       w.Graph,
 		CreatedAt:   now.Format(time.RFC3339),
-		UpdatedAt:   now.Format(time.RFC3339),
+		UpdatedAt:   now.Format(time.RFC3339Nano),
 		CreatedBy:   w.CreatedBy,
 		UpdatedBy:   w.UpdatedBy,
 	}, nil
@@ -286,6 +286,17 @@ func (p *Postgres) UpdateWorkflow(ctx context.Context, id string, w service.Work
 	}
 	if err = p.workflowReferences(ctx, bw, w.Graph, owner != ""); err != nil {
 		return nil, err
+	}
+	if w.ExpectedUpdatedAt != "" {
+		// beginWorkflowWrite holds the row lock, so this cannot race a save.
+		var updatedAt time.Time
+		if _, err := bw.tx.From(p.tableWorkflows).Select("updated_at").Where(bw.predicate, goqu.C("id").Eq(id)).ScanValContext(ctx, &updatedAt); err != nil {
+			return nil, fmt.Errorf("read workflow revision: %w", err)
+		}
+		current := service.Workflow{UpdatedAt: updatedAt.Format(time.RFC3339Nano)}
+		if err := current.CheckExpected(w.ExpectedUpdatedAt); err != nil {
+			return nil, err
+		}
 	}
 	graphJSON, err := json.Marshal(w.Graph)
 	if err != nil {
@@ -370,7 +381,7 @@ func workflowRowToRecord(row workflowRow) (*service.Workflow, error) {
 		Graph:         graph,
 		ActiveVersion: row.ActiveVersion,
 		CreatedAt:     row.CreatedAt.Format(time.RFC3339),
-		UpdatedAt:     row.UpdatedAt.Format(time.RFC3339),
+		UpdatedAt:     row.UpdatedAt.Format(time.RFC3339Nano),
 		CreatedBy:     row.CreatedBy,
 		UpdatedBy:     row.UpdatedBy,
 	}, nil

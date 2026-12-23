@@ -130,6 +130,7 @@ func (n *audioGenerateNode) Run(ctx context.Context, reg *workflow.Registry, inp
 		ResponseFormat: n.responseFormat,
 		Speed:          n.speed,
 		Instructions:   n.instructions,
+		ReplaceRetired: true,
 	}
 
 	resp, err := audioProvider.GenerateAudio(ctx, req)

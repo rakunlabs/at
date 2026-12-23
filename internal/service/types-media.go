@@ -113,6 +113,10 @@ type AudioGenerateRequest struct {
 	Speed          float64 `json:"speed,omitempty"`           // 0.25 to 4.0
 	// Instructions steers tone and delivery (not supported by tts-1 / tts-1-hd).
 	Instructions string `json:"instructions,omitempty"`
+	// ReplaceRetired lets the provider use its current speech model instead of
+	// one it no longer serves. Saved workflows set it; API callers, who chose
+	// the model for this request, get the provider's error instead.
+	ReplaceRetired bool `json:"-"`
 }
 
 // AudioResponse is the result of a text-to-speech operation.

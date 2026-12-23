@@ -34,7 +34,7 @@
   {#if data.execution?.on_error === 'error_output'}
     <p class="text-xs leading-relaxed text-dark-text-secondary">Apply to expose the failure port. It sends the error message, node identity, attempt count and input to your recovery step. Normal outputs stay inactive on failure.</p>
   {:else if data.execution?.on_error === 'continue'}
-    <p class="text-xs leading-relaxed text-dark-text-secondary">Independent branches continue. This node sends no output, so dependent steps are skipped unless another active input reaches them.</p>
+    <p class="text-xs leading-relaxed text-dark-text-secondary">Independent branches continue. Inside a Loop, only this item's branch is skipped. This node sends no output, so dependent steps are skipped unless another active input reaches them.</p>
   {/if}
   <p class="text-xs leading-relaxed text-dark-text-secondary">Configuration, input-mapping and permission errors still stop execution. Stop/cancellation is never converted into an error branch.</p>
   {#if nodeType === 'http_request'}

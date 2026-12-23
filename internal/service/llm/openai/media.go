@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/at/internal/service/llm/common"
@@ -355,6 +356,9 @@ func imageExtension(contentType string) string {
 // Realtime API; other models use /audio/speech, which OpenAI shuts down on
 // 2027-01-06 but compatible servers keep serving.
 func (p *Provider) GenerateAudio(ctx context.Context, req service.AudioGenerateRequest) (*service.AudioResponse, error) {
+	if req.ReplaceRetired && isOpenAIHost(p.BaseURL) {
+		req = replaceRetiredSpeechModel(req, time.Now())
+	}
 	model := p.speechModel(req.Model)
 	if IsRealtimeSpeechModel(model) {
 		return p.generateRealtimeSpeech(ctx, req, model)

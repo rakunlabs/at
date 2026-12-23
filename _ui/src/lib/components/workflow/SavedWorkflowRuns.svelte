@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount, onDestroy, untrack } from 'svelte';
   import { X, RefreshCw } from 'lucide-svelte';
-  import { listWorkflowExecutions, getWorkflowExecution, decideWorkflowExecution, type WorkflowExecutionRecord } from '@/lib/api/workflows';
+  import { listWorkflowExecutions, getWorkflowExecution, decideWorkflowExecution, type WorkflowExecutionRecord, type WorkflowRunRecord } from '@/lib/api/workflows';
   import WorkflowRunHistory from './WorkflowRunHistory.svelte';
-  let { workflowId, refreshKey = 0, initialTab = 'history', onclose, onselectnode }: { workflowId: string; refreshKey?: number; initialTab?: 'history' | 'saved'; onclose: () => void; onselectnode?: (nodeId: string) => void } = $props();
+  let { workflowId, refreshKey = 0, initialTab = 'history', onclose, onselectnode, onopenrun, onrerun, stepLabel }: { workflowId: string; refreshKey?: number; initialTab?: 'history' | 'saved'; onclose: () => void; onselectnode?: (nodeId: string) => void; onopenrun?: (run: WorkflowRunRecord) => void; onrerun?: (run: WorkflowRunRecord) => void; stepLabel?: (nodeId: string) => string } = $props();
   let tab = $state<'history' | 'saved'>(untrack(() => initialTab));
   $effect(() => { const next = initialTab; void refreshKey; untrack(() => { tab = next; }); });
   let items = $state<WorkflowExecutionRecord[]>([]);
@@ -45,11 +45,11 @@
   </div>
   <div role="tablist" class="flex border-b text-xs border-dark-border">
     <button role="tab" aria-selected={tab === 'history'} onclick={() => tab = 'history'} class={['min-h-11 flex-1 px-3 py-2 sm:min-h-0', tab === 'history' ? 'border-b-2 font-medium border-dark-text text-dark-text' : 'text-dark-text-secondary']}>History</button>
-    <button role="tab" aria-selected={tab === 'saved'} onclick={() => { tab = 'saved'; load(); }} class={['min-h-11 flex-1 px-3 py-2 sm:min-h-0', tab === 'saved' ? 'border-b-2 font-medium border-dark-text text-dark-text' : 'text-dark-text-secondary']}>Saved (Wait)</button>
+    <button role="tab" aria-selected={tab === 'saved'} onclick={() => { tab = 'saved'; load(); }} class={['min-h-11 flex-1 px-3 py-2 sm:min-h-0', tab === 'saved' ? 'border-b-2 font-medium border-dark-text text-dark-text' : 'text-dark-text-secondary']}>Durable</button>
   </div>
   {#if tab === 'history'}
   <div class="min-h-0 flex-1 overflow-y-auto p-3">
-    <WorkflowRunHistory {workflowId} {refreshKey} {onselectnode} />
+    <WorkflowRunHistory {workflowId} {refreshKey} {onselectnode} {onopenrun} {onrerun} {stepLabel} />
   </div>
   {:else}
   <div class="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
@@ -80,7 +80,7 @@
         {/if}
       </section>
     {:else}
-      {#if !error}<p class="py-4 text-sm text-dark-text-secondary">{loading ? 'Loading saved runs…' : 'No saved runs yet. Workflows with Wait are saved here when run.'}</p>{/if}
+      {#if !error}<p class="py-4 text-sm text-dark-text-secondary">{loading ? 'Loading saved runs…' : 'No saved runs yet. Workflows with a Wait step, or with “Survive restarts” on, appear here.'}</p>{/if}
     {/each}
   </div>
   {/if}

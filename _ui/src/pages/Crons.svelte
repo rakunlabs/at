@@ -69,6 +69,7 @@
   let formSchedule = $state('');
   let formTimezone = $state('');
   let formEnabled = $state(true);
+  let formOverlap = $state(false);
   let now = $state(Date.now());
   let previewRuns = $state<string[]>([]);
   let previewLoading = $state(false);
@@ -182,6 +183,7 @@
     formSchedule = '';
     formTimezone = '';
     formEnabled = true;
+    formOverlap = false;
     formPayload = '{}';
     formTaskTitle = '';
     formTaskDescription = '';
@@ -211,6 +213,8 @@
     const payload = { ...t.config };
     delete payload.schedule;
     delete payload.timezone;
+    formOverlap = payload.overlap === 'allow';
+    delete payload.overlap;
     if (formTargetType === 'organization') {
       formTaskTitle = (t.config?.task_title as string) || '';
       formTaskDescription = (t.config?.task_description as string) || '';
@@ -289,6 +293,7 @@
       if (formTimezone.trim()) {
         config.timezone = formTimezone.trim();
       }
+      if (!isOrg && formOverlap) config.overlap = 'allow';
       if (isOrg) {
         config.task_title = formTaskTitle.trim();
         if (formTaskDescription.trim()) config.task_description = formTaskDescription.trim();
@@ -792,6 +797,17 @@
                 Static JSON data passed as workflow inputs alongside trigger metadata.
               </div>
             </div>
+          </div>
+        {/if}
+
+        {#if formTargetType === 'workflow'}
+          <div class="grid grid-cols-4 gap-3 items-start">
+            <span class="text-sm font-medium text-dark-text-secondary">Overlap</span>
+            <label class="col-span-3 flex items-start gap-2 text-sm text-dark-text">
+              <input type="checkbox" bind:checked={formOverlap} class="mt-1" />
+              <span>Start even if the previous scheduled run has not finished
+                <span class="block text-xs text-dark-text-muted">Off: that time is skipped and noted in the log of the run still going.</span></span>
+            </label>
           </div>
         {/if}
 

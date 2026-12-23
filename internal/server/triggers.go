@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -621,20 +620,11 @@ func (s *Server) serveWebhook(w http.ResponseWriter, r *http.Request, match *ser
 		return
 	}
 
-	// Use the active version's graph if available.
-	graphToRun := wf.Graph
-	if wf.ActiveVersion != nil && s.workflowVersionStore != nil {
-		ver, err := s.workflowVersionStore.GetWorkflowVersion(r.Context(), trigger.WorkflowID, *wf.ActiveVersion)
-		if err != nil {
-			slog.Error("webhook: get active version failed",
-				"trigger_id", trigger.ID,
-				"workflow_id", trigger.WorkflowID,
-				"version", *wf.ActiveVersion,
-				"error", err)
-			// Fall back to wf.Graph on error.
-		} else if ver != nil {
-			graphToRun = ver.Graph
-		}
+	graphToRun, version, err := workflow.PublishedGraph(r.Context(), s.workflowVersionStore, wf)
+	if err != nil {
+		slog.Error("webhook: load published version failed", "trigger_id", trigger.ID, "workflow_id", trigger.WorkflowID, "error", err)
+		httpResponse(w, "internal error", http.StatusInternalServerError)
+		return
 	}
 
 	// Build structured input data from the HTTP request.
@@ -677,8 +667,8 @@ func (s *Server) serveWebhook(w http.ResponseWriter, r *http.Request, match *ser
 		}
 	}
 
-	// Pass buffered body as an io.ReadCloser so downstream BodyWrapper works.
-	inputs["body"] = io.NopCloser(bytes.NewReader(bodyBytes))
+	// Scripts read the body lazily; every reader gets the whole body.
+	inputs["body"] = workflow.NewReplayBody(bodyBytes)
 
 	syncMode := r.URL.Query().Get("sync") == "true"
 
@@ -699,83 +689,8 @@ func (s *Server) serveWebhook(w http.ResponseWriter, r *http.Request, match *ser
 	// Register the run and get a cancellable context.
 	runID, ctx, cleanup := s.registerRun(parentCtx, trigger.WorkflowID, "webhook")
 
-	// Build a provider lookup function for the engine.
-	providerLookup := func(key string) (service.LLMProvider, string, error) {
-		info, err := s.getExecutionProviderInfo(ctx, key)
-		if err != nil {
-			return nil, "", err
-		}
-		return info.provider, info.defaultModel, nil
-	}
-
-	// Build a skill lookup function for agent_call nodes.
-	skillLookup := workflow.SkillLookup(s.storeSkillLookup(ctx))
-
-	// Build a variable lookup function for getVar() in Goja JS.
-	var varLookup workflow.VarLookup
-	var varLister workflow.VarLister
-	if s.variableStore != nil {
-		varLookup = nonSecretVariableLookup(ctx, s.variableStore)
-		varLister = nonSecretVariableLister(ctx, s.variableStore)
-	}
-
-	// Build a node config lookup function for nodes that reference external configs.
-	var nodeConfigLookup workflow.NodeConfigLookup
-	if s.nodeConfigStore != nil {
-		nodeConfigLookup = func(id string) (*service.NodeConfig, error) {
-			return s.nodeConfigStore.GetNodeConfig(ctx, id)
-		}
-	}
-
-	// Build a workflow lookup function for workflow_call nodes.
-	var workflowLookup workflow.WorkflowLookup
-	if s.workflowStore != nil {
-		workflowLookup = func(ctx context.Context, id string) (*service.Workflow, error) {
-			return s.workflowStore.GetWorkflow(ctx, id)
-		}
-	}
-
-	// Build an agent lookup function for agent_call nodes.
-	var agentLookup workflow.AgentLookup
-	if s.agentStore != nil {
-		agentLookup = func(ctx context.Context, id string) (*service.Agent, error) {
-			return s.agentStore.GetAgent(ctx, id)
-		}
-	}
-
-	engine := workflow.NewEngineWithDependencies(workflow.Dependencies{
-		ProviderLookup:        providerLookup,
-		ScopedProviderLookup:  s.runtimeProviderLookup,
-		SkillLookup:           skillLookup,
-		MCPSetToolLister:      s.listExecutionMCPSetTools,
-		SpaceMCPTools:         s.spaceMCPToolset,
-		MCPSetToolCaller:      s.callExecutionMCPSetTool,
-		VarLookup:             varLookup,
-		VarLister:             varLister,
-		ScopedVarLister:       s.runtimeVariableLister,
-		NodeConfigLookup:      nodeConfigLookup,
-		WorkflowLookup:        workflowLookup,
-		WorkflowByNameLookup:  s.workflowByNameLookupFunc(),
-		WorkflowExecutor:      s.workflowExecutorFunc(),
-		AgentLookup:           agentLookup,
-		ConnectionLookup:      s.connectionLookupFunc(),
-		VarSave:               s.varSaveFunc(),
-		BuiltinToolDispatcher: s.dispatchBuiltinTool,
-		AgentRunner:           s.workflowAgentRunner,
-		BuiltinToolDefs:       s.builtinToolDefsForWorkflow(),
-		ChatMessageCreator:    s.chatMessageCreatorFunc(),
-		ChatSessionLookup:     s.chatSessionLookupFunc(),
-		RecordUsage:           s.recordUsageFunc(),
-		CheckBudget:           s.checkBudgetFunc(),
-		RecordObservation:     s.recordObservationFunc(),
-		GoalAncestry:          s.goalAncestryFunc(),
-		VersionLookup:         s.versionLookupFunc(),
-		LoopGov:               s.loopGov,
-	})
-
 	// Determine entry node(s) for this trigger.
 	var entryNodeIDs []string
-	hasOutputNode := false
 	if trigger.EntryNodeID != "" {
 		// Trigger specifies a particular input node to start from.
 		entryNodeIDs = []string{trigger.EntryNodeID}
@@ -787,12 +702,7 @@ func (s *Server) serveWebhook(w http.ResponseWriter, r *http.Request, match *ser
 			}
 		}
 	}
-	for _, n := range graphToRun.Nodes {
-		if n.Type == "output" {
-			hasOutputNode = true
-		}
-	}
-	if workflow.HasDurableWait(graphToRun, entryNodeIDs) {
+	if workflow.RunsDurable(graphToRun, entryNodeIDs, syncMode) {
 		// Live readers cannot be checkpointed. Durable webhook payloads have a
 		// text body and an optional parsed JSON body, both explicit wire values.
 		inputs["body"] = string(bodyBytes)
@@ -814,88 +724,8 @@ func (s *Server) serveWebhook(w http.ResponseWriter, r *http.Request, match *ser
 	}
 
 	delivery.RunID = runID
-	if syncMode && hasOutputNode {
-		// Synchronous with output node: run the engine in a goroutine and
-		// wait for the first output node to fire. The rest of the graph
-		// continues in the background.
-		outputCh := make(chan workflow.EarlyOutput, 1)
-
-		go func() {
-			defer cleanup()
-
-			logi.Ctx(ctx).Info("webhook: workflow started",
-				"trigger_id", trigger.ID,
-				"workflow_id", trigger.WorkflowID,
-				"run_id", runID)
-			history := s.startRunHistory(ctx, runID, trigger.WorkflowID, "webhook", trigger.ID)
-			result, err := engine.Run(ctx, graphToRun, inputs, entryNodeIDs, outputCh)
-			history.finish(result, err)
-			if err != nil {
-				logi.Ctx(ctx).Error("webhook: workflow execution failed",
-					"trigger_id", trigger.ID,
-					"workflow_id", trigger.WorkflowID,
-					"run_id", runID,
-					"error", err)
-				return
-			}
-
-			logi.Ctx(ctx).Info("webhook: workflow completed",
-				"trigger_id", trigger.ID,
-				"workflow_id", trigger.WorkflowID,
-				"run_id", runID,
-				"output_keys", mapKeys(result.Outputs))
-		}()
-
-		early := <-outputCh
-		if early.Err != nil {
-			logi.Ctx(ctx).Error("webhook: workflow execution failed",
-				"trigger_id", trigger.ID,
-				"workflow_id", trigger.WorkflowID,
-				"run_id", runID,
-				"error", early.Err)
-			httpResponse(w, fmt.Sprintf("workflow execution failed: %v", early.Err), http.StatusInternalServerError)
-			return
-		}
-
-		writeWorkflowSyncResponse(w, runWorkflowResponse{
-			RunID:      runID,
-			WorkflowID: trigger.WorkflowID,
-			Status:     "completed",
-			Outputs:    early.Outputs,
-		}, early.Response)
-	} else {
-		// Asynchronous (or sync without output node): run in goroutine,
-		// return immediately. Nothing to wait for.
-		go func() {
-			defer cleanup()
-
-			logi.Ctx(ctx).Info("webhook: workflow started",
-				"trigger_id", trigger.ID,
-				"workflow_id", trigger.WorkflowID,
-				"run_id", runID)
-			history := s.startRunHistory(ctx, runID, trigger.WorkflowID, "webhook", trigger.ID)
-			result, err := engine.Run(ctx, graphToRun, inputs, entryNodeIDs, nil)
-			history.finish(result, err)
-			if err != nil {
-				logi.Ctx(ctx).Error("webhook: workflow execution failed",
-					"trigger_id", trigger.ID,
-					"workflow_id", trigger.WorkflowID,
-					"run_id", runID,
-					"error", err)
-				return
-			}
-
-			logi.Ctx(ctx).Info("webhook: workflow completed",
-				"trigger_id", trigger.ID,
-				"workflow_id", trigger.WorkflowID,
-				"run_id", runID,
-				"output_keys", mapKeys(result.Outputs))
-		}()
-
-		httpResponseJSON(w, runWorkflowResponse{
-			RunID:      runID,
-			WorkflowID: trigger.WorkflowID,
-			Status:     "running",
-		}, http.StatusAccepted)
-	}
+	s.serveWorkflowRun(w, workflowRunLaunch{
+		ctx: ctx, cleanup: cleanup, graph: graphToRun, sync: syncMode,
+		record: workflow.RunRecord{RunID: runID, WorkflowID: trigger.WorkflowID, Source: "webhook", TriggerID: trigger.ID, Version: version, EntryNodeIDs: entryNodeIDs, Inputs: inputs},
+	})
 }

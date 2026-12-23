@@ -70,7 +70,7 @@ func (n *conditionalNode) Run(ctx context.Context, reg *workflow.Registry, input
 	defer workflow.InterruptOnDone(ctx, vm)()
 
 	// Set up global helpers and wrap io.ReadCloser values (e.g. HTTP body).
-	if err := workflow.SetupGojaVM(vm, inputs, reg.VarLookup); err != nil {
+	if err := workflow.SetupGojaVM(vm, withDataAlias(inputs), reg.VarLookup); err != nil {
 		return nil, fmt.Errorf("conditional: %w", err)
 	}
 

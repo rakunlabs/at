@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime/debug"
 	"sort"
 	"sync"
 	"time"
@@ -84,6 +83,9 @@ type Engine struct {
 	// The channel is optional; when nil, no events are emitted.
 	// The caller is responsible for draining it.
 	eventCh chan<- NodeEvent
+
+	// runLog, when set, keeps a bounded per-step summary for run history.
+	runLog *RunLog
 }
 
 // SetLoopGov installs the loop governor used by the agent_call node.
@@ -168,6 +170,7 @@ func (e *Engine) SetEventChannel(ch chan<- NodeEvent) {
 // emitEvent sends a NodeEvent to the event channel if configured.
 // Non-blocking: drops the event if the channel buffer is full.
 func (e *Engine) emitEvent(ev NodeEvent) {
+	e.runLog.observe(ev)
 	if e.eventCh == nil {
 		return
 	}
@@ -176,6 +179,11 @@ func (e *Engine) emitEvent(ev NodeEvent) {
 	default:
 		// Drop event if channel is full — non-blocking.
 	}
+}
+
+// observesData reports whether anyone reads step data snapshots.
+func (e *Engine) observesData() bool {
+	return e.eventCh != nil || (e.runLog != nil && e.runLog.captureData)
 }
 
 // ─── Execution State ───
@@ -229,7 +237,7 @@ func nodeLogAttrs(st *nodeState) []any {
 // parseGraph builds nodeState map from workflow graph and validates all nodes.
 // Only nodes in the reachable set are initialized; annotation and disconnected
 // nodes are silently skipped.
-func (e *Engine) parseGraph(ctx context.Context, graph service.WorkflowGraph, reg *Registry, reachable map[string]bool) (map[string]*nodeState, error) {
+func (e *Engine) parseGraph(ctx context.Context, graph service.WorkflowGraph, reg *Registry, reachable map[string]bool, plan *loopPlan) (map[string]*nodeState, error) {
 	// Build a lookup so we can find nodes by ID.
 	nodeLookup := make(map[string]service.WorkflowNode, len(graph.Nodes))
 	for _, n := range graph.Nodes {
@@ -303,7 +311,7 @@ func (e *Engine) parseGraph(ctx context.Context, graph service.WorkflowGraph, re
 		})
 	}
 
-	if err := validateDataNodeInputs(states); err != nil {
+	if err := validateDataNodeInputs(states, plan); err != nil {
 		return nil, err
 	}
 
@@ -427,7 +435,14 @@ func (e *Engine) Run(ctx context.Context, graph service.WorkflowGraph, inputs ma
 	return engine.run(ctx, graph, inputs, entryNodeIDs, outputCh)
 }
 
-func (e *Engine) run(ctx context.Context, graph service.WorkflowGraph, inputs map[string]any, entryNodeIDs []string, outputCh chan<- EarlyOutput) (_ *RunResult, runErr error) {
+func (e *Engine) run(parent context.Context, graph service.WorkflowGraph, inputs map[string]any, entryNodeIDs []string, outputCh chan<- EarlyOutput) (_ *RunResult, runErr error) {
+	ctx, cancel, limitErr := withRunLimits(parent, graph.Settings)
+	defer cancel()
+	// A run ended by its own time limit says so, instead of "context deadline
+	// exceeded" from whichever step happened to be running.
+	explain := func(err error) error { return explainRunError(ctx, err) }
+	defer func() { runErr = explain(runErr) }()
+
 	// Ensure outputCh is always signaled exactly once so callers never block.
 	var outputOnce sync.Once
 	responses := &responseSlot{}
@@ -436,7 +451,7 @@ func (e *Engine) run(ctx context.Context, graph service.WorkflowGraph, inputs ma
 			return
 		}
 		outputOnce.Do(func() {
-			early := EarlyOutput{Outputs: outputs, Err: err}
+			early := EarlyOutput{Outputs: outputs, Err: explain(err)}
 			if err == nil {
 				responses.mu.Lock()
 				early.Response = responses.response
@@ -451,6 +466,10 @@ func (e *Engine) run(ctx context.Context, graph service.WorkflowGraph, inputs ma
 		signalOutput(nil, nil)
 	}()
 
+	if limitErr != nil {
+		signalOutput(nil, limitErr)
+		return nil, limitErr
+	}
 	if len(graph.Nodes) == 0 {
 		signalOutput(map[string]any{}, nil)
 		return &RunResult{Outputs: map[string]any{}}, nil
@@ -466,7 +485,7 @@ func (e *Engine) run(ctx context.Context, graph service.WorkflowGraph, inputs ma
 	reg.engine = e
 	outerCtx := ctx
 	ctx, runSpan := startWorkflowRunSpan(ctx, reg.RecordObservation)
-	defer func() { runSpan.finish(outerCtx, runErr) }()
+	defer func() { runSpan.finish(outerCtx, runErr); e.runLog.setTrace(runSpan) }()
 
 	// Compute the set of nodes reachable from the entry nodes via edges.
 	reachable := reachableNodes(entryNodeIDs, graph.Nodes, graph.Edges)
@@ -489,74 +508,29 @@ func (e *Engine) run(ctx context.Context, graph service.WorkflowGraph, inputs ma
 			}
 		}
 	}
-	states, err := e.parseGraph(ctx, graph, reg, reachable)
-	if err != nil {
-		err = fmt.Errorf("validation: %w", err)
-		signalOutput(nil, err)
-		return nil, err
-	}
-
-	// Topological sort for execution order (only reachable nodes).
 	order, err := topoSort(reachable, graph.Edges)
 	if err != nil {
 		err = fmt.Errorf("topological sort: %w", err)
 		signalOutput(nil, err)
 		return nil, err
 	}
-
-	// Phase 2: execute the non-fan-out graph in topological order. Fan-out
-	// descendants are owned by their branch and never also run on this path.
-	nodeOutputs := make(map[string]NodeResult, len(graph.Nodes))
-	fanOutOwned := make(map[string]bool)
-	var fanOuts []fanOutExecution
-
-	for _, nodeID := range order {
-		// Check for cancellation between node executions.
-		if err := ctx.Err(); err != nil {
-			err = fmt.Errorf("workflow cancelled: %w", err)
-			signalOutput(nil, err)
-			return nil, err
-		}
-
-		st, ok := states[nodeID]
-		if !ok || fanOutOwned[nodeID] {
-			continue
-		}
-
-		nodeInputs, active := e.gatherInputs(nodeID, states, nodeOutputs)
-		if !active {
-			e.emitSkipped(st)
-			continue
-		}
-
-		result, stopped, err := e.executeNode(ctx, st, reg, nodeInputs, signalOutput)
-		if err != nil {
-			signalOutput(nil, err)
-			return nil, err
-		}
-		if stopped || result == nil {
-			continue
-		}
-
-		if fanOut, ok := result.(NodeResultFanOut); ok {
-			items := fanOut.Items()
-			if len(items) > 0 {
-				fanOuts = append(fanOuts, fanOutExecution{sourceNodeID: nodeID, items: items})
-				for downstreamID := range e.findDownstream(nodeID, states) {
-					fanOutOwned[downstreamID] = true
-				}
-			}
-			continue
-		}
-
-		nodeOutputs[nodeID] = result
+	plan, err := planLoops(graph, order, reachable)
+	if err != nil {
+		err = fmt.Errorf("validation: %w", err)
+		signalOutput(nil, err)
+		return nil, err
+	}
+	states, err := e.parseGraph(ctx, graph, reg, reachable, plan)
+	if err != nil {
+		err = fmt.Errorf("validation: %w", err)
+		signalOutput(nil, err)
+		return nil, err
 	}
 
-	for _, fanOut := range fanOuts {
-		if err := e.runFanOut(ctx, fanOut, states, order, reg, nodeOutputs, signalOutput); err != nil {
-			signalOutput(nil, err)
-			return nil, err
-		}
+	// Phase 2: run every step whose inputs have settled (see scope-run.go).
+	if _, err := e.newGraphRun(graph, states, order, plan, signalOutput).runScope(ctx, nil, nil, reg, nil); err != nil {
+		signalOutput(nil, err)
+		return nil, err
 	}
 
 	// Collect outputs from Output nodes via the registry.
@@ -567,11 +541,6 @@ func (e *Engine) run(ctx context.Context, graph service.WorkflowGraph, inputs ma
 
 	handled, handledCount := reg.HandledErrors()
 	return &RunResult{Outputs: outputs, Response: reg.Response(), HandledErrors: handled, HandledErrorCount: handledCount}, nil
-}
-
-type fanOutExecution struct {
-	sourceNodeID string
-	items        []map[string]any
 }
 
 type outputSignal func(map[string]any, error)
@@ -605,11 +574,11 @@ func (e *Engine) executeNode(ctx context.Context, st *nodeState, reg *Registry, 
 		NodeType:    st.noder.Type(),
 		EventType:   "started",
 	}
-	if e.eventCh != nil {
+	if e.observesData() {
 		startedEvent.Inputs, startedEvent.InputsOmitted = snapshotNodeData(inputs)
 	}
 	mappedInputs, mappingErr := mapNodeInputs(st.noder, st.node.Data, inputs)
-	if e.eventCh != nil && mappingErr == nil && st.node.Data["input_mappings"] != nil {
+	if e.observesData() && mappingErr == nil && st.node.Data["input_mappings"] != nil {
 		startedEvent.ResolvedInputs, startedEvent.ResolvedInputsOmitted = snapshotNodeData(mappedInputs)
 	}
 	e.emitEvent(startedEvent)
@@ -677,7 +646,7 @@ func (e *Engine) executeNode(ctx context.Context, st *nodeState, reg *Registry, 
 		EventType:   "completed",
 		DurationMs:  durationMs,
 	}
-	if result != nil && e.eventCh != nil {
+	if result != nil && e.observesData() {
 		completedEvent.Data, completedEvent.DataOmitted = snapshotNodeData(result.Data())
 		completedEvent.ResultKind = "result"
 		if selection, ok := result.(NodeResultSelection); ok {
@@ -768,6 +737,9 @@ func (e *Engine) gatherInputs(nodeID string, states map[string]*nodeState, nodeO
 				// "data". Preserve those graphs without rewriting every version.
 				if val, exists := upstreamData["data"]; exists {
 					result[tgtPort] = val
+				} else if val, exists := upstreamData["text"]; exists && states[conn.nodeID] != nil && states[conn.nodeID].node.Type == "template" {
+					// The editor draws Template's text output as "output".
+					result[tgtPort] = val
 				}
 			}
 			// If the specific port doesn't exist in data, skip it.
@@ -789,107 +761,6 @@ func (e *Engine) isPortActive(portName string, _ *nodeState, selection []string)
 	return false
 }
 
-// runFanOut executes each item concurrently, then merges branch outputs in item
-// order. This preserves fan-out concurrency while making duplicate output keys
-// deterministic: later items win, matching Registry.SetOutputs semantics.
-func (e *Engine) runFanOut(ctx context.Context, fanOut fanOutExecution, states map[string]*nodeState, order []string, reg *Registry, baseOutputs map[string]NodeResult, signalOutput outputSignal) error {
-	branchRegs := make([]*Registry, len(fanOut.items))
-	errs := make([]error, len(fanOut.items))
-	var wg sync.WaitGroup
-
-	for i, item := range fanOut.items {
-		branchRegs[i] = reg.newBranch()
-		wg.Add(1)
-		go func(index int, data map[string]any) {
-			defer wg.Done()
-			// Node panics are already errors (runNode); this guards the branch's
-			// own bookkeeping, which runs on a goroutine no caller can recover.
-			defer func() {
-				if r := recover(); r != nil {
-					logi.Ctx(ctx).Error("fan-out branch panicked", "item_index", index, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
-					errs[index] = fmt.Errorf("%w: fan-out branch %d: %v", ErrNodePanic, index, r)
-				}
-			}()
-			errs[index] = e.runFanOutBranch(ctx, fanOut.sourceNodeID, data, states, order, branchRegs[index], baseOutputs, signalOutput)
-		}(i, item)
-	}
-	wg.Wait()
-
-	for i, branchReg := range branchRegs {
-		reg.mergeHandled(branchReg)
-		if errs[i] == nil {
-			reg.SetOutputs(branchReg.Outputs())
-		}
-	}
-	for i, err := range errs {
-		if err != nil {
-			st := states[fanOut.sourceNodeID]
-			logi.Ctx(ctx).Error("fan-out branch failed", append(nodeLogAttrs(st), "item_index", i, "error", err)...)
-			return err
-		}
-	}
-
-	return nil
-}
-
-// runFanOutBranch executes downstream nodes for a single fan-out item.
-func (e *Engine) runFanOutBranch(ctx context.Context, sourceNodeID string, data map[string]any, states map[string]*nodeState, order []string, reg *Registry, baseOutputs map[string]NodeResult, signalOutput outputSignal) error {
-	downstream := e.findDownstream(sourceNodeID, states)
-	branchOutputs := cloneNodeOutputs(baseOutputs)
-	branchOutputs[sourceNodeID] = NewSelectionResult(data, outputPorts(states[sourceNodeID]))
-	fanOutOwned := make(map[string]bool)
-	var fanOuts []fanOutExecution
-
-	for _, nodeID := range order {
-		if !downstream[nodeID] || fanOutOwned[nodeID] {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("workflow cancelled: %w", err)
-		}
-
-		st := states[nodeID]
-		if st == nil {
-			continue
-		}
-
-		nodeInputs, active := e.gatherInputs(nodeID, states, branchOutputs)
-		if !active {
-			e.emitSkipped(st)
-			continue
-		}
-
-		result, stopped, err := e.executeNode(ctx, st, reg, nodeInputs, signalOutput)
-		if err != nil {
-			return err
-		}
-		if stopped || result == nil {
-			continue
-		}
-
-		if nested, ok := result.(NodeResultFanOut); ok {
-			items := nested.Items()
-			if len(items) > 0 {
-				fanOuts = append(fanOuts, fanOutExecution{sourceNodeID: nodeID, items: items})
-				for downstreamID := range e.findDownstream(nodeID, states) {
-					fanOutOwned[downstreamID] = true
-				}
-			}
-			continue
-		}
-
-		branchOutputs[nodeID] = result
-	}
-
-	for _, nested := range fanOuts {
-		if err := e.runFanOut(ctx, nested, states, order, reg, branchOutputs, signalOutput); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
 func cloneNodeOutputs(outputs map[string]NodeResult) map[string]NodeResult {
 	cloned := make(map[string]NodeResult, len(outputs))
 	for nodeID, result := range outputs {
@@ -908,30 +779,6 @@ func outputPorts(st *nodeState) []string {
 	}
 	sort.Strings(ports)
 	return ports
-}
-
-// findDownstream returns a set of all node IDs reachable from sourceNodeID.
-func (e *Engine) findDownstream(sourceNodeID string, states map[string]*nodeState) map[string]bool {
-	visited := make(map[string]bool)
-
-	var visit func(id string)
-	visit = func(id string) {
-		st := states[id]
-		if st == nil {
-			return
-		}
-		for _, conns := range st.outputs {
-			for _, conn := range conns {
-				if !visited[conn.nodeID] {
-					visited[conn.nodeID] = true
-					visit(conn.nodeID)
-				}
-			}
-		}
-	}
-
-	visit(sourceNodeID)
-	return visited
 }
 
 // ─── Graph Utilities ───

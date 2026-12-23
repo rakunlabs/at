@@ -94,6 +94,23 @@ func (p *Postgres) GetWorkflowVersion(ctx context.Context, workflowID string, ve
 	return workflowVersionRowToRecord(row)
 }
 
+func (p *Postgres) LatestWorkflowVersion(ctx context.Context, workflowID string) (*service.WorkflowVersion, error) {
+	scope, err := p.businessReadScope(ctx, p.tableWorkflowVersions)
+	if err != nil {
+		return nil, err
+	}
+	var version int
+	found, err := p.goqu.From(p.tableWorkflowVersions).Select("version").Where(scope, goqu.I("workflow_id").Eq(workflowID)).
+		Order(goqu.I("version").Desc()).Limit(1).ScanValContext(ctx, &version)
+	if err != nil {
+		return nil, fmt.Errorf("get latest version of workflow %q: %w", workflowID, err)
+	}
+	if !found {
+		return nil, nil
+	}
+	return p.GetWorkflowVersion(ctx, workflowID, version)
+}
+
 func (p *Postgres) CreateWorkflowVersion(ctx context.Context, v service.WorkflowVersion) (*service.WorkflowVersion, error) {
 	if v.WorkflowID == "" {
 		return nil, service.ErrAccessResourceNotFound

@@ -36,9 +36,18 @@ export interface WorkflowEdge {
   target_handle: string;
 }
 
+/** Run-wide options, saved with each version. Absent means all defaults. */
+export interface WorkflowSettings {
+  parallel?: boolean;
+  /** 0 or absent: no limit. */
+  timeout_seconds?: number;
+  durable?: boolean;
+}
+
 export interface WorkflowGraph {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
+  settings?: WorkflowSettings;
 }
 
 export interface Workflow {
@@ -47,6 +56,8 @@ export interface Workflow {
   description: string;
   graph: WorkflowGraph;
   active_version?: number;
+  /** Newest saved version; differs from active_version while unpublished. */
+  latest_version?: number;
   created_at: string;
   updated_at: string;
   created_by?: string;
@@ -127,7 +138,8 @@ export async function createWorkflow(workflow: Partial<Workflow>): Promise<Workf
   return res.data;
 }
 
-export async function updateWorkflow(id: string, workflow: Partial<Workflow>): Promise<Workflow> {
+/** `expected_updated_at` makes the save fail with 409 if someone saved since. */
+export async function updateWorkflow(id: string, workflow: Partial<Workflow> & { expected_updated_at?: string }): Promise<Workflow> {
   const res = await api.put<Workflow>(`/workflows/${id}`, workflow);
   return res.data;
 }
@@ -231,6 +243,34 @@ export interface WorkflowRunRecord {
   handled_errors: WorkflowRunHandledError[];
   started_at: string;
   finished_at: string | null;
+  version: number | null;
+  entry_node_ids: string[];
+  trace_id: string;
+  steps?: WorkflowRunStep[];
+  data?: WorkflowRunData;
+}
+
+export interface WorkflowRunStep {
+  node_id: string;
+  node_type: string;
+  status: 'completed' | 'failed' | 'handled' | 'skipped' | 'running';
+  runs: number;
+  failed?: number;
+  duration_ms: number;
+  error?: string;
+}
+
+/** Content of a run; absent when body capture is off or it has expired. */
+export interface WorkflowRunData {
+  inputs?: Record<string, any>;
+  inputs_omitted?: boolean;
+  outputs?: Record<string, any>;
+  outputs_omitted?: boolean;
+  steps?: Record<string, { output?: Record<string, any>; omitted?: boolean }>;
+}
+
+export async function getWorkflowRun(workflowId: string, runId: string): Promise<WorkflowRunRecord> {
+  return (await api.get<WorkflowRunRecord>(`/workflows/${workflowId}/runs/${runId}`)).data;
 }
 
 /** `status: 'failed'` also returns interrupted runs. */

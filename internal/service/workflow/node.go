@@ -247,9 +247,23 @@ func NewSelectionResult(data map[string]any, selection []string) NodeResultSelec
 
 // fanOutResult implements NodeResultFanOut.
 type fanOutResult struct {
-	data  map[string]any
-	items []map[string]any
+	data    map[string]any
+	items   []map[string]any
+	options FanOutOptions
 }
+
+// FanOutOptions controls how the items of a fan-out are run.
+type FanOutOptions struct {
+	// Concurrency is how many items run at once; 0 selects the default.
+	Concurrency int
+	// ContinueOnError keeps running the other items when one fails.
+	ContinueOnError bool
+}
+
+const (
+	DefaultFanOutConcurrency = 10
+	MaxFanOutConcurrency     = 50
+)
 
 func (r *fanOutResult) Data() map[string]any    { return r.data }
 func (r *fanOutResult) Items() []map[string]any { return r.items }
@@ -257,6 +271,23 @@ func (r *fanOutResult) Items() []map[string]any { return r.items }
 // NewFanOutResult creates a NodeResult that fans out to multiple downstream branches.
 func NewFanOutResult(items []map[string]any) NodeResultFanOut {
 	return &fanOutResult{data: map[string]any{}, items: items}
+}
+
+// NewFanOutResultWithOptions is NewFanOutResult with explicit run options.
+func NewFanOutResultWithOptions(items []map[string]any, options FanOutOptions) NodeResultFanOut {
+	return &fanOutResult{data: map[string]any{}, items: items, options: options}
+}
+
+func fanOutOptions(r NodeResultFanOut) FanOutOptions {
+	var options FanOutOptions
+	if f, ok := r.(*fanOutResult); ok {
+		options = f.options
+	}
+	if options.Concurrency <= 0 {
+		options.Concurrency = DefaultFanOutConcurrency
+	}
+	options.Concurrency = min(options.Concurrency, MaxFanOutConcurrency)
+	return options
 }
 
 // ─── Registry ───

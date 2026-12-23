@@ -15,5 +15,5 @@
   {:else}
     <div><label for="wait-seconds" class="block text-xs">Duration (seconds)</label><input id="wait-seconds" type="number" min="1" max="2592000" step="1" bind:value={data.seconds} class="mt-1 w-full border p-2 border-dark-border-subtle bg-dark-elevated" /></div>
   {/if}
-  <p class="border-t pt-3 text-xs leading-relaxed border-dark-border text-dark-text-secondary">Maximum 30 days. Resumes with the original initiator's live permissions and the saved graph. Use JSON data or artifact references. Durable runs do not yet support Loop fan-out or a Wait inside a nested workflow call.</p>
+  <p class="border-t pt-3 text-xs leading-relaxed border-dark-border text-dark-text-secondary">Maximum 30 days. Resumes with the original initiator's live permissions and the saved graph. Use JSON data or artifact references. A Wait cannot run inside a Loop or a nested workflow call; place it before the Loop or after its Collect step.</p>
 </div>

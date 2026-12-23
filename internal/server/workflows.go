@@ -96,6 +96,11 @@ func (s *Server) GetWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 		httpResponse(w, fmt.Sprintf("workflow %q not found", id), http.StatusNotFound)
 		return
 	}
+	if s.workflowVersionStore != nil {
+		if latest, err := s.workflowVersionStore.LatestWorkflowVersion(r.Context(), id); err == nil && latest != nil {
+			record.LatestVersion = &latest.Version
+		}
+	}
 
 	httpResponseJSON(w, record, http.StatusOK)
 }
@@ -130,6 +135,11 @@ func (s *Server) CreateWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 		req.OwnerUserID = principal.UserID
 	} else if req.Scope != "" && req.Scope != "workspace" {
 		httpResponse(w, `scope must be "personal" or "workspace"`, http.StatusBadRequest)
+		return
+	}
+
+	if err := req.Graph.Settings.Validate(); err != nil {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -199,8 +209,24 @@ func (s *Server) UpdateWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := req.Graph.Settings.Validate(); err != nil {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	userEmail := s.getUserEmail(r)
 	req.UpdatedBy = userEmail
+
+	// Refuse an outdated save before triggers are touched. The store checks
+	// again under the row lock.
+	if req.ExpectedUpdatedAt != "" {
+		current, err := s.workflowStore.GetWorkflow(r.Context(), id)
+		if err == nil && current != nil {
+			err = current.CheckExpected(req.ExpectedUpdatedAt)
+		}
+		if workflowConflict(w, err) {
+			return
+		}
+	}
 
 	// Sync triggers before saving: creates/updates/deletes DB trigger records
 	// based on trigger nodes in the graph, and writes trigger_id back into
@@ -221,6 +247,9 @@ func (s *Server) UpdateWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 
 	record, err := s.workflowStore.UpdateWorkflow(r.Context(), id, req)
 	if err != nil {
+		if workflowConflict(w, err) {
+			return
+		}
 		slog.Error("update workflow failed", "id", id, "error", err)
 		if errors.Is(err, service.ErrWorkspaceConflict) {
 			httpResponse(w, err.Error(), http.StatusConflict)
@@ -238,25 +267,24 @@ func (s *Server) UpdateWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Auto-create a new version snapshot on every save.
+	// Every save that changed something becomes a version.
 	if s.workflowVersionStore != nil {
-		ver, err := s.workflowVersionStore.CreateWorkflowVersion(r.Context(), service.WorkflowVersion{
-			WorkflowID:  id,
-			Name:        record.Name,
-			Description: record.Description,
-			Graph:       record.Graph,
-			CreatedBy:   userEmail,
-		})
+		ver, err := s.saveWorkflowVersion(r.Context(), record, userEmail)
 		if err != nil {
 			slog.Error("create workflow version failed", "id", id, "error", err)
 			// Non-fatal: workflow was updated, version just didn't get created.
 		} else {
+			record.LatestVersion = &ver.Version
 			// On first save (no active version yet), auto-set active version.
 			if record.ActiveVersion == nil {
 				if err := s.workflowVersionStore.SetActiveVersion(r.Context(), id, ver.Version); err != nil {
 					slog.Error("set initial active version failed", "id", id, "error", err)
 				} else {
 					record.ActiveVersion = &ver.Version
+					// Activating moved updated_at, which the editor sends back.
+					if fresh, err := s.workflowStore.GetWorkflow(r.Context(), id); err == nil && fresh != nil {
+						record.UpdatedAt = fresh.UpdatedAt
+					}
 				}
 			}
 		}
@@ -269,6 +297,35 @@ func (s *Server) UpdateWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httpResponseJSON(w, record, http.StatusOK)
+}
+
+// workflowConflict answers 409 for a save based on an outdated workflow.
+func workflowConflict(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, service.ErrWorkflowChanged) {
+		return false
+	}
+	httpResponse(w, "Someone else saved this workflow after you opened it. Reload it, or save again to replace their changes.", http.StatusConflict)
+	return true
+}
+
+// saveWorkflowVersion snapshots a saved workflow, reusing the latest version
+// when nothing changed: running from the editor saves first, and would
+// otherwise fill the history with identical versions.
+func (s *Server) saveWorkflowVersion(ctx context.Context, record *service.Workflow, by string) (*service.WorkflowVersion, error) {
+	latest, err := s.workflowVersionStore.LatestWorkflowVersion(ctx, record.ID)
+	if err != nil {
+		return nil, err
+	}
+	if latest != nil && latest.Name == record.Name && latest.Description == record.Description {
+		before, errBefore := json.Marshal(latest.Graph)
+		after, errAfter := json.Marshal(record.Graph)
+		if errBefore == nil && errAfter == nil && string(before) == string(after) {
+			return latest, nil
+		}
+	}
+	return s.workflowVersionStore.CreateWorkflowVersion(ctx, service.WorkflowVersion{
+		WorkflowID: record.ID, Name: record.Name, Description: record.Description, Graph: record.Graph, CreatedBy: by,
+	})
 }
 
 // DeleteWorkflowAPI handles DELETE /api/v1/workflows/:id.
@@ -381,8 +438,9 @@ func (s *Server) RunWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 
 	// Determine which graph to run: if ?version=N is set, load that version's graph.
 	graphToRun := wf.Graph
+	var version *int
 	if versionStr := r.URL.Query().Get("version"); versionStr != "" {
-		version, err := strconv.Atoi(versionStr)
+		requested, err := strconv.Atoi(versionStr)
 		if err != nil {
 			httpResponse(w, fmt.Sprintf("invalid version parameter: %v", err), http.StatusBadRequest)
 			return
@@ -391,17 +449,17 @@ func (s *Server) RunWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 			httpResponse(w, "version store not configured", http.StatusServiceUnavailable)
 			return
 		}
-		ver, err := s.workflowVersionStore.GetWorkflowVersion(r.Context(), id, version)
+		ver, err := s.workflowVersionStore.GetWorkflowVersion(r.Context(), id, requested)
 		if err != nil {
-			slog.Error("run workflow: get version failed", "id", id, "version", version, "error", err)
+			slog.Error("run workflow: get version failed", "id", id, "version", requested, "error", err)
 			httpResponse(w, fmt.Sprintf("failed to get workflow version: %v", err), http.StatusInternalServerError)
 			return
 		}
 		if ver == nil {
-			httpResponse(w, fmt.Sprintf("workflow %q version %d not found", id, version), http.StatusNotFound)
+			httpResponse(w, fmt.Sprintf("workflow %q version %d not found", id, requested), http.StatusNotFound)
 			return
 		}
-		graphToRun = ver.Graph
+		graphToRun, version = ver.Graph, &requested
 	}
 
 	var req runWorkflowRequest
@@ -418,199 +476,87 @@ func (s *Server) RunWorkflowAPI(w http.ResponseWriter, r *http.Request) {
 		httpResponse(w, "test runs are only supported by the run-stream endpoint", http.StatusBadRequest)
 		return
 	}
-	if workflow.HasDurableWait(graphToRun, req.EntryNodeIDs) {
-		entries, err := prepareWorkflowStreamRun(graphToRun, req)
+	entryNodeIDs, err := prepareWorkflowStreamRun(graphToRun, req)
+	if err != nil {
+		httpResponse(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	syncMode := r.URL.Query().Get("sync") == "true"
+	if workflow.RunsDurable(graphToRun, entryNodeIDs, syncMode) {
+		job, err := s.enqueueDurableWorkflow(r.Context(), id, graphToRun, req.Inputs, entryNodeIDs, "api")
 		if err != nil {
-			httpResponse(w, err.Error(), 400)
-			return
-		}
-		job, err := s.enqueueDurableWorkflow(r.Context(), id, graphToRun, req.Inputs, entries, "api")
-		if err != nil {
-			httpResponse(w, err.Error(), 400)
+			httpResponse(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		httpResponseJSON(w, map[string]any{"run_id": job.ID, "workflow_id": id, "status": "queued", "durable": true}, http.StatusAccepted)
 		return
 	}
-	syncMode := r.URL.Query().Get("sync") == "true"
 
-	// Both sync and async modes run the engine in a goroutine that outlives
-	// the HTTP request. Use context.Background() so the request context
-	// cancellation does not kill background graph execution.
-	parentCtx := context.WithoutCancel(r.Context())
-
-	// Enrich context with workflow metadata for structured logging.
-	requestID := r.Header.Get(mrequestid.HeaderXRequestID)
-	parentCtx = logi.WithContext(parentCtx, slog.With(
+	// The run outlives the HTTP request, so the request's cancellation is
+	// dropped; its identity stays.
+	parentCtx := logi.WithContext(context.WithoutCancel(r.Context()), slog.With(
 		slog.String("workflow_id", id),
 		slog.String("workflow_name", wf.Name),
-		slog.String("request_id", requestID),
+		slog.String("request_id", r.Header.Get(mrequestid.HeaderXRequestID)),
 		slog.String("user", s.getUserEmail(r)),
 	))
-
-	// Register the run and get a cancellable context.
 	runID, ctx, cleanup := s.registerRun(parentCtx, id, "api")
-
-	// Build a provider lookup function for the engine.
-	providerLookup := func(key string) (service.LLMProvider, string, error) {
-		info, err := s.getExecutionProviderInfo(ctx, key)
-		if err != nil {
-			return nil, "", err
-		}
-		return info.provider, info.defaultModel, nil
-	}
-
-	// Build a skill lookup function for agent_call nodes.
-	skillLookup := workflow.SkillLookup(s.storeSkillLookup(ctx))
-
-	// Build a variable lookup function for getVar() in Goja JS.
-	var varLookup workflow.VarLookup
-	var varLister workflow.VarLister
-	if s.variableStore != nil {
-		varLookup = nonSecretVariableLookup(ctx, s.variableStore)
-		varLister = nonSecretVariableLister(ctx, s.variableStore)
-	}
-
-	// Build a node config lookup function for nodes that reference external configs.
-	var nodeConfigLookup workflow.NodeConfigLookup
-	if s.nodeConfigStore != nil {
-		nodeConfigLookup = func(id string) (*service.NodeConfig, error) {
-			return s.nodeConfigStore.GetNodeConfig(ctx, id)
-		}
-	}
-
-	// Build a workflow lookup function for workflow_call nodes.
-	var workflowLookup workflow.WorkflowLookup
-	if s.workflowStore != nil {
-		workflowLookup = func(ctx context.Context, id string) (*service.Workflow, error) {
-			return s.workflowStore.GetWorkflow(ctx, id)
-		}
-	}
-
-	// Build an agent lookup function for agent_call nodes.
-	var agentLookup workflow.AgentLookup
-	if s.agentStore != nil {
-		agentLookup = func(ctx context.Context, id string) (*service.Agent, error) {
-			return s.agentStore.GetAgent(ctx, id)
-		}
-	}
-
-	engine := workflow.NewEngineWithDependencies(workflow.Dependencies{
-		ProviderLookup:        providerLookup,
-		ScopedProviderLookup:  s.runtimeProviderLookup,
-		SkillLookup:           skillLookup,
-		MCPSetToolLister:      s.listExecutionMCPSetTools,
-		SpaceMCPTools:         s.spaceMCPToolset,
-		MCPSetToolCaller:      s.callExecutionMCPSetTool,
-		VarLookup:             varLookup,
-		VarLister:             varLister,
-		ScopedVarLister:       s.runtimeVariableLister,
-		NodeConfigLookup:      nodeConfigLookup,
-		WorkflowLookup:        workflowLookup,
-		WorkflowByNameLookup:  s.workflowByNameLookupFunc(),
-		WorkflowExecutor:      s.workflowExecutorFunc(),
-		AgentLookup:           agentLookup,
-		ConnectionLookup:      s.connectionLookupFunc(),
-		VarSave:               s.varSaveFunc(),
-		BuiltinToolDispatcher: s.dispatchBuiltinTool,
-		AgentRunner:           s.workflowAgentRunner,
-		BuiltinToolDefs:       s.builtinToolDefsForWorkflow(),
-		ChatMessageCreator:    s.chatMessageCreatorFunc(),
-		ChatSessionLookup:     s.chatSessionLookupFunc(),
-		RecordUsage:           s.recordUsageFunc(),
-		CheckBudget:           s.checkBudgetFunc(),
-		RecordObservation:     s.recordObservationFunc(),
-		GoalAncestry:          s.goalAncestryFunc(),
-		VersionLookup:         s.versionLookupFunc(),
-		LoopGov:               s.loopGov,
+	s.serveWorkflowRun(w, workflowRunLaunch{
+		ctx: ctx, cleanup: cleanup, graph: graphToRun, sync: syncMode,
+		record: workflow.RunRecord{RunID: runID, WorkflowID: id, Source: "api", Version: version, EntryNodeIDs: entryNodeIDs, Inputs: req.Inputs},
 	})
+}
 
-	// Manual/API runs start from "input" nodes only.
-	// Collect all input node IDs and check for output nodes.
-	allInputNodeIDs := make(map[string]bool)
-	var entryNodeIDs []string
-	hasOutputNode := false
-	for _, n := range graphToRun.Nodes {
-		if n.Type == "input" {
-			allInputNodeIDs[n.ID] = true
-			entryNodeIDs = append(entryNodeIDs, n.ID)
-		}
+// workflowRunLaunch is an admitted, registered run about to start.
+type workflowRunLaunch struct {
+	ctx     context.Context
+	cleanup func()
+	graph   service.WorkflowGraph
+	sync    bool
+	record  workflow.RunRecord
+}
+
+// serveWorkflowRun starts a run in the background and answers the HTTP caller:
+// at once with the run ID, or, for a synchronous call to a workflow with an
+// Output step, with the first output. The rest of the graph keeps running.
+func (s *Server) serveWorkflowRun(w http.ResponseWriter, run workflowRunLaunch) {
+	hasOutput := false
+	for _, n := range run.graph.Nodes {
 		if n.Type == "output" {
-			hasOutputNode = true
+			hasOutput = true
 		}
 	}
-
-	// If the caller specified entry_node_ids, validate and use those instead.
-	if len(req.EntryNodeIDs) > 0 {
-		for _, id := range req.EntryNodeIDs {
-			if !allInputNodeIDs[id] {
-				httpResponse(w, fmt.Sprintf("entry_node_id %q is not an input node in this workflow", id), http.StatusBadRequest)
-				return
-			}
-		}
-		entryNodeIDs = req.EntryNodeIDs
+	var outputCh chan workflow.EarlyOutput
+	if run.sync && hasOutput {
+		outputCh = make(chan workflow.EarlyOutput, 1)
 	}
-
-	if syncMode && hasOutputNode {
-		// Synchronous with output node: run the engine in a goroutine and
-		// wait for the first output node to fire. The rest of the graph
-		// continues in the background.
-		outputCh := make(chan workflow.EarlyOutput, 1)
-
-		go func() {
-			defer cleanup()
-
-			logi.Ctx(ctx).Info("workflow started", "id", id, "run_id", runID)
-			history := s.startRunHistory(ctx, runID, id, "api", "")
-			result, err := engine.Run(ctx, graphToRun, req.Inputs, entryNodeIDs, outputCh)
-			history.finish(result, err)
-			if err != nil {
-				logi.Ctx(ctx).Error("run workflow failed", "id", id, "run_id", runID, "error", err)
-				return
-			}
-
-			logi.Ctx(ctx).Info("workflow completed", "id", id, "run_id", runID,
-				"output_keys", mapKeys(result.Outputs))
-		}()
-
-		early := <-outputCh
-		if early.Err != nil {
-			logi.Ctx(ctx).Error("run workflow failed", "id", id, "run_id", runID, "error", early.Err)
-			httpResponse(w, fmt.Sprintf("workflow execution failed: %v", early.Err), http.StatusInternalServerError)
+	engine := s.buildWorkflowEngine(run.ctx)
+	log := logi.Ctx(run.ctx).With("source", run.record.Source, "trigger_id", run.record.TriggerID, "run_id", run.record.RunID)
+	go func() {
+		defer run.cleanup()
+		log.Info("workflow started")
+		history := s.startRunHistory(run.ctx, engine, run.record)
+		result, err := engine.Run(run.ctx, run.graph, run.record.Inputs, run.record.EntryNodeIDs, outputCh)
+		history.finish(result, err)
+		if err != nil {
+			log.Error("workflow execution failed", "error", err)
 			return
 		}
+		log.Info("workflow completed", "output_keys", mapKeys(result.Outputs))
+	}()
 
-		writeWorkflowSyncResponse(w, runWorkflowResponse{
-			RunID:      runID,
-			WorkflowID: id,
-			Status:     "completed",
-			Outputs:    early.Outputs,
-		}, early.Response)
-	} else {
-		// Asynchronous (or sync without output node): run in goroutine,
-		// return immediately. Nothing to wait for.
-		go func() {
-			defer cleanup()
-
-			logi.Ctx(ctx).Info("workflow started", "id", id, "run_id", runID)
-			history := s.startRunHistory(ctx, runID, id, "api", "")
-			result, err := engine.Run(ctx, graphToRun, req.Inputs, entryNodeIDs, nil)
-			history.finish(result, err)
-			if err != nil {
-				logi.Ctx(ctx).Error("run workflow failed", "id", id, "run_id", runID, "error", err)
-				return
-			}
-
-			logi.Ctx(ctx).Info("workflow completed", "id", id, "run_id", runID,
-				"output_keys", mapKeys(result.Outputs))
-		}()
-
-		httpResponseJSON(w, runWorkflowResponse{
-			RunID:      runID,
-			WorkflowID: id,
-			Status:     "running",
-		}, http.StatusAccepted)
+	response := runWorkflowResponse{RunID: run.record.RunID, WorkflowID: run.record.WorkflowID, Status: "running"}
+	if outputCh == nil {
+		httpResponseJSON(w, response, http.StatusAccepted)
+		return
 	}
+	early := <-outputCh
+	if early.Err != nil {
+		httpResponse(w, fmt.Sprintf("workflow execution failed: %v", early.Err), http.StatusInternalServerError)
+		return
+	}
+	response.Status, response.Outputs = "completed", early.Outputs
+	writeWorkflowSyncResponse(w, response, early.Response)
 }
 
 // RunWorkflowStreamAPI handles POST /api/v1/workflows/run-stream/{id}.
@@ -694,7 +640,7 @@ func (s *Server) RunWorkflowStreamAPI(w http.ResponseWriter, r *http.Request) {
 		httpResponse(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if req.Test == nil && workflow.HasDurableWait(graphToRun, entryNodeIDs) {
+	if req.Test == nil && workflow.RunsDurable(graphToRun, entryNodeIDs, false) {
 		job, err := s.enqueueDurableWorkflow(r.Context(), id, graphToRun, req.Inputs, entryNodeIDs, "api")
 		if err != nil {
 			httpResponse(w, err.Error(), 400)
@@ -741,73 +687,7 @@ func (s *Server) RunWorkflowStreamAPI(w http.ResponseWriter, r *http.Request) {
 	runID, ctx, cleanup := s.registerRun(parentCtx, id, runMode)
 	defer cleanup()
 
-	providerLookup := func(key string) (service.LLMProvider, string, error) {
-		info, err := s.getExecutionProviderInfo(ctx, key)
-		if err != nil {
-			return nil, "", err
-		}
-		return info.provider, info.defaultModel, nil
-	}
-
-	skillLookup := workflow.SkillLookup(s.storeSkillLookup(ctx))
-
-	var varLookup workflow.VarLookup
-	var varLister workflow.VarLister
-	if s.variableStore != nil {
-		varLookup = nonSecretVariableLookup(ctx, s.variableStore)
-		varLister = nonSecretVariableLister(ctx, s.variableStore)
-	}
-
-	var nodeConfigLookup workflow.NodeConfigLookup
-	if s.nodeConfigStore != nil {
-		nodeConfigLookup = func(id string) (*service.NodeConfig, error) {
-			return s.nodeConfigStore.GetNodeConfig(ctx, id)
-		}
-	}
-
-	var workflowLookup workflow.WorkflowLookup
-	if s.workflowStore != nil {
-		workflowLookup = func(ctx context.Context, id string) (*service.Workflow, error) {
-			return s.workflowStore.GetWorkflow(ctx, id)
-		}
-	}
-
-	var agentLookup workflow.AgentLookup
-	if s.agentStore != nil {
-		agentLookup = func(ctx context.Context, id string) (*service.Agent, error) {
-			return s.agentStore.GetAgent(ctx, id)
-		}
-	}
-
-	engine := workflow.NewEngineWithDependencies(workflow.Dependencies{
-		ProviderLookup:        providerLookup,
-		ScopedProviderLookup:  s.runtimeProviderLookup,
-		SkillLookup:           skillLookup,
-		MCPSetToolLister:      s.listExecutionMCPSetTools,
-		SpaceMCPTools:         s.spaceMCPToolset,
-		MCPSetToolCaller:      s.callExecutionMCPSetTool,
-		VarLookup:             varLookup,
-		VarLister:             varLister,
-		ScopedVarLister:       s.runtimeVariableLister,
-		NodeConfigLookup:      nodeConfigLookup,
-		WorkflowLookup:        workflowLookup,
-		WorkflowByNameLookup:  s.workflowByNameLookupFunc(),
-		WorkflowExecutor:      s.workflowExecutorFunc(),
-		AgentLookup:           agentLookup,
-		ConnectionLookup:      s.connectionLookupFunc(),
-		VarSave:               s.varSaveFunc(),
-		BuiltinToolDispatcher: s.dispatchBuiltinTool,
-		AgentRunner:           s.workflowAgentRunner,
-		BuiltinToolDefs:       s.builtinToolDefsForWorkflow(),
-		ChatMessageCreator:    s.chatMessageCreatorFunc(),
-		ChatSessionLookup:     s.chatSessionLookupFunc(),
-		RecordUsage:           s.recordUsageFunc(),
-		CheckBudget:           s.checkBudgetFunc(),
-		RecordObservation:     s.recordObservationFunc(),
-		GoalAncestry:          s.goalAncestryFunc(),
-		VersionLookup:         s.versionLookupFunc(),
-		LoopGov:               s.loopGov,
-	})
+	engine := s.buildWorkflowEngine(ctx)
 
 	// Create buffered event channel and attach to engine.
 	eventCh := make(chan workflow.NodeEvent, 64)
@@ -978,17 +858,6 @@ func (s *Server) SetActiveVersionAPI(w http.ResponseWriter, r *http.Request) {
 		slog.Error("set active version failed", "id", id, "version", req.Version, "error", err)
 		httpResponse(w, fmt.Sprintf("failed to set active version: %v", err), http.StatusInternalServerError)
 		return
-	}
-
-	// Also update the workflow's graph to match the active version for backward compatibility.
-	if _, err := s.workflowStore.UpdateWorkflow(r.Context(), id, service.Workflow{
-		Name:        ver.Name,
-		Description: ver.Description,
-		Graph:       ver.Graph,
-		UpdatedBy:   s.getUserEmail(r),
-	}); err != nil {
-		slog.Error("update workflow graph from active version failed", "id", id, "version", req.Version, "error", err)
-		// Non-fatal: active_version was set, graph sync just failed.
 	}
 
 	// Reload scheduler in case the active version changed cron triggers.

@@ -59,6 +59,29 @@ func IsRealtimeSpeechModel(model string) bool {
 	return strings.HasPrefix(m, "gpt-realtime")
 }
 
+// speechAPIShutdown is when OpenAI stops serving the Speech API models.
+var speechAPIShutdown = time.Date(2027, time.January, 6, 0, 0, 0, 0, time.UTC)
+
+// replaceRetiredSpeechModel moves a request for a retired OpenAI speech model
+// to the current one, with a voice and speed that model accepts.
+func replaceRetiredSpeechModel(req service.AudioGenerateRequest, now time.Time) service.AudioGenerateRequest {
+	switch strings.ToLower(strings.TrimSpace(req.Model)) {
+	case "tts-1", "tts-1-hd", "gpt-4o-mini-tts":
+	default:
+		return req
+	}
+	if now.Before(speechAPIShutdown) {
+		return req
+	}
+	req.Model = DefaultSpeechModel
+	switch req.Voice {
+	case "fable", "nova", "onyx":
+		req.Voice = realtimeDefaultVoice
+	}
+	req.Speed = min(req.Speed, 1.5)
+	return req
+}
+
 // speechModel picks the model for a request that may name none.
 func (p *Provider) speechModel(model string) string {
 	if strings.TrimSpace(model) != "" {

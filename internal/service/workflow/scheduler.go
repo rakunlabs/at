@@ -32,9 +32,20 @@ type cronRunner interface {
 // and a cleanup function that must be deferred.
 type RunRegistrar func(parent context.Context, workflowID, source string) (runID string, ctx context.Context, cleanup func())
 
-// RunRecorder opens a run-history record and returns the function that
-// closes it with the run's outcome.
-type RunRecorder func(ctx context.Context, runID, workflowID, source, triggerID string) (finish func(*RunResult, error))
+// RunRecord describes a run being recorded in run history.
+type RunRecord struct {
+	RunID        string
+	WorkflowID   string
+	Source       string
+	TriggerID    string
+	Version      *int
+	EntryNodeIDs []string
+	Inputs       map[string]any
+}
+
+// RunRecorder opens a run-history record for a run of engine and returns the
+// function that closes it with the run's outcome.
+type RunRecorder func(ctx context.Context, engine *Engine, record RunRecord) (finish func(*RunResult, error))
 
 // CronRun is an open cron run record. Ctx carries the run so launchers that
 // outlive the tick (organization tasks) can close it later.
@@ -88,41 +99,18 @@ var ErrCronUnavailable = errors.New("cron execution unavailable")
 
 // Scheduler manages cron-based workflow triggers.
 type Scheduler struct {
-	triggerStore          service.TriggerStorer
-	workflowStore         service.WorkflowStorer
-	workflowVersionStore  service.WorkflowVersionStorer
-	providerLookup        ProviderLookup
-	scopedProviderLookup  func(context.Context, string) (service.LLMProvider, string, error)
-	skillLookup           SkillLookup
-	mcpSetToolLister      MCPSetToolListerFunc
-	mcpSetToolCaller      MCPSetToolCallerFunc
-	spaceMCPTools         SpaceMCPToolsFunc
-	varLookup             VarLookup
-	varLister             VarLister
-	scopedVarLister       func(context.Context) (map[string]string, error)
-	nodeConfigLookup      NodeConfigLookup
-	agentStore            service.AgentStorer
-	varSave               VarSaveFunc
-	builtinToolDispatcher BuiltinToolDispatcher
-	builtinToolDefs       []BuiltinToolDef
-	chatMessageCreator    ChatMessageCreatorFunc
-	chatSessionLookup     ChatSessionLookupFunc
-	recordUsage           RecordUsageFunc
-	checkBudget           CheckBudgetFunc
-	recordObservation     RecordObservationFunc
-	goalAncestry          GoalAncestryFunc
-	connectionLookup      ConnectionLookup
-	workflowByNameLookup  WorkflowByNameLookupFunc
-	workflowExecutor      WorkflowExecutorFunc
-	loopGov               LoopGovernor
-	runRegistrar          RunRegistrar
-	runRecorder           RunRecorder
-	enabledCheck          func(context.Context) bool
-	executionContext      func(context.Context, string) (context.Context, error)
-	durableLaunch         func(context.Context, string, service.WorkflowGraph, map[string]any, []string, string) error
-	organizationLauncher  func(context.Context, service.Trigger) error
-	cronRunRecorder       CronRunRecorder
-	cluster               *cluster.Cluster
+	triggerStore         service.TriggerStorer
+	workflowStore        service.WorkflowStorer
+	workflowVersionStore service.WorkflowVersionStorer
+	newEngine            EngineFactory
+	runRegistrar         RunRegistrar
+	runRecorder          RunRecorder
+	enabledCheck         func(context.Context) bool
+	executionContext     func(context.Context, string) (context.Context, error)
+	durableLaunch        func(context.Context, string, service.WorkflowGraph, map[string]any, []string, string) error
+	organizationLauncher func(context.Context, service.Trigger) error
+	cronRunRecorder      CronRunRecorder
+	cluster              *cluster.Cluster
 
 	mu     sync.Mutex
 	cron   cronRunner
@@ -136,6 +124,8 @@ type Scheduler struct {
 	// triggers (started, feature enabled, cluster leader), even when it
 	// currently has nothing to schedule.
 	running bool
+	// firing holds the scheduled runs in progress, by trigger ID.
+	firing map[string]*firingRun
 }
 
 // TriggerSchedule reports whether the running cron runner holds a trigger.
@@ -160,43 +150,18 @@ func (s *Scheduler) ScheduleOf(triggerID string) TriggerSchedule {
 	return state
 }
 
-func (s *Scheduler) SetSpaceMCPTools(f SpaceMCPToolsFunc) { s.spaceMCPTools = f }
-
-func (s *Scheduler) SetMCPSetTools(lister MCPSetToolListerFunc, caller MCPSetToolCallerFunc) {
-	s.mcpSetToolLister = lister
-	s.mcpSetToolCaller = caller
-}
-
 type ScheduleStorer interface {
 	service.TriggerStorer
 	service.WorkflowStorer
 	service.WorkflowVersionStorer
-	service.AgentStorer
 }
 
+// EngineFactory builds an engine for one run under the identity in ctx.
+type EngineFactory func(ctx context.Context) *Engine
+
 // NewScheduler creates a new cron trigger scheduler.
-func NewScheduler(st ScheduleStorer, lookup ProviderLookup, skillLookup SkillLookup, varLookup VarLookup, varLister VarLister, nodeConfigLookup NodeConfigLookup, varSave VarSaveFunc, builtinDispatcher BuiltinToolDispatcher, builtinDefs []BuiltinToolDef, chatMessageCreator ChatMessageCreatorFunc, chatSessionLookup ChatSessionLookupFunc, recordUsage RecordUsageFunc, checkBudget CheckBudgetFunc, recordObservation RecordObservationFunc, goalAncestry GoalAncestryFunc, cl *cluster.Cluster) *Scheduler {
-	return &Scheduler{
-		triggerStore:          st,
-		workflowStore:         st,
-		workflowVersionStore:  st,
-		providerLookup:        lookup,
-		skillLookup:           skillLookup,
-		varLookup:             varLookup,
-		varLister:             varLister,
-		nodeConfigLookup:      nodeConfigLookup,
-		agentStore:            st,
-		varSave:               varSave,
-		builtinToolDispatcher: builtinDispatcher,
-		builtinToolDefs:       builtinDefs,
-		chatMessageCreator:    chatMessageCreator,
-		chatSessionLookup:     chatSessionLookup,
-		recordUsage:           recordUsage,
-		checkBudget:           checkBudget,
-		recordObservation:     recordObservation,
-		goalAncestry:          goalAncestry,
-		cluster:               cl,
-	}
+func NewScheduler(st ScheduleStorer, newEngine EngineFactory, cl *cluster.Cluster) *Scheduler {
+	return &Scheduler{triggerStore: st, workflowStore: st, workflowVersionStore: st, newEngine: newEngine, cluster: cl}
 }
 
 // SetRunRegistrar sets the callback used to register runs for tracking.
@@ -232,45 +197,10 @@ func (s *Scheduler) SetExecutionContext(resolve func(context.Context, string) (c
 	s.executionContext = resolve
 }
 
-func (s *Scheduler) SetScopedVarLister(list func(context.Context) (map[string]string, error)) {
-	s.scopedVarLister = list
-}
-
-func (s *Scheduler) SetScopedProviderLookup(lookup func(context.Context, string) (service.LLMProvider, string, error)) {
-	s.scopedProviderLookup = lookup
-}
-
 // SetEnabledCheck installs a runtime guard for cron dispatch. When it returns
 // false, the scheduler does not load or execute cron triggers.
 func (s *Scheduler) SetEnabledCheck(f func(context.Context) bool) {
 	s.enabledCheck = f
-}
-
-// SetLoopGov installs the loop governor used by the agent_call node
-// inside scheduled workflows. Optional — if unset, the node falls back
-// to legacy unbounded behaviour.
-func (s *Scheduler) SetLoopGov(gov LoopGovernor) {
-	s.loopGov = gov
-}
-
-// SetConnectionLookup sets the callback used by agent_call nodes to resolve
-// a named Connection by ID. Optional — when nil, provider-scoped variable
-// keys inside agent loops resolve only against global variables.
-func (s *Scheduler) SetConnectionLookup(f ConnectionLookup) {
-	s.connectionLookup = f
-}
-
-// SetWorkflowByNameLookup sets the callback used by agent_call nodes to
-// resolve AgentConfig.Workflows by name. Optional — when nil, agents cannot
-// attach workflows directly.
-func (s *Scheduler) SetWorkflowByNameLookup(f WorkflowByNameLookupFunc) {
-	s.workflowByNameLookup = f
-}
-
-// SetWorkflowExecutor sets the callback used by agent_call nodes to dispatch
-// `wf_*` tool calls to the workflow engine.
-func (s *Scheduler) SetWorkflowExecutor(f WorkflowExecutorFunc) {
-	s.workflowExecutor = f
 }
 
 // Start loads all enabled cron triggers from the store and starts the
@@ -495,19 +425,77 @@ func (s *Scheduler) reload() error {
 	return nil
 }
 
-// makeCronFunc returns the function that hardloop will call on each cron tick
-// for a given trigger. It loads the workflow, builds inputs with trigger
-// metadata, and runs the engine. If a RunRegistrar is set, the run is
-// registered for tracking and cancellation.
+// TriggerOverlapAllow is the trigger config value of "overlap" that starts a
+// scheduled run even while the previous one is still running. By default such
+// a tick is skipped.
+const TriggerOverlapAllow = "allow"
+
+// firingRun is a scheduled run in progress. run is set once it is recorded.
+type firingRun struct {
+	mu  sync.Mutex
+	run *CronRun
+}
+
+func (f *firingRun) set(run *CronRun) {
+	f.mu.Lock()
+	f.run = run
+	f.mu.Unlock()
+}
+
+func (f *firingRun) current() *CronRun {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.run == nil {
+		return noopCronRun()
+	}
+	return f.run
+}
+
+// makeCronFunc returns the function called on each tick of a trigger. The run
+// itself uses the scheduler's own lifetime, not the tick's: the cron runner is
+// rebuilt whenever any trigger is saved, which must not end running workflows.
 func (s *Scheduler) makeCronFunc(trigger service.Trigger) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
 		if s.enabledCheck != nil && !s.enabledCheck(ctx) {
 			logi.Ctx(ctx).Info("scheduler: cron skipped because automation is disabled", "trigger_id", trigger.ID)
 			return nil
 		}
-		_ = s.fire(ctx, trigger, service.CronRunSourceSchedule, "")
+		s.fireScheduled(trigger)
 		return nil // never stop the cron loop
 	}
+}
+
+// fireScheduled starts one scheduled run in the background, unless the
+// previous scheduled run of the trigger is still going.
+func (s *Scheduler) fireScheduled(trigger service.Trigger) {
+	firing := &firingRun{}
+	s.mu.Lock()
+	previous := s.firing[trigger.ID]
+	overlap, _ := trigger.Config["overlap"].(string)
+	if previous != nil && overlap != TriggerOverlapAllow {
+		s.mu.Unlock()
+		logi.Ctx(s.ctx).Warn("scheduler: tick skipped, the previous run is still going", "trigger_id", trigger.ID)
+		previous.current().Log(service.CronRunLogSystem, "The scheduled run at "+time.Now().UTC().Format(time.RFC3339)+" was skipped because this run had not finished.")
+		return
+	}
+	if s.firing == nil {
+		s.firing = map[string]*firingRun{}
+	}
+	s.firing[trigger.ID] = firing
+	s.mu.Unlock()
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logi.Ctx(s.ctx).Error("scheduler: scheduled run panicked", "trigger_id", trigger.ID, "panic", r)
+			}
+			s.mu.Lock()
+			if s.firing[trigger.ID] == firing {
+				delete(s.firing, trigger.ID)
+			}
+			s.mu.Unlock()
+		}()
+		_ = s.fire(s.ctx, trigger, service.CronRunSourceSchedule, "", firing)
+	}()
 }
 
 // RunNow fires a cron trigger once, outside its schedule. The trigger is
@@ -538,13 +526,13 @@ func (s *Scheduler) RunNow(triggerID, triggeredBy string) error {
 				logi.Ctx(s.ctx).Error("scheduler: manual run panicked", "trigger_id", triggerID, "panic", r)
 			}
 		}()
-		_ = s.fire(s.ctx, *trigger, service.CronRunSourceManual, triggeredBy)
+		_ = s.fire(s.ctx, *trigger, service.CronRunSourceManual, triggeredBy, nil)
 	}()
 	return nil
 }
 
 // fire runs one firing of a trigger and records it in cron run history.
-func (s *Scheduler) fire(ctx context.Context, trigger service.Trigger, source, triggeredBy string) error {
+func (s *Scheduler) fire(ctx context.Context, trigger service.Trigger, source, triggeredBy string, firing *firingRun) error {
 	logi.Ctx(ctx).Info("scheduler: cron triggered",
 		"trigger_id", trigger.ID,
 		"workflow_id", trigger.WorkflowID,
@@ -561,6 +549,9 @@ func (s *Scheduler) fire(ctx context.Context, trigger service.Trigger, source, t
 		if r := s.cronRunRecorder(boundCtx, trigger, source, triggeredBy); r != nil {
 			run = r
 		}
+	}
+	if firing != nil {
+		firing.set(run)
 	}
 	if trigger.TargetType == service.TriggerTargetOrganization {
 		if s.organizationLauncher == nil {
@@ -612,33 +603,14 @@ func (s *Scheduler) fire(ctx context.Context, trigger service.Trigger, source, t
 		return service.ErrAccessResourceNotFound
 	}
 
-	// Use the active version's graph if available.
-	graphToRun := wf.Graph
-	if wf.ActiveVersion != nil && s.workflowVersionStore != nil {
-		ver, err := s.workflowVersionStore.GetWorkflowVersion(ctx, trigger.WorkflowID, *wf.ActiveVersion)
-		if err != nil {
-			logi.Ctx(ctx).Error("scheduler: get active version failed",
-				"trigger_id", trigger.ID,
-				"workflow_id", trigger.WorkflowID,
-				"version", *wf.ActiveVersion,
-				"error", err)
-			// Fall back to wf.Graph on error.
-		} else if ver != nil {
-			graphToRun = ver.Graph
-		}
+	graphToRun, version, err := PublishedGraph(ctx, s.workflowVersionStore, wf)
+	if err != nil {
+		logi.Ctx(ctx).Error("scheduler: load published version failed", "trigger_id", trigger.ID, "workflow_id", trigger.WorkflowID, "error", err)
+		run.Finish(service.CronRunFailed, err.Error(), "")
+		return err
 	}
 
-	// Build trigger metadata inputs (merged with static payload by the
-	// cron_trigger node).
-	schedule, _ := trigger.Config["schedule"].(string)
-	timezone, _ := trigger.Config["timezone"].(string)
-	inputs := map[string]any{
-		"trigger_type": "cron",
-		"trigger_id":   trigger.ID,
-		"triggered_at": time.Now().UTC().Format(time.RFC3339),
-		"schedule":     schedule,
-		"timezone":     timezone,
-	}
+	inputs := cronInputs(trigger, time.Now())
 
 	// Register the run for tracking if a registrar is available.
 	var runID string
@@ -655,73 +627,6 @@ func (s *Scheduler) fire(ctx context.Context, trigger service.Trigger, source, t
 		slog.String("workflow_name", wf.Name),
 	))
 
-	// Build a workflow lookup function for workflow_call nodes.
-	var workflowLookup WorkflowLookup
-	if s.workflowStore != nil {
-		workflowLookup = func(ctx context.Context, id string) (*service.Workflow, error) {
-			return s.workflowStore.GetWorkflow(ctx, id)
-		}
-	}
-
-	// Build an agent lookup function for agent_call nodes.
-	var agentLookup AgentLookup
-	if s.agentStore != nil {
-		agentLookup = func(ctx context.Context, id string) (*service.Agent, error) {
-			return s.agentStore.GetAgent(ctx, id)
-		}
-	}
-
-	// Build a version lookup function for workflow_call nodes.
-	var versionLookup VersionLookupFunc
-	if s.workflowStore != nil && s.workflowVersionStore != nil {
-		versionLookup = func(ctx context.Context, workflowID string) (*service.WorkflowGraph, error) {
-			wf, err := s.workflowStore.GetWorkflow(ctx, workflowID)
-			if err != nil {
-				return nil, fmt.Errorf("get workflow %s: %w", workflowID, err)
-			}
-			if wf == nil || wf.ActiveVersion == nil {
-				return nil, nil
-			}
-			ver, err := s.workflowVersionStore.GetWorkflowVersion(ctx, workflowID, *wf.ActiveVersion)
-			if err != nil {
-				return nil, fmt.Errorf("get workflow version %s v%d: %w", workflowID, *wf.ActiveVersion, err)
-			}
-			if ver == nil {
-				return nil, nil
-			}
-			return &ver.Graph, nil
-		}
-	}
-
-	engine := NewEngineWithDependencies(Dependencies{
-		ProviderLookup:        s.providerLookup,
-		ScopedProviderLookup:  s.scopedProviderLookup,
-		SkillLookup:           s.skillLookup,
-		MCPSetToolLister:      s.mcpSetToolLister,
-		SpaceMCPTools:         s.spaceMCPTools,
-		MCPSetToolCaller:      s.mcpSetToolCaller,
-		VarLookup:             s.varLookup,
-		VarLister:             s.varLister,
-		ScopedVarLister:       s.scopedVarLister,
-		NodeConfigLookup:      s.nodeConfigLookup,
-		WorkflowLookup:        workflowLookup,
-		WorkflowByNameLookup:  s.workflowByNameLookup,
-		WorkflowExecutor:      s.workflowExecutor,
-		AgentLookup:           agentLookup,
-		ConnectionLookup:      s.connectionLookup,
-		VarSave:               s.varSave,
-		BuiltinToolDispatcher: s.builtinToolDispatcher,
-		BuiltinToolDefs:       s.builtinToolDefs,
-		ChatMessageCreator:    s.chatMessageCreator,
-		ChatSessionLookup:     s.chatSessionLookup,
-		RecordUsage:           s.recordUsage,
-		CheckBudget:           s.checkBudget,
-		RecordObservation:     s.recordObservation,
-		GoalAncestry:          s.goalAncestry,
-		VersionLookup:         versionLookup,
-		LoopGov:               s.loopGov,
-	})
-
 	// Determine entry node(s) for this trigger.
 	var entryNodeIDs []string
 	if trigger.EntryNodeID != "" {
@@ -736,7 +641,7 @@ func (s *Scheduler) fire(ctx context.Context, trigger service.Trigger, source, t
 		}
 	}
 
-	if HasDurableWait(graphToRun, entryNodeIDs) {
+	if RunsDurable(graphToRun, entryNodeIDs, false) {
 		if s.durableLaunch == nil {
 			logi.Ctx(runCtx).Error("scheduler: durable workflow launcher unavailable", "workflow_id", wf.ID)
 			run.Finish(service.CronRunFailed, "durable workflow launcher unavailable", "")
@@ -747,7 +652,7 @@ func (s *Scheduler) fire(ctx context.Context, trigger service.Trigger, source, t
 			run.Finish(service.CronRunFailed, "durable launch: "+err.Error(), "")
 			return err
 		}
-		run.Log(service.CronRunLogSystem, "Queued as a durable workflow execution (it contains a Wait step); follow it under Runs.")
+		run.Log(service.CronRunLogSystem, "Queued as a durable workflow execution; follow it in the workflow editor under Runs → Saved.")
 		run.Finish(service.CronRunCompleted, "", "queued as durable execution")
 		return nil
 	}
@@ -756,9 +661,10 @@ func (s *Scheduler) fire(ctx context.Context, trigger service.Trigger, source, t
 		"trigger_id", trigger.ID,
 		"workflow_id", trigger.WorkflowID,
 		"run_id", runID)
+	engine := s.newEngine(runCtx)
 	finish := func(*RunResult, error) {}
 	if s.runRecorder != nil && runID != "" {
-		finish = s.runRecorder(runCtx, runID, trigger.WorkflowID, "cron", trigger.ID)
+		finish = s.runRecorder(runCtx, engine, RunRecord{RunID: runID, WorkflowID: trigger.WorkflowID, Source: "cron", TriggerID: trigger.ID, Version: version, EntryNodeIDs: entryNodeIDs, Inputs: inputs})
 	}
 	if runID != "" {
 		run.LinkWorkflowRun(runID)
@@ -793,6 +699,33 @@ func (s *Scheduler) fire(ctx context.Context, trigger service.Trigger, source, t
 	run.Finish(service.CronRunCompleted, "", "")
 
 	return nil
+}
+
+// cronConfigKeys are the trigger settings that are not workflow input.
+var cronConfigKeys = map[string]bool{"schedule": true, "timezone": true, "payload": true, "overlap": true, "scope": true}
+
+// cronInputs builds the inputs of a scheduled run: the trigger's payload plus
+// metadata about the firing, which the payload cannot replace.
+func cronInputs(trigger service.Trigger, now time.Time) map[string]any {
+	inputs := map[string]any{}
+	for k, v := range trigger.Config {
+		if !cronConfigKeys[k] {
+			inputs[k] = v
+		}
+	}
+	if payload, ok := trigger.Config["payload"].(map[string]any); ok {
+		for k, v := range payload {
+			inputs[k] = v
+		}
+	}
+	schedule, _ := trigger.Config["schedule"].(string)
+	timezone, _ := trigger.Config["timezone"].(string)
+	inputs["trigger_type"] = "cron"
+	inputs["trigger_id"] = trigger.ID
+	inputs["triggered_at"] = now.UTC().Format(time.RFC3339)
+	inputs["schedule"] = schedule
+	inputs["timezone"] = timezone
+	return inputs
 }
 
 // mapKeys returns the keys of a map for logging.

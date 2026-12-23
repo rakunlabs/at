@@ -5,7 +5,7 @@ import ts from 'typescript';
 
 const source = await readFile(new URL('../src/lib/workflow/ports.ts', import.meta.url), 'utf8');
 const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
-const { canvasInputHandle, storedInputHandle } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+const { canvasInputHandle, canvasOutputHandle, storedInputHandle } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 
 test('bidirectional data nodes use distinct canvas handles without changing saved graphs', () => {
   for (const kind of ['edit_fields', 'filter', 'aggregate', 'wait', 'gate']) {
@@ -22,4 +22,13 @@ test('unambiguous and dynamic handles retain their original IDs', () => {
     assert.equal(canvasInputHandle(kind, handle), handle);
     assert.equal(storedInputHandle(kind, handle), handle);
   }
+});
+
+test('edges are drawn whichever name was stored', () => {
+  for (const kind of ['loop', 'conditional', 'template']) assert.equal(canvasInputHandle(kind, 'data'), 'input');
+  assert.equal(canvasOutputHandle('template', 'text'), 'output');
+  assert.equal(canvasOutputHandle('log', 'data'), 'output');
+  assert.equal(canvasOutputHandle('input', 'data'), 'output');
+  assert.equal(canvasOutputHandle('input', 'output'), 'output');
+  assert.equal(canvasOutputHandle('filter', 'data'), 'data');
 });

@@ -153,8 +153,8 @@ export const workflowNodeDefinitions = [
     createDefaultData: () => ({
       label: 'Text to Speech',
       provider: '',
-      model: 'tts-1',
-      voice: 'alloy',
+      model: 'gpt-realtime-2.1-mini',
+      voice: 'marin',
       response_format: 'mp3',
       speed: 1,
     }),
@@ -228,9 +228,13 @@ export const workflowNodeDefinitions = [
   {
     type: 'loop',
     label: 'Loop',
-    description: 'For-each fan-out',
+    description: 'Run the next steps for each item',
     paletteGroup: 'Flow Control',
-    createDefaultData: () => ({ label: 'Loop', expression: '' }),
+    createDefaultData: () => ({ label: 'Loop', expression: '', concurrency: 10, on_item_error: 'stop' }),
+  },
+  {
+    type: 'collect', label: 'Collect', description: 'Gather all Loop results, then continue once', paletteGroup: 'Flow Control',
+    createDefaultData: () => ({ label: 'Collect' }),
   },
   {
     type: 'wait', label: 'Wait / Approval', description: 'Pause until time or approval', paletteGroup: 'Flow Control',

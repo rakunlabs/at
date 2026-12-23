@@ -25,6 +25,10 @@
     class="mt-0.5 w-full px-2 py-1 text-xs border border-dark-border-subtle focus:outline-none focus:ring-1 focus:ring-dark-border-subtle"
     placeholder="gpt-realtime-2.1-mini"
   /></label>
+  {#if ['tts-1', 'tts-1-hd', 'gpt-4o-mini-tts'].includes(data.model)}
+    <p class="mt-1 text-[11px] leading-relaxed text-amber-400">OpenAI stops serving {data.model} on 2027-01-06. From then on AT uses gpt-realtime-2.1-mini for OpenAI providers, so the voice will sound different. Switch now to hear it first.
+      <button type="button" class="underline" onclick={() => { data.model = 'gpt-realtime-2.1-mini'; if (['fable', 'nova', 'onyx'].includes(data.voice)) data.voice = 'marin'; if (data.speed > 1.5) data.speed = 1.5; }}>Switch</button></p>
+  {/if}
   <datalist id="audio-generate-models">
     <option value="gpt-realtime-2.1-mini"></option>
     <option value="gpt-realtime-2.1"></option>

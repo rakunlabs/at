@@ -5,10 +5,17 @@ import "fmt"
 // Data nodes use one producer per named input. Older arbitrary multi-input
 // nodes retain their historical behavior; these new nodes must not silently
 // overwrite one producer with another or imply a global fan-out barrier.
-func validateDataNodeInputs(states map[string]*nodeState) error {
+func validateDataNodeInputs(states map[string]*nodeState, plan *loopPlan) error {
 	for _, st := range states {
 		switch st.node.Type {
 		case "edit_fields", "filter", "switch", "merge", "aggregate":
+		case collectNodeType:
+			for port := range st.inputs {
+				if port != "item" {
+					return fmt.Errorf("%s: unknown input %q; connect each item's result to \"item\"", nodeRef(st), port)
+				}
+			}
+			continue
 		default:
 			continue
 		}
@@ -45,7 +52,7 @@ func validateDataNodeInputs(states map[string]*nodeState) error {
 		}
 		var loops []string
 		for id := range ancestors(st.node.ID) {
-			if node := states[id]; node != nil && node.node.Type == "loop" {
+			if node := states[id]; node != nil && node.node.Type == loopNodeType && !plan.closed[st.node.ID][id] {
 				loops = append(loops, id)
 			}
 		}

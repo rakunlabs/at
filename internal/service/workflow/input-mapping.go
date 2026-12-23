@@ -29,10 +29,10 @@ func mapNodeInputs(noder Noder, config map[string]any, inputs map[string]any) (m
 		for _, port := range meta.Meta().Inputs {
 			allowed[port.Name] = true
 		}
-	} else {
-		for port := range inputs {
-			allowed[port] = true
-		}
+	}
+	// Connected handles count too: the editor names some inputs differently.
+	for port := range inputs {
+		allowed[port] = true
 	}
 	result := make(map[string]any, len(inputs)+len(mappings))
 	for key, value := range inputs {

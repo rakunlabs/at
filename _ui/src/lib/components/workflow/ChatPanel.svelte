@@ -17,7 +17,7 @@
   import { listNodeConfigs } from '@/lib/api/node-configs';
   import { getNodeTypes, type NodeTypeMeta, type PortMeta, type FieldMeta } from '@/lib/api/workflows';
   import { createDefaultWorkflowNodeData, getWorkflowNodeDimensions, isWorkflowNodeType, workflowNodeDefinitions, workflowNodeTypes } from '@/lib/workflow/node-definitions';
-  import { canvasInputHandle } from '@/lib/workflow/ports';
+  import { canvasInputHandle, canvasOutputHandle } from '@/lib/workflow/ports';
   import { summarizeWorkflowToolCall } from '@/lib/workflow/chat-tool-summary';
   import { toolResultsByMessage } from '@/lib/helper/tool-activity';
   import { getPlaygroundDefaults } from '@/lib/api/playground';
@@ -528,7 +528,8 @@ The canvas is an infinite, pannable and zoomable surface — it is NOT limited t
         }
 
         case 'add_edge': {
-          const { source, source_handle, target, target_handle } = args;
+          const { source, target, target_handle } = args;
+          const source_handle = canvasOutputHandle(flow.getNode(source)?.type ?? '', args.source_handle);
           const edgeId = `${source}-${source_handle}-${target}-${target_handle}`;
           const canvasTarget = canvasInputHandle(flow.getNode(target)?.type ?? '', target_handle);
           const validation = flow.getConnectionValidation(source, source_handle, target, canvasTarget);

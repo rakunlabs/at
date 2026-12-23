@@ -1,6 +1,6 @@
 import {
   ArrowRightFromLine, AudioLines, Binary, Bot, Braces, CalendarClock, CodeXml, Combine, DoorOpen, FileText,
-  Funnel, GitBranch, Globe, Group, Hourglass, LogIn, Mail, Mic, PencilLine, Plug, Repeat, Route, ScrollText,
+  Funnel, GitBranch, Globe, Group, ListChecks, Hourglass, LogIn, Mail, Mic, PencilLine, Plug, Repeat, Route, ScrollText,
   Sigma, Sparkles, SquareTerminal, StickyNote, Target, UserCog, Webhook, Workflow, BookOpen,
 } from 'lucide-svelte';
 
@@ -80,6 +80,7 @@ const appearances: Record<string, WorkflowNodeAppearance> = {
   switch: { icon: Route, kind: 'flow' },
   merge: { icon: Combine, kind: 'flow' },
   loop: { icon: Repeat, kind: 'flow' },
+  collect: { icon: ListChecks, kind: 'flow' },
   wait: { icon: Hourglass, kind: 'flow' },
   gate: { icon: DoorOpen, kind: 'flow' },
   skill_config: { icon: BookOpen, kind: 'resource' },

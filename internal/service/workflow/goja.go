@@ -504,6 +504,8 @@ func wrapReaders(m map[string]any) map[string]any {
 // nested maps are walked recursively, everything else passes through.
 func wrapValue(v any) any {
 	switch val := v.(type) {
+	case *ReplayBody:
+		return NewBodyWrapper(val.Fork())
 	case io.ReadCloser:
 		return NewBodyWrapper(val)
 	case io.Reader:

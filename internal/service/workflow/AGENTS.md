@@ -24,8 +24,38 @@ Engine.Run(ctx, graph, inputs)
       node.Run(ctx, reg, inputs) → NodeResult
         → NodeResult           // pass data to all downstream
         → NodeResultSelection  // route to specific output ports by index
-        → NodeResultFanOut     // spawn goroutine per item on port 0
+        → NodeResultFanOut     // run the Loop body per item
 ```
+
+### Scopes, Loop and Collect
+
+`scope-run.go` executes one *scope*: the whole graph, or a Loop body for one item.
+One goroutine owns the state; steps report back over a channel. A step starts, in
+topological order, once every upstream step in its scope has settled. Default is
+one step at a time (previous behaviour, Loops after ordinary steps);
+`graph.settings.parallel` allows 8. A failure starts nothing new and lets running
+steps finish. Outputs merge in topological/item order, never by finish time.
+Inputs are copied (`isolateInputs`) whenever steps can overlap, because a script
+may mutate them and concurrent map writes end the process. Webhook bodies are
+`ReplayBody`, so every reader gets the full body.
+
+`loop-plan.go` computes each step's Loop stack before anything runs. `collect`
+closes the innermost Loop: it runs once with `data` (results in item order, items
+that sent nothing left out), `errors` (`{index,message,node_id}`) and `count`.
+Rejected up front: Collect outside a Loop, inputs from different scopes, and a
+step reading both an item and its collected results. An empty array gives an
+empty Collect; null/undefined skips it. Loop has `concurrency` (default 10, max
+50) and `on_item_error` (stop/continue; continue never hides cancellation, the
+time limit or denied authority). At most 64 steps of a run execute at once.
+
+`run-limits.go`: nesting is capped at 10 workflows (`ErrWorkflowDepth`, carried on
+the context through Workflow Call, tools and agents) and
+`settings.timeout_seconds` ends a run with `ErrRunTimeout`. Settings live in the
+graph, so each version keeps its own.
+
+`PublishedGraph` (`published.go`) is the only resolver for the live version; it
+never falls back to the draft. Regressions: `nodes/collect_test.go`,
+`run-log_test.go`, `scheduler-run_test.go`.
 
 ## Registry
 
@@ -120,7 +150,7 @@ stable Switch rule IDs, with an Apply guard for deleted-but-connected cases.
 `data-node-validation.go` and `parseGraph` validate the new nodes' single-producer
 input contracts, reject stale Switch output IDs, and prevent Merge from claiming
 to join independent fan-out contexts. Merge/Aggregate work on arrays **inside the
-current invocation**: there is no cross-Loop accumulation barrier. For ordinary DAG
+current invocation**; use Collect to gather Loop results. For ordinary DAG
 branches, topological execution supplies all active predecessors; inactive sides
 are absent, active empty lists remain `[]`, and both inactive sides skip the Merge.
 Nested Loop contexts may merge per inner invocation; independent Loop streams must
@@ -133,13 +163,15 @@ so malformed paths fail even if an earlier field is missing. Regression:
 ### Durable Wait and checkpoints
 
 `wait` returns `NodeResultWait`; it never sleeps. `Engine.RunDurable` in `durable.go`
-checkpoints a serial/non-Loop DAG through a persistence callback. Every external
+checkpoints a serial DAG through a persistence callback. A Loop with its whole body is
+one step (checkpoint kind `loop`): a restart inside it blocks the run. Wait is refused
+inside a Loop. `settings.durable` selects durable runs without a Wait, except for
+sync callers (`RunsDurable`). Every external
 step is preceded by an acknowledged `in_flight` marker; successful results,
 selection routes, skipped nodes and registry outputs are saved afterward. Resuming
 installs the waiting node's stored output and skips completed nodes, including their
 validation/lookups. Node IDs must be unique/nonempty to make the intent marker
-unambiguous. Checkpoint version 1 has no fan-out/nested-call stack; Loop is refused
-before effects, and normal child engines reject graphs containing Wait.
+unambiguous. Checkpoint version 1 has no nested-call stack; normal child engines reject graphs containing Wait.
 
 The server queues reachable Wait graphs through API, workflow_run, cron and webhook
 entrypoints into migration 64's `workflow_executions`. The root graph is frozen;
@@ -193,8 +225,16 @@ Registration: `workflow.RegisterNodeType(typeName, factory)` called from `init()
   returns interrupted) uses saved-run visibility: own runs, admins see all. UI:
   editor → Runs → History. Regressions: server `workflow-run-history_test.go`,
   postgres `workflow-runs_test.go`.
+- **Run details** (migration 144): a run row also keeps version, entry steps, trace ID
+  and a per-step summary (`RunLog`). Inputs, outputs and step data (≤64 KiB each,
+  1 MiB per run) are kept only with `llm_audit` body capture on and no matching trace
+  privacy rule, for 7 days, with secret-named fields as `***`.
+  `GET /workflows/{id}/runs/{run}`.
+- **Schedules**: runs use the scheduler's context, not the tick's, because the cron
+  runner is rebuilt on every trigger save. A tick is skipped while the previous
+  scheduled run is going unless `config.overlap` is `allow`. Payload keys of the
+  trigger config reach the workflow inputs (`cronInputs`).
 - `ErrStopBranch` — sentinel error to gracefully terminate a branch without propagating
-- Fan-out: `runFanOutBranch` spawns goroutines per item with WaitGroup
 - Early output: first Output node fires sends result to `earlyOutput` channel for sync API
 - JS sandboxing: Goja VM with helpers; panics map to JS type errors (`vm.NewTypeError`)
 - Bash handler: `/bin/sh -c` with variable injection from `VarLister`

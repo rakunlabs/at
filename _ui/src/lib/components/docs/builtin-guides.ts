@@ -89,6 +89,40 @@ Each server accepts 60 emails from agents at once, then one per minute.
 
 Add an **Email** step and choose the server. Recipients, subject and body are templates. Attach files with the *Attachments* field or by connecting a step that produces a file to the \`attachments\` port. A workflow can use every email server of its workspace, whether or not agents may.
 `),
+  builtin('workflows', 'Workflows: versions, loops and runs', 'Publishing, loops with collected results, and what to check when a run fails', 'Workflow', `
+## Saving and publishing
+
+- **Save** stores your work as a new version. **Publish** makes the latest version live.
+- Schedules, webhooks, agent tools and Workflow Call run the **live** version. The editor and \`POST /api/v1/workflows/run/{id}\` run the latest saved one; add \`?version=N\` to choose.
+- The first saved version goes live by itself.
+
+## Loops
+
+1. Add a **Loop** and give it a list, for example \`data.items\`. The steps after it run once per item, 10 at a time by default.
+2. End the loop with **Collect**. Everything after it runs once, with all results in the order of the list.
+
+If one item may fail without stopping the rest, set **When an item fails** to *Continue with the other items*. Failed items appear on Collect's \`errors\` output.
+
+## Settings
+
+| Setting | Use it when |
+|---|---|
+| Run independent steps at the same time | Branches do not depend on each other and you want a faster run |
+| Survive restarts | A run takes long or must not be lost when the server restarts |
+| Time limit | A run must not hang |
+
+With *Survive restarts*, a webhook's \`body\` is plain text; use \`body_json\` for parsed JSON.
+
+## When a run fails
+
+Open **Runs → History → Details**. You see each step, its duration and error. *Show on canvas* puts the step outputs on the canvas, and *Run again* opens the run panel with the same inputs.
+
+Inputs and outputs are kept for 7 days, and only while request bodies are captured for traces. Passwords, tokens and API keys are replaced with \`***\`.
+
+## Schedules
+
+If a scheduled run is still going at the next time, that time is skipped and noted in the run's log. You can allow overlap on the schedule.
+`),
   builtin('free-tiers', 'Personal free-tier setup', 'Connect your own accounts without pooling other users’ credentials', 'KeyRound', `
 ## Connect your own free-tier accounts
 

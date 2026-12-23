@@ -1,16 +1,16 @@
 <script lang="ts">
-  import { tick, untrack, onDestroy } from 'svelte';
+  import { tick, untrack, onDestroy, onMount } from 'svelte';
   import { push } from 'svelte-spa-router';
   import { storeNavbar } from '@/lib/store/store.svelte';
   import { addToast } from '@/lib/store/toast.svelte';
-  import { listWorkflows, getWorkflow, updateWorkflow, runWorkflowStream, listWorkflowVersions, getWorkflowVersion, setActiveVersion, type Workflow, type WorkflowVersion, type WorkflowNode, type WorkflowEdge } from '@/lib/api/workflows';
+  import { type WorkflowGraph, listWorkflows, getWorkflow, updateWorkflow, runWorkflowStream, listWorkflowVersions, getWorkflowVersion, setActiveVersion, type Workflow, type WorkflowVersion, type WorkflowNode, type WorkflowEdge, type WorkflowRunRecord, type WorkflowSettings } from '@/lib/api/workflows';
   import { workflowRun, clearRunState, handleStreamEvent, getNodeStatuses } from '@/lib/store/workflow-run.svelte';
   import { cloneWorkflowNodeData, createDefaultWorkflowNodeData, getWorkflowNodeDimensions, getWorkflowNodeDefinition, isWorkflowNodeType, validateWorkflowNodeDefinitions, type WorkflowNodeType } from '@/lib/workflow/node-definitions';
   import { listProviders, type ProviderRecord } from '@/lib/api/providers';
   import { listSkills, type Skill } from '@/lib/api/skills';
   import { listNodeConfigs, type NodeConfig } from '@/lib/api/node-configs';
   import { Canvas, Controls, Minimap, GroupNode, type FlowNode, type FlowEdge, type FlowState, type NodeTypes } from 'kaykay';
-  import { ArrowLeft, Save, Play, Plus, X, Bot, History, Check, Clock, Undo2, Redo2 } from 'lucide-svelte';
+  import { ArrowLeft, Save, Play, Plus, X, Bot, History, Check, Clock, Undo2, Redo2, Settings2, Upload } from 'lucide-svelte';
   import ChatPanel from '@/lib/components/workflow/ChatPanel.svelte';
   import NodePalette from '@/lib/components/workflow/NodePalette.svelte';
   import NodeDetailsModal from '@/lib/components/workflow/NodeDetailsModal.svelte';
@@ -25,13 +25,18 @@
   import GateProps from '@/lib/components/workflow/GateProps.svelte';
   import SavedWorkflowRuns from '@/lib/components/workflow/SavedWorkflowRuns.svelte';
   import { switchOutputPorts } from '@/lib/workflow/data-operations';
-  import { canvasInputHandle, storedInputHandle } from '@/lib/workflow/ports';
+  import { canvasInputHandle, canvasOutputHandle, storedInputHandle } from '@/lib/workflow/ports';
   import { findNodePlacement } from '@/lib/workflow/node-placement';
   import { findSnapTarget, describeConnectionRejection } from '@/lib/workflow/connection-snap';
   import { setWorkflowNodeActions } from '@/lib/workflow/node-actions';
   import { loadCollapsedNodes, saveCollapsedNodes } from '@/lib/workflow/collapsed-nodes';
   import EdgeRunLabels from '@/lib/components/workflow/EdgeRunLabels.svelte';
   import { buildTestRunOptions, pinNodeOutput, type PinnedNode } from '@/lib/workflow/test-runs';
+  import { guardLeaving } from '@/lib/helper/leave-guard';
+  import { recordedNodeStates, rerunInputs } from '@/lib/workflow/recorded-run';
+  import WorkflowSettingsDialog from '@/lib/components/workflow/WorkflowSettingsDialog.svelte';
+  import CollectNode from '@/lib/components/workflow/CollectNode.svelte';
+  import CollectProps from '@/lib/components/workflow/CollectProps.svelte';
   import '@/style/workflow.css';
 
   import InputNode from '@/lib/components/workflow/InputNode.svelte';
@@ -103,6 +108,7 @@
     http_request: HttpRequestProps,
     conditional: ConditionalProps,
     loop: LoopProps,
+    collect: CollectProps,
     script: ScriptProps,
     exec: ExecProps,
     skill_config: SkillConfigProps,
@@ -143,6 +149,7 @@
     http_request: HttpRequestNode,
     conditional: ConditionalNode,
     loop: LoopNode,
+    collect: CollectNode,
     script: ScriptNode,
     exec: ExecNode,
     skill_config: SkillConfigNode,
@@ -319,12 +326,12 @@
       id: e.id,
       source: e.source,
       target: e.target,
-      source_handle: e.source_handle,
+      source_handle: canvasOutputHandle(nodes.find(node => node.id === e.source)?.type ?? '', e.source_handle),
       target_handle: canvasInputHandle(nodes.find(node => node.id === e.target)?.type ?? '', e.target_handle),
     }));
   }
 
-  function flowToGraph(flow: FlowState): { nodes: WorkflowNode[]; edges: WorkflowEdge[] } {
+  function flowToGraph(flow: FlowState): WorkflowGraph {
     const json = flow.toJSON();
     const nodes: WorkflowNode[] = json.nodes.map((n: FlowNode) => {
       const { node_number, ...data } = (n.data || {}) as Record<string, any>;
@@ -347,8 +354,35 @@
       source_handle: e.source_handle,
       target_handle: storedInputHandle(flow.getNode(e.target)?.type ?? '', e.target_handle),
     }));
-    return { nodes, edges };
+    return { nodes, edges, ...(settings && Object.keys(settings).length > 0 && { settings: { ...settings } }) };
   }
+
+  // ─── Unsaved changes ───
+
+  let settings = $state<WorkflowSettings>({});
+  let showSettings = $state(false);
+  let conflict = $state(false);
+  // Compared against what the canvas produced right after loading or saving,
+  // because Kaykay fills in values the stored graph does not carry.
+  let savedSnapshot = $state('');
+  let shownRun = $state<WorkflowRunRecord | null>(null);
+
+  function editorSnapshot(): string {
+    if (!canvasRef || !workflow) return '';
+    return stableStringify({ name: workflow.name, description: workflow.description, graph: flowToGraph(canvasRef.getFlow()) });
+  }
+  let currentSnapshot = $derived(viewingVersion == null && flow ? editorSnapshot() : savedSnapshot);
+  let dirty = $derived(savedSnapshot !== '' && (currentSnapshot !== savedSnapshot || (viewingVersion == null && hasNodeEdits())));
+  let unpublished = $derived(workflow?.latest_version != null && workflow.active_version != null && workflow.latest_version !== workflow.active_version);
+
+  $effect(() => {
+    if (flow && workflow && !loading && savedSnapshot === '') {
+      // After Kaykay's first layout frame, which measures the steps.
+      requestAnimationFrame(() => requestAnimationFrame(() => { if (savedSnapshot === '') savedSnapshot = editorSnapshot(); }));
+    }
+  });
+
+  onMount(() => guardLeaving(() => dirty && 'This workflow has unsaved changes. Leave without saving?'));
 
   function stableStringify(value: any): string {
     if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -369,6 +403,9 @@
     try {
       workflow = await getWorkflow(params.id);
       storeNavbar.title = `Workflow: ${workflow.name}`;
+      settings = { ...workflow.graph.settings };
+      savedSnapshot = '';
+      conflict = false;
       // Initialize nodeCounter from the max existing node_number so new nodes
       // get the next sequential number without collisions.
       const maxNum = workflow.graph.nodes.reduce(
@@ -436,6 +473,7 @@
 
   async function loadVersionToCanvas(version: number) {
     if (!workflow || !canvasRef) return;
+    if (dirty && !confirm('This workflow has unsaved changes. Open the other version and lose them?')) return;
     try {
       const v = await getWorkflowVersion(workflow.id, version);
       const flow = canvasRef.getFlow();
@@ -450,6 +488,8 @@
       pinnedNodes = {};
       runTargetNodeId = null;
       viewingVersion = version;
+      settings = { ...v.graph.settings };
+      shownRun = null;
       addToast(`Loaded version ${version}`, 'info');
     } catch (e: any) {
       addToast(e?.response?.data?.message || 'Failed to load version', 'alert');
@@ -462,6 +502,10 @@
     flow.fromJSON({ nodes: toFlowNodes(workflow.graph.nodes), edges: toFlowEdges(workflow.graph.edges) });
     closePropertyEditor();
     viewingVersion = null;
+    settings = { ...workflow.graph.settings };
+    shownRun = null;
+    // Reloading the canvas is not an edit.
+    savedSnapshot = '';
     clearRunState();
     pinnedNodes = {};
     runTargetNodeId = null;
@@ -474,8 +518,10 @@
     try {
       await setActiveVersion(workflow.id, version);
       workflow.active_version = version;
+      // Activating changes updated_at, which the next save is checked against.
+      workflow.updated_at = (await getWorkflow(workflow.id)).updated_at;
       await loadVersions();
-      addToast(`Version ${version} set as active`, 'info');
+      addToast(`Version ${version} is now live`, 'info');
     } catch (e: any) {
       addToast(e?.response?.data?.message || 'Failed to set active version', 'alert');
     } finally {
@@ -485,27 +531,55 @@
 
   // ─── Save ───
 
-  async function handleSave() {
-    if (!workflow || !canvasRef || viewingVersion != null || saving) return;
+  /** Stores the canvas. Edits made while the request runs stay unsaved. */
+  async function saveCurrent(force = false) {
+    if (!workflow || !canvasRef) return;
+    const graph = flowToGraph(canvasRef.getFlow());
+    const { name, description } = workflow;
+    const snapshot = stableStringify({ name, description, graph });
+    try {
+      const saved = await updateWorkflow(workflow.id, { name, description, graph, ...(!force && { expected_updated_at: workflow.updated_at }) });
+      // Only the record moves on; replacing the graph would reload the canvas.
+      workflow.updated_at = saved.updated_at;
+      workflow.active_version = saved.active_version;
+      workflow.latest_version = saved.latest_version ?? workflow.latest_version;
+      workflow.graph = saved.graph;
+      savedSnapshot = snapshot;
+      conflict = false;
+    } catch (e: any) {
+      if (e?.response?.status === 409 && /after you opened it/.test(e.response.data?.message ?? '')) conflict = true;
+      throw e;
+    }
+  }
+
+  async function handleSave(force = false): Promise<boolean> {
+    if (!workflow || !canvasRef || viewingVersion != null || saving) return false;
     saving = true;
     try {
-      if (hasNodeEdits() && !applyNodeData()) return;
-      const flow = canvasRef.getFlow();
-      const graph = flowToGraph(flow);
-      workflow = await updateWorkflow(workflow.id, {
-        name: workflow.name,
-        description: workflow.description,
-        graph,
-      });
-      viewingVersion = null;
-      addToast('Workflow saved', 'info');
+      if (hasNodeEdits() && !applyNodeData()) return false;
+      await saveCurrent(force);
+      addToast(unpublished ? `Saved as v${workflow.latest_version}. Triggers still run v${workflow.active_version} until you publish.` : 'Workflow saved', 'info');
       // Reload version list in background
       loadVersions();
+      return true;
     } catch (e: any) {
-      addToast(e?.response?.data?.message || 'Failed to save workflow', 'alert');
+      if (!conflict) addToast(e?.response?.data?.message || 'Failed to save workflow', 'alert');
+      return false;
     } finally {
       saving = false;
     }
+  }
+
+  async function publish() {
+    if (!workflow || settingActive) return;
+    if (dirty && !(await handleSave())) return;
+    if (workflow.latest_version != null) await handleSetActiveVersion(workflow.latest_version);
+  }
+
+  function reloadWorkflow() {
+    if (!confirm('Load the saved workflow and lose your changes?')) return;
+    closePropertyEditor();
+    loadWorkflow().then(() => loadVersions());
   }
 
   // ─── Run ───
@@ -517,6 +591,7 @@
     runResult = null;
     runError = null;
     clearRunState();
+    shownRun = null;
 
     try {
       const target = runTargetNodeId;
@@ -524,13 +599,7 @@
       // Save first
       if (canvasRef && viewingVersion == null) {
         if (hasNodeEdits() && !applyNodeData()) throw new Error('Node changes could not be applied. Check the failure output connections.');
-        const flow = canvasRef.getFlow();
-        const graph = flowToGraph(flow);
-        workflow = await updateWorkflow(workflow.id, {
-          name: workflow.name,
-          description: workflow.description,
-          graph,
-        });
+        if (dirty) { await saveCurrent(); loadVersions(); }
       }
       if (generation !== runGeneration) return;
       const inputs = runUseForm
@@ -554,7 +623,7 @@
             showSavedRuns = true;
             showRunPanel = false;
             savedRunsRefresh++;
-            addToast('Workflow queued. Follow its progress under Runs → Saved.', 'info');
+            addToast('Workflow queued. Follow its progress under Runs → Durable.', 'info');
             return;
           }
           handleStreamEvent(event);
@@ -624,6 +693,30 @@
     const next = { ...pinnedNodes };
     delete next[id];
     pinnedNodes = next;
+  }
+
+  function showRecordedRun(run: WorkflowRunRecord) {
+    if (running) return;
+    clearRunState();
+    Object.assign(workflowRun.nodeRunStates, recordedNodeStates(run));
+    shownRun = run;
+  }
+
+  function rerun(run: WorkflowRunRecord) {
+    if (running) return;
+    runTargetNodeId = null;
+    runEntryNodeId = run.entry_node_ids.length === 1 && getInputNodes().some(n => n.id === run.entry_node_ids[0]) ? run.entry_node_ids[0] : '';
+    runUseForm = false;
+    runInputMode = 'json';
+    runInputsJson = JSON.stringify(rerunInputs(run), null, 2);
+    if (runInputsJson.includes('"***"')) addToast('Secrets are not kept in run history. Replace the *** values before running.', 'warn');
+    runVersion = run.version != null && versions.some(v => v.version === run.version) ? run.version : undefined;
+    showSavedRuns = false;
+    showRunPanel = true;
+  }
+
+  function stepLabel(nodeId: string): string {
+    return String(flow?.getNode(nodeId)?.data.label || nodeId);
   }
 
   // ─── Add Node ───
@@ -970,18 +1063,15 @@
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        {#if workflow.active_version != null}
-          <span class="inline-flex h-8 shrink-0 items-center gap-1 border px-2 text-[11px] font-medium leading-none {viewingVersion != null ? 'text-amber-400 bg-amber-900/20 border-amber-800' : 'text-dark-text-muted bg-dark-elevated border-dark-border'}">
-            {#if viewingVersion != null}
-              v{viewingVersion}
-              {#if viewingVersion === workflow.active_version}
-                <Check size={12} class="text-green-600" />
-              {/if}
-            {:else}
-              v{workflow.active_version}
-              <Check size={12} class="text-green-600" />
-            {/if}
-          </span>
+        {#if viewingVersion != null}
+          <span class="inline-flex h-8 shrink-0 items-center gap-1 border border-amber-800 bg-amber-900/20 px-2 text-[11px] font-medium leading-none text-amber-400">v{viewingVersion}{viewingVersion === workflow.active_version ? ' · live' : ''}</span>
+        {:else}
+          {#if dirty}<span class="inline-flex h-8 shrink-0 items-center border border-amber-800 bg-amber-900/20 px-2 text-[11px] font-medium leading-none text-amber-400">Unsaved</span>{/if}
+          {#if workflow.active_version != null}
+            <span title="The version that schedules, webhooks, agents and other workflows run" class="inline-flex h-8 shrink-0 items-center gap-1 border border-dark-border bg-dark-elevated px-2 text-[11px] font-medium leading-none text-dark-text-muted">
+              v{workflow.active_version} live <Check size={12} class="text-green-600" />
+            </span>
+          {/if}
         {/if}
         <button onclick={openPalette} disabled={viewingVersion != null} class={toolbarBtnDefault}>
           <Plus size={14} />
@@ -1009,10 +1099,20 @@
           <Bot size={14} />
           AI
         </button>
-        <button onclick={handleSave} disabled={saving || viewingVersion != null} class={toolbarBtnDefault}>
+        <button onclick={() => showSettings = true} class={toolbarBtnDefault}>
+          <Settings2 size={14} />
+          Settings
+        </button>
+        <button onclick={() => handleSave()} disabled={saving || viewingVersion != null || (!dirty && savedSnapshot !== '')} class={toolbarBtnDefault}>
           <Save size={14} />
           {saving ? 'Saving...' : 'Save'}
         </button>
+        {#if viewingVersion == null && workflow.active_version != null && (unpublished || dirty)}
+          <button onclick={publish} disabled={saving || settingActive} title="Save and make this the version that triggers run" class={toolbarBtnActive}>
+            <Upload size={14} />
+            Publish
+          </button>
+        {/if}
         <button
           onclick={() => { showSavedRuns = false; runTargetNodeId = null; showRunPanel = !showRunPanel; }}
           class={toolbarBtnPrimary}
@@ -1022,6 +1122,24 @@
         </button>
       </div>
     </div>
+
+    {#if conflict}
+      <div role="alert" class="flex flex-wrap items-center justify-between gap-2 border-b border-red-900 bg-red-950/40 px-3 py-1.5 text-xs text-red-300">
+        <span>Someone else saved this workflow after you opened it. Nothing was overwritten.</span>
+        <span class="flex gap-2">
+          <button onclick={reloadWorkflow} class="border border-red-900 px-2 py-0.5">Load theirs</button>
+          <button onclick={() => handleSave(true)} disabled={saving} class="border border-red-900 px-2 py-0.5">Save mine over it</button>
+        </span>
+      </div>
+    {:else if viewingVersion == null && unpublished}
+      <div class="border-b border-dark-border bg-dark-elevated px-3 py-1 text-xs text-dark-text-secondary">Saved as v{workflow.latest_version}, not live yet. Schedules, webhooks and agents still run v{workflow.active_version}. Publish to switch.</div>
+    {/if}
+    {#if shownRun}
+      <div class="flex items-center justify-between gap-2 border-b border-dark-border bg-dark-elevated px-3 py-1 text-xs text-dark-text-secondary">
+        <span>Showing the run of {new Date(shownRun.started_at).toLocaleString()} ({shownRun.status}{shownRun.version != null ? `, v${shownRun.version}` : ''}). Open a step to see its output.{shownRun.version != null && shownRun.version !== (viewingVersion ?? workflow.latest_version) ? ' The steps on the canvas may differ from that version.' : ''}</span>
+        <button onclick={() => { clearRunState(); shownRun = null; }} class="shrink-0 underline">Clear</button>
+      </div>
+    {/if}
 
     <!-- Version viewing banner -->
     {#if viewingVersion != null}
@@ -1136,7 +1254,7 @@
                       {#if isActive}
                         <span class="flex items-center gap-0.5 px-1 py-0 text-[9px] font-medium text-green-400 bg-green-900/30 border border-green-800">
                           <Check size={8} />
-                          active
+                          live
                         </span>
                       {/if}
                     </div>
@@ -1146,9 +1264,9 @@
                           onclick={() => handleSetActiveVersion(v.version)}
                           disabled={settingActive}
                           class="px-1.5 py-0.5 text-[10px] text-dark-text-muted hover:text-green-400 hover:bg-green-900/30 disabled:opacity-50"
-                          title="Set as active version"
+                          title="Make this the version that triggers run"
                         >
-                          Set active
+                          Publish
                         </button>
                       {/if}
                       {#if !isViewing}
@@ -1265,7 +1383,7 @@
       {/if}
 
       <!-- Run Panel -->
-      {#if showSavedRuns}<SavedWorkflowRuns workflowId={workflow.id} refreshKey={savedRunsRefresh} initialTab={runsTab} onclose={() => showSavedRuns = false} onselectnode={(nodeId) => { const flow = canvasRef?.getFlow(); if (flow?.getNode(nodeId)) { flow.selectNode(nodeId); selectNodeForEditor(nodeId); } else addToast(`Step ${nodeId} is not in this version of the workflow.`, 'info'); }} />{/if}
+      {#if showSavedRuns}<SavedWorkflowRuns workflowId={workflow.id} refreshKey={savedRunsRefresh} initialTab={runsTab} {stepLabel} onopenrun={showRecordedRun} onrerun={rerun} onclose={() => showSavedRuns = false} onselectnode={(nodeId) => { const flow = canvasRef?.getFlow(); if (flow?.getNode(nodeId)) { flow.selectNode(nodeId); selectNodeForEditor(nodeId); } else addToast(`Step ${nodeId} is not in this version of the workflow.`, 'info'); }} />{/if}
       {#if showRunPanel}
         <div class="absolute inset-y-0 right-0 z-30 w-80 max-w-full bg-dark-surface border-l border-dark-border shrink-0 overflow-y-auto xl:static">
           <div class="flex items-center justify-between px-3 py-2 border-b border-dark-border">
@@ -1302,13 +1420,13 @@
                   bind:value={runVersion}
                   class="mt-0.5 w-full px-2 py-1 text-xs border border-dark-border-subtle focus:outline-none focus:ring-1 focus:ring-dark-border-subtle bg-dark-elevated text-dark-text"
                 >
-                  <option value={undefined}>Latest (save first)</option>
+                  <option value={undefined}>Current canvas</option>
                   {#each versions as v}
                     <option value={v.version}>v{v.version}{workflow.active_version === v.version ? ' (active)' : ''}</option>
                   {/each}
                 </select>
                 <div class="mt-0.5 text-[10px] text-dark-text-faint">
-                  {runVersion !== undefined ? `Run version ${runVersion}` : 'Saves then runs latest graph'}
+                  {runVersion !== undefined ? `Run version ${runVersion}` : 'Saves your changes, then runs them'}
                 </div>
               </div>
             {/if}
@@ -1350,6 +1468,10 @@
       {/if}
     </div>
   </div>
+{/if}
+
+{#if showSettings}
+  <WorkflowSettingsDialog {settings} readonly={viewingVersion != null} onclose={() => showSettings = false} onapply={next => { settings = next; showSettings = false; }} />
 {/if}
 
 {#snippet runInputsFields(idPrefix: string)}

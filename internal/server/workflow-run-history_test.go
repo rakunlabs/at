@@ -49,6 +49,10 @@ func TestWorkflowRunHistoryRecordsBackgroundRuns(t *testing.T) {
 	api.POST("/v1/workflows/run/{id}", f.s.RunWorkflowAPI)
 	api.POST("/v1/workflows/run-stream/{id}", f.s.RunWorkflowStreamAPI)
 	api.GET("/v1/workflows/{id}/runs", f.s.ListWorkflowRunsAPI)
+	api.GET("/v1/workflows/{id}/runs/{run}", f.s.GetWorkflowRunAPI)
+	api.GET("/v1/workflows/{id}", f.s.GetWorkflowAPI)
+	api.PUT("/v1/workflows/{id}", f.s.UpdateWorkflowAPI)
+	api.PUT("/v1/workflows/{id}/active-version", f.s.SetActiveVersionAPI)
 	cookie := nativeauthtest.LoginCookie(t, mux, "machine-admin")
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -128,6 +132,99 @@ func TestWorkflowRunHistoryRecordsBackgroundRuns(t *testing.T) {
 		}
 		if runs := listRuns(id); len(runs) != 0 {
 			t.Fatalf("stream run recorded: %+v", runs)
+		}
+	})
+
+	t.Run("unknown entry step leaves no run behind", func(t *testing.T) {
+		id := create(okGraph)
+		if w := call(http.MethodPost, "/workflows/run/"+id, `{"entry_node_ids":["nope"]}`); w.Code != http.StatusBadRequest {
+			t.Fatalf("run: %d %s", w.Code, w.Body.String())
+		}
+		f.s.activeRuns.Range(func(_, value any) bool {
+			if value.(*activeRun).WorkflowID == id {
+				t.Fatal("refused run stays active")
+			}
+			return true
+		})
+	})
+
+	t.Run("details keep content only while bodies are captured", func(t *testing.T) {
+		for _, capture := range []bool{true, false} {
+			f.s.llmCallStore = f.store
+			f.s.llmAudit.enabled.Store(capture)
+			f.s.llmAudit.checkedAt.Store(time.Now().Add(time.Hour).UnixNano())
+			f.s.llmAudit.inited.Store(true)
+			id := create(okGraph)
+			if w := call(http.MethodPost, "/workflows/run/"+id, `{"inputs":{"x":"value","password":"hunter2"}}`); w.Code != http.StatusAccepted {
+				t.Fatalf("run: %d %s", w.Code, w.Body.String())
+			}
+			run := waitTerminal(id)
+			if run.Steps != nil || run.Data != nil {
+				t.Fatalf("list carries details: %+v", run)
+			}
+			w := call(http.MethodGet, "/workflows/"+id+"/runs/"+run.ID, "")
+			var detail service.WorkflowRun
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &detail) != nil {
+				t.Fatalf("detail: %d %s", w.Code, w.Body.String())
+			}
+			if len(detail.Steps) != 2 || detail.Steps[0].NodeID != "in" || len(detail.EntryNodeIDs) != 1 || detail.EntryNodeIDs[0] != "in" {
+				t.Fatalf("steps = %+v entries = %v", detail.Steps, detail.EntryNodeIDs)
+			}
+			if strings.Contains(w.Body.String(), "hunter2") {
+				t.Fatal("password kept in history")
+			}
+			if capture != strings.Contains(w.Body.String(), `"x":"value"`) {
+				t.Fatalf("capture=%v body=%s", capture, w.Body.String())
+			}
+			other := create(okGraph)
+			if w := call(http.MethodGet, "/workflows/"+other+"/runs/"+run.ID, ""); w.Code != http.StatusNotFound {
+				t.Fatalf("run read through another workflow: %d", w.Code)
+			}
+		}
+		f.s.llmCallStore = nil
+	})
+
+	t.Run("saving detects conflicts and publishing keeps the draft", func(t *testing.T) {
+		id := create(okGraph)
+		get := func() service.Workflow {
+			t.Helper()
+			var wf service.Workflow
+			if w := call(http.MethodGet, "/workflows/"+id, ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &wf) != nil {
+				t.Fatalf("get: %d %s", w.Code, w.Body.String())
+			}
+			return wf
+		}
+		save := func(description, expected string) *httptest.ResponseRecorder {
+			return call(http.MethodPut, "/workflows/"+id, `{"name":"wf-`+id+`","description":"`+description+`","graph":`+okGraph+`,"expected_updated_at":"`+expected+`"}`)
+		}
+		saved := func(w *httptest.ResponseRecorder) service.Workflow {
+			t.Helper()
+			var wf service.Workflow
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &wf) != nil {
+				t.Fatalf("save: %d %s", w.Code, w.Body.String())
+			}
+			return wf
+		}
+		opened := get()
+		first := saved(save("one", opened.UpdatedAt))
+		if first.ActiveVersion == nil || *first.ActiveVersion != 1 || first.UpdatedAt != get().UpdatedAt {
+			t.Fatalf("first save = %+v", first)
+		}
+		if w := save("stale", opened.UpdatedAt); w.Code != http.StatusConflict {
+			t.Fatalf("stale save: %d %s", w.Code, w.Body.String())
+		}
+		if same := saved(save("one", first.UpdatedAt)); *same.LatestVersion != 1 {
+			t.Fatalf("unchanged save made version %d", *same.LatestVersion)
+		}
+		second := saved(save("two", ""))
+		if *second.LatestVersion != 2 || *second.ActiveVersion != 1 {
+			t.Fatalf("second save = %+v", second)
+		}
+		if w := call(http.MethodPut, "/workflows/"+id+"/active-version", `{"version":1}`); w.Code != 200 {
+			t.Fatalf("activate: %d", w.Code)
+		}
+		if got := get(); got.Description != "two" || *got.LatestVersion != 2 {
+			t.Fatalf("activating an old version replaced the draft: %+v", got)
 		}
 	})
 

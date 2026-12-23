@@ -35,7 +35,15 @@ type workflowRunRow struct {
 	StartedAt      time.Time  `db:"started_at"`
 	HeartbeatAt    time.Time  `db:"heartbeat_at"`
 	FinishedAt     *time.Time `db:"finished_at"`
+	Version        *int       `db:"version"`
+	EntryNodeIDs   []byte     `db:"entry_node_ids"`
+	TraceID        string     `db:"trace_id"`
+	Steps          string     `db:"steps"`
+	Data           string     `db:"data"`
 }
+
+// workflowRunListColumns leaves out steps and data, which can be large.
+var workflowRunListColumns = []any{"id", "workspace_id", "workflow_id", "owner_user_id", "source", "trigger_id", "status", "error", "failed_node_id", "failed_node_type", "handled_errors", "started_at", "heartbeat_at", "finished_at", "version", "entry_node_ids", "trace_id"}
 
 func workflowRunRecord(row workflowRunRow) (service.WorkflowRun, error) {
 	run := service.WorkflowRun{
@@ -44,6 +52,22 @@ func workflowRunRecord(row workflowRunRow) (service.WorkflowRun, error) {
 		FailedNodeID: row.FailedNodeID, FailedNodeType: row.FailedNodeType,
 		StartedAt: row.StartedAt, FinishedAt: row.FinishedAt,
 		HandledErrors: []service.WorkflowRunHandledError{},
+		Version:       row.Version, EntryNodeIDs: []string{}, TraceID: row.TraceID,
+	}
+	if len(row.EntryNodeIDs) > 0 {
+		if err := json.Unmarshal(row.EntryNodeIDs, &run.EntryNodeIDs); err != nil {
+			return run, fmt.Errorf("decode workflow run entries: %w", err)
+		}
+	}
+	if row.Steps != "" {
+		if err := json.Unmarshal([]byte(row.Steps), &run.Steps); err != nil {
+			return run, fmt.Errorf("decode workflow run steps: %w", err)
+		}
+	}
+	if row.Data != "" {
+		if err := json.Unmarshal([]byte(row.Data), &run.Data); err != nil {
+			return run, fmt.Errorf("decode workflow run data: %w", err)
+		}
 	}
 	if len(row.HandledErrors) > 0 {
 		if err := json.Unmarshal(row.HandledErrors, &run.HandledErrors); err != nil {
@@ -80,12 +104,24 @@ func (p *Postgres) StartWorkflowRun(ctx context.Context, run service.WorkflowRun
 	default:
 		return fmt.Errorf("invalid workflow run source %q", run.Source)
 	}
+	entries, err := json.Marshal(run.EntryNodeIDs)
+	if err != nil {
+		return fmt.Errorf("encode run entries: %w", err)
+	}
+	if run.EntryNodeIDs == nil {
+		entries = []byte("[]")
+	}
+	version := goqu.L("NULL::integer")
+	if run.Version != nil {
+		version = goqu.L("?::integer", *run.Version)
+	}
 	owned := p.goqu.From(p.tableWorkflows).Select(
 		goqu.V(run.ID), goqu.C("workspace_id"), goqu.C("id"), goqu.V(run.OwnerUserID),
 		goqu.V(run.Source), goqu.V(run.TriggerID), goqu.V(service.WorkflowRunRunning),
+		version, goqu.L("?::jsonb", string(entries)),
 	).Where(goqu.Ex{"id": run.WorkflowID, "workspace_id": run.WorkspaceID, "owner_user_id": []string{"", run.OwnerUserID}})
 	res, err := p.goqu.Insert(p.executionTable("workflow_runs")).
-		Cols("id", "workspace_id", "workflow_id", "owner_user_id", "source", "trigger_id", "status").
+		Cols("id", "workspace_id", "workflow_id", "owner_user_id", "source", "trigger_id", "status", "version", "entry_node_ids").
 		FromQuery(owned).Executor().ExecContext(ctx)
 	if err != nil {
 		return fmt.Errorf("start workflow run: %w", err)
@@ -122,7 +158,25 @@ func (p *Postgres) FinishWorkflowRun(ctx context.Context, id string, finish serv
 	if err != nil {
 		return fmt.Errorf("encode handled errors: %w", err)
 	}
+	steps, data := "", ""
+	if len(finish.Steps) > 0 {
+		b, err := json.Marshal(finish.Steps)
+		if err != nil {
+			return fmt.Errorf("encode run steps: %w", err)
+		}
+		steps = string(b)
+	}
+	if finish.Data != nil {
+		b, err := json.Marshal(finish.Data)
+		if err != nil {
+			return fmt.Errorf("encode run data: %w", err)
+		}
+		data = string(b)
+	}
 	_, err = p.goqu.Update(p.executionTable("workflow_runs")).Set(goqu.Record{
+		"trace_id":         finish.TraceID,
+		"steps":            steps,
+		"data":             data,
 		"status":           finish.Status,
 		"error":            truncateUTF8(finish.Error, workflowRunErrorMaxBytes),
 		"failed_node_id":   finish.FailedNodeID,
@@ -177,7 +231,7 @@ func (p *Postgres) ListWorkflowRuns(ctx context.Context, q service.WorkflowRunQu
 		limit = 50
 	}
 	var rows []workflowRunRow
-	err = p.goqu.From(p.executionTable("workflow_runs")).Where(where...).
+	err = p.goqu.From(p.executionTable("workflow_runs")).Select(workflowRunListColumns...).Where(where...).
 		Order(goqu.C("started_at").Desc(), goqu.C("id").Desc()).Limit(uint(limit)).
 		ScanStructsContext(ctx, &rows)
 	if err != nil {
@@ -192,6 +246,29 @@ func (p *Postgres) ListWorkflowRuns(ctx context.Context, q service.WorkflowRunQu
 		runs = append(runs, run)
 	}
 	return runs, nil
+}
+
+// GetWorkflowRun returns one run, with its steps and data, under the same
+// visibility rule as ListWorkflowRuns.
+func (p *Postgres) GetWorkflowRun(ctx context.Context, workflowID, id string) (*service.WorkflowRun, error) {
+	scope, err := p.workflowRunScope(ctx, workflowID)
+	if err != nil {
+		return nil, err
+	}
+	var row workflowRunRow
+	found, err := p.goqu.From(p.executionTable("workflow_runs")).Select(append(workflowRunListColumns[:len(workflowRunListColumns):len(workflowRunListColumns)], "steps", "data")...).
+		Where(scope, goqu.C("id").Eq(id)).ScanStructContext(ctx, &row)
+	if err != nil {
+		return nil, fmt.Errorf("get workflow run: %w", err)
+	}
+	if !found {
+		return nil, nil
+	}
+	run, err := workflowRunRecord(row)
+	if err != nil {
+		return nil, err
+	}
+	return &run, nil
 }
 
 func (p *Postgres) workflowRunScope(ctx context.Context, workflowID string) (exp.Expression, error) {
@@ -235,6 +312,13 @@ func (p *Postgres) SweepWorkflowRuns(ctx context.Context, staleAfter, keepComple
 		return 0, 0, fmt.Errorf("interrupt stale workflow runs: %w", err)
 	}
 	interrupted, _ := res.RowsAffected()
+
+	// Run content is kept as long as completed runs; failed runs keep their
+	// steps and errors longer.
+	withData := p.goqu.From(table).Select("id").Where(goqu.C("data").Neq(""), goqu.L("finished_at < clock_timestamp() - make_interval(secs => ?)", seconds(keepCompleted))).Limit(5000)
+	if _, err := p.goqu.Update(table).Set(goqu.Record{"data": ""}).Where(goqu.C("id").In(withData)).Executor().ExecContext(ctx); err != nil {
+		return interrupted, 0, fmt.Errorf("expire workflow run data: %w", err)
+	}
 
 	expired := p.goqu.From(table).Select("id").Where(goqu.Or(
 		goqu.And(goqu.C("status").Eq(service.WorkflowRunCompleted), goqu.L("finished_at < clock_timestamp() - make_interval(secs => ?)", seconds(keepCompleted))),

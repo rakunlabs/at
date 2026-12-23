@@ -231,6 +231,13 @@ func (s *Server) execWorkflowUpdate(ctx context.Context, args map[string]any) (s
 		if _, err := prepareAgentWorkflowGraph(&graph, layout); err != nil {
 			return "", err
 		}
+		if graph.Settings == nil {
+			// A caller that does not know about run settings keeps them.
+			graph.Settings = existing.Graph.Settings
+		}
+		if err := graph.Settings.Validate(); err != nil {
+			return "", err
+		}
 		req.Graph = graph
 	}
 	req.UpdatedBy = "agent"
@@ -335,15 +342,6 @@ func (s *Server) execWorkflowActivate(ctx context.Context, args map[string]any) 
 		return "", fmt.Errorf("set active workflow version: %w", err)
 	}
 
-	if _, err := s.workflowStore.UpdateWorkflow(ctx, id, service.Workflow{
-		Name:        ver.Name,
-		Description: ver.Description,
-		Graph:       ver.Graph,
-		UpdatedBy:   "agent",
-	}); err != nil {
-		return "", fmt.Errorf("sync workflow with active version: %w", err)
-	}
-
 	if s.scheduler != nil {
 		if err := s.scheduler.Reload(); err != nil {
 			return "", fmt.Errorf("reload scheduler: %w", err)
@@ -434,13 +432,9 @@ func (s *Server) execWorkflowRun(ctx context.Context, args map[string]any) (stri
 		return "", fmt.Errorf("workflow %q not found", id)
 	}
 
-	// Use active version graph if available.
-	graphToRun := wf.Graph
-	if wf.ActiveVersion != nil && s.workflowVersionStore != nil {
-		ver, err := s.workflowVersionStore.GetWorkflowVersion(ctx, id, *wf.ActiveVersion)
-		if err == nil && ver != nil {
-			graphToRun = ver.Graph
-		}
+	graphToRun, version, err := workflow.PublishedGraph(ctx, s.workflowVersionStore, wf)
+	if err != nil {
+		return "", err
 	}
 
 	inputs, err := workflowToolInputs(args["inputs"])
@@ -471,7 +465,7 @@ func (s *Server) execWorkflowRun(ctx context.Context, args map[string]any) (stri
 		}
 	}
 
-	if workflow.HasDurableWait(graphToRun, entryNodeIDs) {
+	if workflow.RunsDurable(graphToRun, entryNodeIDs, syncMode && hasOutputNode) {
 		job, err := s.enqueueDurableWorkflow(ctx, id, graphToRun, inputs, entryNodeIDs, "api")
 		if err != nil {
 			return "", fmt.Errorf("queue durable workflow: %w", err)
@@ -498,7 +492,7 @@ func (s *Server) execWorkflowRun(ctx context.Context, args map[string]any) (stri
 	runID, runCtx, cleanup := s.registerRun(context.WithoutCancel(ctx), id, "tool")
 	go func() {
 		defer cleanup()
-		history := s.startRunHistory(runCtx, runID, id, "tool", "")
+		history := s.startRunHistory(runCtx, engine, workflow.RunRecord{RunID: runID, WorkflowID: id, Source: "tool", Version: version, EntryNodeIDs: entryNodeIDs, Inputs: inputs})
 		result, err := engine.Run(runCtx, graphToRun, inputs, entryNodeIDs, nil)
 		history.finish(result, err)
 		if err != nil {
@@ -1010,12 +1004,9 @@ func (s *Server) executeWorkflowTool(ctx context.Context, wf *service.Workflow, 
 	if err := service.CheckExecution(ctx, service.ExecutionAction{Kind: "resource", Name: "workflows.run", ResourceID: wf.ID}); err != nil {
 		return "", err
 	}
-	graphToRun := wf.Graph
-	if wf.ActiveVersion != nil && s.workflowVersionStore != nil {
-		ver, err := s.workflowVersionStore.GetWorkflowVersion(ctx, wf.ID, *wf.ActiveVersion)
-		if err == nil && ver != nil {
-			graphToRun = ver.Graph
-		}
+	graphToRun, _, err := workflow.PublishedGraph(ctx, s.workflowVersionStore, wf)
+	if err != nil {
+		return "", err
 	}
 
 	inputs, _ := args["inputs"].(map[string]any)
