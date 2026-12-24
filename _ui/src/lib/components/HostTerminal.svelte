@@ -4,6 +4,7 @@
   import { FitAddon } from '@xterm/addon-fit';
   import '@xterm/xterm/css/xterm.css';
   import { terminalSocketURL, type TerminalAppearance } from '@/lib/api/terminals';
+  import { attachKeyboardInset, attachTmuxScroll, attachTouchScroll } from '@/lib/helper/terminal-touch';
 
   interface Props {
     id: string;
@@ -26,6 +27,7 @@
   // keystrokes that would be discarded, and greys out the key row.
   let control = $state(true);
   let container: HTMLDivElement;
+  let frameElement: HTMLDivElement;
   let term = $state.raw<Terminal | null>(null);
   let refit: () => void = () => {};
   let send: (data: string) => void = () => {};
@@ -52,11 +54,11 @@
     { label: 'Esc', title: 'Escape', data: '\x1b' },
     { label: 'Tab', title: 'Tab', data: '\t' },
     { label: 'Ctrl', title: 'Ctrl — hold for the next key', ctrl: true },
+    { label: '^C', title: 'Ctrl+C — interrupt', data: '\x03' },
     { label: '↑', title: 'Up', cursor: 'A' },
     { label: '↓', title: 'Down', cursor: 'B' },
     { label: '←', title: 'Left', cursor: 'D' },
     { label: '→', title: 'Right', cursor: 'C' },
-    { label: '^C', title: 'Ctrl+C — interrupt', data: '\x03' },
     { label: '^D', title: 'Ctrl+D — end of input', data: '\x04' },
     { label: '^Z', title: 'Ctrl+Z — suspend', data: '\x1a' },
     { label: 'Home', title: 'Home', cursor: 'H' },
@@ -122,7 +124,6 @@
     // same arrow is SS3 rather than CSI; sending the wrong one prints letters.
     const data = key.cursor ? `\x1b${term?.modes.applicationCursorKeysMode ? 'O' : '['}${key.cursor}` : key.data ?? '';
     send(applyCtrl(data));
-    term?.focus();
   }
 
   const DARK = { background: '#17191c', foreground: '#e5e7eb', cursor: '#e5e7eb', selectionBackground: '#4b5563' };
@@ -175,6 +176,8 @@
     instance.loadAddon(fit);
     instance.open(container);
     instance.textarea?.setAttribute('aria-label', 'Host terminal input');
+    const detachTouch = attachTouchScroll(instance, container);
+    const detachInset = attachKeyboardInset(frameElement);
     const ws = new WebSocket(socketUrl || terminalSocketURL(id));
     ws.binaryType = 'arraybuffer';
     onstatus('connecting', 'Connecting to host…');
@@ -207,6 +210,7 @@
       for (let offset = 0; offset < data.length; offset += 8192) ws.send(data.slice(offset, offset + 8192));
     }
     send = write;
+    if (persistentShell) attachTmuxScroll(instance, container, write);
     const input = instance.onData((value) => write(applyCtrl(value)));
     ws.onmessage = (event) => {
       if (disposed) return;
@@ -255,17 +259,22 @@
       ws.close();
       observer.disconnect();
       themeObserver.disconnect();
+      detachTouch();
+      detachInset();
       input.dispose();
       instance.dispose();
     };
   });
 </script>
 
-<div class="flex h-full min-h-0 w-full flex-col" style:background={theme.background}>
-  <div bind:this={container} class="min-h-0 w-full flex-1 overflow-hidden" aria-label="Interactive Linux terminal"></div>
+<div bind:this={frameElement} class="flex h-full min-h-0 w-full flex-col" style:background={theme.background}>
+  <!-- One finger scrolls the terminal (terminal-touch.ts); two still zoom. -->
+  <div bind:this={container} class="min-h-0 w-full flex-1 touch-pinch-zoom overflow-hidden" aria-label="Interactive Linux terminal"></div>
   {#if keyBar}
     <!-- Sits inside the terminal frame so the fit addon reserves room for it and
-    the host is told the smaller row count. -->
+    the host is told the smaller row count. Keys act on click, so swiping the
+    row sends nothing, and the press leaves focus alone: an open soft keyboard
+    stays open and a closed one stays closed. -->
     <div class="flex shrink-0 gap-1 overflow-x-auto border-t px-2 py-1.5" style:border-color={theme.selectionBackground} role="group" aria-label="Terminal keys">
       {#each keys as key (key.label)}
         <button
@@ -278,8 +287,8 @@
           title={key.title}
           aria-label={key.title}
           aria-pressed={key.ctrl ? ctrlArmed : undefined}
-          onpointerdown={(e) => { e.preventDefault(); press(key); }}
-          onclick={(e) => { if (e.detail === 0) press(key); }}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={() => press(key)}
         >{key.label}</button>
       {/each}
     </div>

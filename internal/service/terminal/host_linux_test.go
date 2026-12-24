@@ -134,6 +134,65 @@ func TestTerminalPTYReattach(t *testing.T) {
 	}
 }
 
+// The scroll keys must move tmux's history, never the shell's command history,
+// and typing must land in the shell again without leaving a mode by hand.
+func TestTerminalScrollKeys(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(t.TempDir(), "tmux.sock")
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "tmux", tmuxStartArgs(socket, "/bin/sh")...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "TERM=xterm-256color", "LANG=C.UTF-8"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("start tmux: %v %s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("tmux", "-S", socket, "kill-server").Run() })
+	a, err := attachSocket(ctx, socket, account.Username, 100, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	waitFor := func(format, want string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			out, err := exec.CommandContext(ctx, "tmux", "-S", socket, "display-message", "-p", "-t", "shell", format).CombinedOutput()
+			got := strings.TrimSpace(string(out))
+			if err == nil && got == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s = %q (%v), want %q", format, got, err, want)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	const up, down = "\x1b[57500~", "\x1b[57501~"
+	_, _ = a.File.Write([]byte("seq 1 200; printf 'filled-%s\\n' ready\n"))
+	terminalReadUntil(t, a, "filled-ready")
+	_, _ = a.File.Write([]byte(strings.Repeat(up, 5)))
+	waitFor("#{pane_in_mode} #{scroll_position}", "1 5")
+	_, _ = a.File.Write([]byte(strings.Repeat(down, 5)))
+	waitFor("#{pane_in_mode}", "0")
+	_, _ = a.File.Write([]byte(strings.Repeat(up, 5)))
+	waitFor("#{pane_in_mode} #{scroll_position}", "1 5")
+	_, _ = a.File.Write([]byte("printf 'typed-%s\\n' ready\n"))
+	terminalReadUntil(t, a, "typed-ready")
+	waitFor("#{pane_in_mode}", "0")
+	// A full-screen program without mouse support gets arrow keys instead.
+	_, _ = a.File.Write([]byte("printf '\\033[?1049h'; cat -v\n"))
+	waitFor("#{alternate_on}", "1")
+	_, _ = a.File.Write([]byte(up + down))
+	terminalReadUntil(t, a, "^[[A^[[B")
+	waitFor("#{pane_in_mode}", "0")
+}
+
 func TestTerminalInvalidIDs(t *testing.T) {
 	for _, id := range []string{"", "../../etc/passwd", "-x", "a;touch /tmp/oops", strings.Repeat("Z", 26)} {
 		if err := Start(t.Context(), id, "root"); err == nil {

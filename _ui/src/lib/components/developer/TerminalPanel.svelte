@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronDown, ChevronUp, Plus, RotateCw, TerminalSquare, X } from 'lucide-svelte';
+  import { ChevronDown, ChevronUp, Maximize2, Minimize2, Plus, RotateCw, TerminalSquare, X } from 'lucide-svelte';
   import HostTerminal from '@/lib/components/HostTerminal.svelte';
   import { developerTerminalURL } from '@/lib/api/developer-spaces';
   import type { DeveloperTerminalTab } from '@/lib/helper/developer-space';
@@ -13,13 +13,21 @@
     onreconnect: (id: string) => void;
     minimized?: boolean;
     ontoggleminimize?: () => void;
+    maximized?: boolean;
+    ontogglemaximize?: () => void;
   }
-  let { tabs, active, onselect, onclose, onnew, onreconnect, minimized = false, ontoggleminimize }: Props = $props();
+  let { tabs, active, onselect, onclose, onnew, onreconnect, minimized = false, ontoggleminimize, maximized = false, ontogglemaximize }: Props = $props();
   let statuses = $state<Record<string, { status: string; message: string }>>({});
+  // A soft keyboard has no Esc, Ctrl or arrows, which full-screen programs need.
+  const touchOnly = window.matchMedia('(pointer: coarse)').matches;
+  const maximizeLabel = $derived(maximized ? 'Exit full screen' : 'Full screen terminal');
+  const panelButton = 'shrink-0 p-1 text-dark-text-muted hover:bg-dark-elevated hover:text-dark-text pointer-coarse:p-2';
 </script>
 
-<div class="flex h-full min-h-0 flex-col bg-[#1e1e1e]">
-  <div class="flex h-8 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-dark-border bg-dark-surface px-1 text-xs">
+<div data-terminal-panel class="flex h-full min-h-0 flex-col bg-[#1e1e1e]">
+  <div class="flex h-8 shrink-0 items-center gap-0.5 border-b border-dark-border bg-dark-surface px-1 text-xs">
+    <!-- Only the tabs scroll, so many of them never push the panel controls away. -->
+    <div class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
     {#each tabs as tab, index (tab.id)}
       {@const state = statuses[tab.id]?.status}
       <div class={['group flex h-7 shrink-0 items-center gap-1 pl-2 pr-1', tab.id === active ? 'bg-dark-base text-dark-text' : 'text-dark-text-muted hover:bg-dark-elevated']}>
@@ -30,14 +38,20 @@
         <button type="button" class="p-0.5 opacity-60 hover:opacity-100" onclick={() => onclose(tab.id)} aria-label="Close terminal"><X size={12} /></button>
       </div>
     {/each}
-    <button type="button" onclick={onnew} class="ml-1 p-1 text-dark-text-muted hover:bg-dark-elevated hover:text-dark-text" title="New terminal in the current project" aria-label="New terminal"><Plus size={13} /></button>
-    <span class="flex-1"></span>
+    <button type="button" onclick={onnew} class={['ml-1', panelButton]} title="New terminal in the current project" aria-label="New terminal"><Plus size={13} /></button>
+    </div>
     {#if statuses[active] && statuses[active].status !== 'connected' && statuses[active].status !== 'connecting'}
-      <span class="truncate px-2 text-dark-text-muted">{statuses[active].message}</span>
+      <span class="max-w-[40%] truncate px-2 text-dark-text-muted" title={statuses[active].message}>{statuses[active].message}</span>
       <button type="button" onclick={() => onreconnect(active)} class="inline-flex shrink-0 items-center gap-1 px-2 py-0.5 text-dark-text-secondary hover:bg-dark-elevated"><RotateCw size={12} /> Reconnect</button>
     {/if}
-    {#if ontoggleminimize}
-      <button type="button" onclick={ontoggleminimize} class="shrink-0 p-1 text-dark-text-muted hover:bg-dark-elevated hover:text-dark-text" title={minimized ? 'Restore terminal' : 'Minimize terminal'} aria-label={minimized ? 'Restore terminal' : 'Minimize terminal'} aria-expanded={!minimized}>
+    {#if ontogglemaximize && tabs.length}
+      <!-- Keeping the press from moving focus leaves the shell ready for typing. -->
+      <button type="button" onmousedown={event => event.preventDefault()} onclick={ontogglemaximize} class={panelButton} title={touchOnly ? maximizeLabel : `${maximizeLabel} (Ctrl/Cmd + Shift + F)`} aria-label={maximizeLabel}>
+        {#if maximized}<Minimize2 size={14} />{:else}<Maximize2 size={14} />{/if}
+      </button>
+    {/if}
+    {#if ontoggleminimize && !maximized}
+      <button type="button" onclick={ontoggleminimize} class={panelButton} title={minimized ? 'Restore terminal' : 'Minimize terminal'} aria-label={minimized ? 'Restore terminal' : 'Minimize terminal'} aria-expanded={!minimized}>
         {#if minimized}<ChevronUp size={14} />{:else}<ChevronDown size={14} />{/if}
       </button>
     {/if}
@@ -46,7 +60,7 @@
     {#each tabs as tab (tab.id)}
       <div class={['absolute inset-0', tab.id === active ? '' : 'invisible']}>
         {#key tab.generation}
-          <HostTerminal id={tab.id} socketUrl={developerTerminalURL(tab.cwd)} persistentShell={false} onstatus={(status, message) => { statuses = { ...statuses, [tab.id]: { status, message } }; }} />
+          <HostTerminal id={tab.id} socketUrl={developerTerminalURL(tab.cwd)} persistentShell={false} keyBar={touchOnly} onstatus={(status, message) => { statuses = { ...statuses, [tab.id]: { status, message } }; }} />
         {/key}
       </div>
     {:else}

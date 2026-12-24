@@ -67,14 +67,16 @@ func attachSocket(ctx context.Context, socket, username string, cols, rows uint1
 	// client between read-only and read-write, so -r would make every handover a
 	// kill-and-reattach. The PTY master below is private to this process, and the
 	// caller writes only the holder's bytes into it, so a viewer's input has no
-	// path to the shell. The session also has no key bindings and no prefix
-	// (see tmuxStartArgs), leaving an attached client nothing else to drive.
+	// path to the shell. The session has no prefix and only the scroll keys of
+	// tmuxScrollArgs, leaving an attached client nothing else to drive.
 	//
 	// window-size manual keeps the window at the size the caller sets instead of
 	// letting whichever client attached last shrink it; a phone watching a
 	// desktop shell would otherwise reflow the writer's screen. Best effort: tmux
 	// before 3.1 has no such option and keeps its own sizing.
 	_ = exec.CommandContext(ctx, "tmux", "-S", socket, "set-option", "-g", "window-size", "manual").Run()
+	// Set on attach rather than at start, so shells already running get it too.
+	_ = exec.CommandContext(ctx, "tmux", append([]string{"-S", socket}, tmuxScrollArgs()...)...).Run()
 	cmd := exec.Command("tmux", "-S", socket, "attach-session", "-t", "shell")
 	cmd.Dir = u.Home
 	// Never inherit AT's database credentials, provider keys, or bootstrap env.
@@ -85,6 +87,36 @@ func attachSocket(ctx context.Context, socket, username string, cols, rows uint1
 		return nil, fmt.Errorf("attach terminal PTY: %w", err)
 	}
 	return &Attachment{File: f, cmd: cmd}, nil
+}
+
+// tmuxScrollArgs binds two private key sequences that the browser sends for the
+// wheel and for a finger swipe (_ui/src/lib/helper/terminal-touch.ts): one line
+// up or down. Only tmux knows whether a full-screen program is running (it gets
+// arrow keys) or a shell (its history scrolls); plain arrow keys would walk the
+// shell's command history. tmux's own mouse mode stays off because it would take
+// text selection away from the browser. Programs that enable the mouse are
+// unaffected: their wheel reports pass through.
+//
+// While the history is shown every other key returns to the shell and is typed
+// there, so nobody has to know copy mode exists. Best effort: tmux before 3.0
+// has no user keys, and a shell ignores the unknown sequence.
+func tmuxScrollArgs() []string {
+	const up, down = "\x1b[57500~", "\x1b[57501~"
+	args := []string{
+		"set-option", "-s", "user-keys[0]", up, ";", "set-option", "-s", "user-keys[1]", down,
+		// Fast swipes send keys back to back, which tmux would take for a paste
+		// and hand to the shell without looking at the bindings.
+		";", "set-option", "-g", "assume-paste-time", "0",
+		";", "bind-key", "-n", "User0", "if-shell", "-F", "#{alternate_on}", "send-keys Up", "copy-mode -e ; send-keys -X scroll-up",
+		";", "bind-key", "-n", "User1", "if-shell", "-F", "#{alternate_on}", "send-keys Down", "",
+	}
+	for _, table := range []string{"copy-mode", "copy-mode-vi"} {
+		args = append(args, ";", "unbind-key", "-a", "-T", table,
+			";", "bind-key", "-T", table, "User0", "send-keys", "-X", "scroll-up",
+			";", "bind-key", "-T", table, "User1", "send-keys", "-X", "scroll-down",
+			";", "bind-key", "-T", table, "Any", "send-keys -X cancel ; send-keys")
+	}
+	return args
 }
 
 func (a *Attachment) Resize(cols, rows uint16) error {

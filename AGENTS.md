@@ -268,9 +268,16 @@ a shell is never left attached but unusable.
 everyone else) and does **not** pass `-r` for watchers. tmux cannot toggle a live
 client between read-only and read-write, so `-r` would make every handover a
 kill-and-reattach under a running output pump. It is unnecessary: the PTY master
-fd is private to the AT process, the session has no prefix and no key bindings
-(`tmuxStartArgs`), and input is gated at the single point where AT writes to the
+fd is private to the AT process, the session has no prefix and only two
+scroll keys (`tmuxScrollArgs`), and input is gated at the single point where AT writes to the
 PTY. Regression: `TestTerminalSeatControl`.
+
+Scrolling: the browser sends two private sequences (`ESC[57500~` / `ESC[57501~`)
+for the wheel and for touch, bound as tmux user keys on every attach. tmux turns
+them into arrow keys for a full-screen program and into copy-mode scrolling at a
+shell; any other key leaves copy mode and is typed. Keep tmux `mouse` off: it
+would take text selection from the browser, and mouse-aware programs already get
+their wheel reports. Regression: `TestTerminalScrollKeys`.
 
 Sizing uses `window-size manual` plus `resize-window` from the holder only, so a
 phone watching a desktop shell cannot reflow it; watchers resize only their own

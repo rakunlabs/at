@@ -224,9 +224,9 @@ cannot interrupt a process, complete a path or leave an editor. Ctrl folds into
 the next character in `onData` rather than reading keydown, which mobile
 keyboards report inconsistently, and arrows respect
 `modes.applicationCursorKeysMode` (SS3 in editors, CSI otherwise). Buttons act on
-`pointerdown` with `preventDefault` so the terminal keeps focus and the soft
-keyboard stays open; the `click` handler only runs for keyboard activation
-(`detail === 0`). The row lives inside the terminal frame so the fit addon
+`click`, so swiping the row sends nothing, and `mousedown` is prevented so the
+soft keyboard keeps its state. `attachKeyboardInset` lifts the row above the iOS
+keyboard, which covers the page instead of resizing it. The row lives inside the terminal frame so the fit addon
 reserves its height and the host gets the smaller row count. The `key_bar`
 preference is `auto` (touch devices only), `on` or `off`, since one account can
 be used from both a phone and a desktop.
@@ -235,8 +235,15 @@ Full screen renders the terminal alone in a fixed overlay. Escape belongs to the
 shell (editors and pagers need it), so exit is a floating button plus
 Ctrl/Cmd+Shift+F, captured on `window` before xterm sees it. On `pointer: coarse`
 devices the button never fades — there is no hover to bring it back and no
-modifier keys on a phone keyboard, so fading it would trap the reader. The
+modifier keys on a phone keyboard, so fading it would trap the reader — and sits
+in its own row above the shell. The Developer Spaces panel has the same full
+screen mode; it restyles the mounted panel, since remounting would end the shell. The
 floating group carries the copy control too, since full screen drops the toolbar.
+
+xterm.js has no touch support: `lib/helper/terminal-touch.ts` scrolls with one
+finger (scrollback, wheel reports for mouse-aware programs, arrow keys otherwise)
+and replays program steps as wheel events. Host terminals run in tmux, so there
+wheel and touch use AT's tmux scroll keys (root AGENTS.md, "Host terminals").
 
 **Copy selection** (`HostTerminal.copySelection`) exists because Ctrl+C is the
 shell's interrupt: xterm cancels that keydown, so the browser never raises a

@@ -364,7 +364,8 @@
           <span class="flex items-center gap-1 text-dark-text-secondary" title="Other connections attached to this same shell"><Eye size={13} />{watchers} watching</span>
         {/if}
       </div>
-      <div class="flex flex-wrap items-center gap-1">
+      <!-- One scrolling row on a phone: wrapped, these took the space of the shell. -->
+      <div class="flex flex-wrap items-center gap-1 max-sm:w-full max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:*:shrink-0">
         <button class="terminal-button" title={copyHint} aria-label="Copy the selected terminal text" onclick={() => void copySelection()}><Copy size={14} />Copy selection</button>
         <button class="terminal-button" title="Rename terminal" aria-label="Rename terminal" disabled={busy} onclick={() => { renamed = active!.title; editTitle = !editTitle; }}><Pencil size={14} /></button>
         <button class="terminal-button" title="Move tab left" aria-label="Move tab left" disabled={busy || sessions[0]?.id === activeID} onclick={() => void move(-1)}><ArrowLeft size={14} /></button>
@@ -374,7 +375,7 @@
         </button>
         <button class="terminal-button" title={keyBar ? 'Hide the touch key row' : 'Show a key row for Ctrl, Esc, Tab and arrows'} aria-label={keyBar ? 'Hide the touch key row' : 'Show the touch key row'} aria-pressed={keyBar} onclick={toggleKeyBar}><Keyboard size={14} /></button>
         <button class="terminal-button" title="Font and size" aria-label="Font and size" aria-expanded={showDisplay} onclick={() => showDisplay = !showDisplay}><Type size={14} /></button>
-        <button class="terminal-button" title={touchOnly ? 'Full screen — terminal only' : 'Full screen — terminal only (Ctrl/Cmd + Shift + F)'} aria-label="Full screen, terminal only" onclick={() => setMaximized(true)}><Maximize2 size={14} /></button>
+        <button class="terminal-button max-sm:order-first" title={touchOnly ? 'Full screen — terminal only' : 'Full screen — terminal only (Ctrl/Cmd + Shift + F)'} aria-label="Full screen, terminal only" onclick={() => setMaximized(true)}><Maximize2 size={14} /></button>
         <button class="terminal-button" disabled={!target || busy} onclick={() => { generation++; status = 'connecting'; statusMessage = ''; control = true; watchers = 0; }}><RefreshCw size={14} />Reconnect</button>
         <button class="terminal-button" disabled={!target || busy} onclick={() => askAction('terminate')}><Power size={14} />End terminal</button>
       </div>
@@ -437,14 +438,15 @@
         </div>
       </div>
     {/if}
-    <div id="terminal-panel" role="tabpanel" tabindex="0" aria-labelledby={`terminal-tab-${active.id}`} class="relative min-h-40 flex-1 overflow-hidden">
+    <div id="terminal-panel" role="tabpanel" tabindex="0" aria-labelledby={`terminal-tab-${active.id}`} class={['relative min-h-40 flex-1 overflow-hidden', maximized && touchOnly && 'flex flex-col-reverse']}>
       {#if target}
         {#key `${active.id}:${generation}`}<HostTerminal bind:this={terminal} id={active.id} {appearance} {fontFamily} {fontSize} {keyBar} onstatus={(value, text) => { status = value; statusMessage = text; }} onrole={(held, others) => { control = held; watchers = others; }} />{/key}
       {:else}<div class="p-6 text-sm text-dark-text-secondary">Saved terminal: {active.title}. It will reconnect to {active.target_name}, not another host.</div>{/if}
       {#if maximized}
         <!-- Full screen drops the toolbar, so copying needs its own control here;
-        both share the fade so neither covers shell output while you work. -->
-        <div class={['absolute top-3 right-4 z-10 flex items-center gap-1.5 ', controls ? 'opacity-100' : 'pointer-events-none opacity-0']}>
+        both share the fade so neither covers shell output while you work. They
+        never fade on touch, so there they take a row above the shell instead. -->
+        <div class={touchOnly ? 'flex shrink-0 justify-end gap-1.5 border-b border-dark-border bg-dark-surface px-2 py-1' : ['absolute top-3 right-4 z-10 flex items-center gap-1.5 ', controls ? 'opacity-100' : 'pointer-events-none opacity-0']}>
           <button
             class={floatingControl}
             title={copyHint}
@@ -466,7 +468,7 @@
     <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"><TerminalSquare size={30} class="text-dark-text-muted" /><h2 class="text-base font-medium">Your host terminals, saved here</h2><p class="max-w-md text-sm text-dark-text-secondary">Choose a host and Linux user to open your first terminal. You can leave this page and return to the same running shell.</p></div>
   {/if}
   </div>
-  <footer class="shrink-0 border-t px-3 py-2 text-xs border-dark-border text-dark-text-muted">Closing this page keeps shells running. A second connection watches the same shell until it takes control. Host restarts end running processes.</footer>
+  <footer class="shrink-0 border-t max-sm:hidden px-3 py-2 text-xs border-dark-border text-dark-text-muted">Closing this page keeps shells running. A second connection watches the same shell until it takes control. Host restarts end running processes.</footer>
 </div>
 
 <dialog bind:this={actionDialog} class="m-auto w-[min(28rem,calc(100%-2rem))] border p-5 backdrop:bg-black/40 border-dark-border bg-dark-surface text-dark-text" oncancel={() => {}}>

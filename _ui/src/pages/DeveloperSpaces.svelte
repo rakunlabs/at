@@ -76,6 +76,7 @@
   let rightWidth = $state(300);
   let terminalHeight = $state(240);
   let terminalMinimized = $state(false);
+  let terminalMaximized = $state(false);
   let terminals = $state<DeveloperTerminalTab[]>([]);
   let activeTerminal = $state('');
   let projectMenu = $state(false);
@@ -968,7 +969,7 @@
   function resizeTerminal(event: PointerEvent) { const start = terminalHeight; drag(event, (_dx, dy) => { terminalHeight = clamp(start - dy, 100, Math.round(window.innerHeight * 0.75)); }); }
 
   function keydown(event: KeyboardEvent) {
-    if ((event.ctrlKey || event.metaKey) && event.key === 's' && activeTab?.kind === 'file') {
+    if ((event.ctrlKey || event.metaKey) && event.key === 's' && activeTab?.kind === 'file' && !terminalMaximized) {
       event.preventDefault();
       void saveTab(activeTab.key);
     }
@@ -990,10 +991,32 @@
     if (tab.kind === 'file') return baseName(tab.path);
     return `${baseName(tab.file)} (${tab.staged ? 'staged' : 'changes'})`;
   }
+
+  // ─── Full screen terminal ───
+
+  function toggleTerminalMaximized() {
+    terminalMaximized = !terminalMaximized;
+    if (terminalMaximized) terminalMinimized = false;
+  }
+
+  // Full screen ends with the terminal it shows, so it never returns by itself.
+  $effect(() => {
+    if (terminalMaximized && !(showTerminal && runtimeAvailable && terminals.length)) terminalMaximized = false;
+  });
+
+  // Escape belongs to the shell. The capture phase takes this chord before xterm
+  // reads it; outside the terminal it keeps its usual meaning.
+  function terminalFullScreenKey(event: KeyboardEvent) {
+    if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey || event.code !== 'KeyF') return;
+    if (!terminalMaximized && !(event.target as Element | null)?.closest?.('[data-terminal-panel]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat && terminals.length) toggleTerminalMaximized();
+  }
 </script>
 
 <svelte:head><title>AT | Developer Space</title></svelte:head>
-<svelte:window onkeydown={keydown} onclick={() => { menu = null; spaceMenu = false; }} />
+<svelte:window onkeydowncapture={terminalFullScreenKey} onkeydown={keydown} onclick={() => { menu = null; spaceMenu = false; }} />
 
 <input bind:this={uploadInput} type="file" multiple class="hidden" onchange={event => { const files = event.currentTarget.files; if (files) void uploadFiles(uploadFolder, files); event.currentTarget.value = ''; }} />
 <input bind:this={folderUploadInput} type="file" multiple webkitdirectory class="hidden" onchange={event => { const files = event.currentTarget.files; if (files) void uploadItems(uploadFolder, pickedItems(files)); event.currentTarget.value = ''; }} />
@@ -1003,18 +1026,18 @@
 {:else}
 <div class="flex h-full min-h-0 flex-col bg-dark-base text-dark-text">
   <!-- Top bar -->
-  <div class="flex h-10 shrink-0 items-center gap-2 border-b border-dark-border bg-dark-surface px-2">
-    <button type="button" onclick={() => (showLeft = !showLeft)} class={['p-1.5 hover:bg-dark-elevated', showLeft ? 'text-dark-text' : 'text-dark-text-muted']} title="Toggle side bar" aria-label="Toggle side bar" aria-pressed={showLeft}><PanelLeft size={15} /></button>
+  <div class="flex h-10 shrink-0 items-center gap-2 max-sm:gap-1 border-b border-dark-border bg-dark-surface px-2">
+    <button type="button" onclick={() => (showLeft = !showLeft)} class={['shrink-0 p-1.5 hover:bg-dark-elevated', showLeft ? 'text-dark-text' : 'text-dark-text-muted']} title="Toggle side bar" aria-label="Toggle side bar" aria-pressed={showLeft}><PanelLeft size={15} /></button>
 
     {#if space}
-      <div class="relative">
-        <button type="button" onclick={event => { event.stopPropagation(); spaceMenu = !spaceMenu; projectMenu = false; }} class="inline-flex max-w-64 items-center gap-1.5 border border-dark-border-subtle bg-dark-base px-2.5 py-1 text-xs hover:bg-dark-elevated" aria-haspopup="menu" aria-expanded={spaceMenu} title="Switch space">
+      <div class="relative min-w-0">
+        <button type="button" onclick={event => { event.stopPropagation(); spaceMenu = !spaceMenu; projectMenu = false; }} class="inline-flex w-full max-w-64 items-center gap-1.5 border border-dark-border-subtle bg-dark-base px-2.5 py-1 text-xs hover:bg-dark-elevated" aria-haspopup="menu" aria-expanded={spaceMenu} title="Switch space">
           {#if isMachine}<Monitor size={13} class={machineOnline ? 'shrink-0 text-green-400' : 'shrink-0 text-dark-text-muted'} />{:else}<Server size={13} class="shrink-0 text-dark-text-muted" />{/if}
           <span class="truncate font-medium">{space.name || 'Workspace'}</span>
           <ChevronDown size={12} class="shrink-0 text-dark-text-muted" />
         </button>
         {#if spaceMenu}
-          <div role="menu" tabindex="-1" class="absolute left-0 top-full z-30 mt-1 w-80 border border-dark-border bg-dark-surface py-1 text-xs shadow-lg" onclick={event => event.stopPropagation()} onkeydown={() => {}}>
+          <div role="menu" tabindex="-1" class="absolute left-0 top-full z-30 mt-1 w-80 max-sm:fixed max-sm:inset-x-2 max-sm:top-auto max-sm:w-auto border border-dark-border bg-dark-surface py-1 text-xs shadow-lg" onclick={event => event.stopPropagation()} onkeydown={() => {}}>
             {#each spaces as s (s.id)}
               <button type="button" role="menuitem" onclick={() => switchSpace(s.id)} class={['flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-dark-elevated', space.id === s.id ? 'font-semibold' : '']}>
                 {#if s.kind === 'machine'}<Monitor size={13} class={machines.find(m => m.id === s.machine_id)?.online ? 'text-green-400' : 'text-dark-text-muted'} />{:else}<Server size={13} class="text-dark-text-muted" />{/if}
@@ -1037,14 +1060,14 @@
       </div>
     {/if}
 
-    <div class="relative">
-      <button type="button" disabled={!runtimeAvailable} onclick={event => { event.stopPropagation(); projectMenu = !projectMenu; }} class="inline-flex max-w-72 items-center gap-1.5 border border-dark-border-subtle bg-dark-base px-2.5 py-1 text-xs hover:bg-dark-elevated disabled:opacity-50" aria-haspopup="menu" aria-expanded={projectMenu}>
+    <div class="relative min-w-0">
+      <button type="button" disabled={!runtimeAvailable} onclick={event => { event.stopPropagation(); projectMenu = !projectMenu; }} class="inline-flex w-full max-w-72 items-center gap-1.5 border border-dark-border-subtle bg-dark-base px-2.5 py-1 text-xs hover:bg-dark-elevated disabled:opacity-50" aria-haspopup="menu" aria-expanded={projectMenu}>
         <FolderGit2 size={13} class="shrink-0 text-dark-text-muted" />
         <span class="truncate font-medium">{project || 'All files'}</span>
         <ChevronDown size={12} class="shrink-0 text-dark-text-muted" />
       </button>
       {#if projectMenu && runtimeAvailable}
-        <div role="menu" tabindex="-1" class="absolute left-0 top-full z-30 mt-1 w-72 border border-dark-border bg-dark-surface py-1 text-xs shadow-lg" onclick={event => event.stopPropagation()} onkeydown={() => {}}>
+        <div role="menu" tabindex="-1" class="absolute left-0 top-full z-30 mt-1 w-72 max-sm:fixed max-sm:inset-x-2 max-sm:top-auto max-sm:w-auto border border-dark-border bg-dark-surface py-1 text-xs shadow-lg" onclick={event => event.stopPropagation()} onkeydown={() => {}}>
           <button type="button" role="menuitem" onclick={() => { project = ''; projectMenu = false; void refreshGitMarks(); }} class={['block w-full px-3 py-1.5 text-left hover:bg-dark-elevated', project === '' ? 'font-semibold' : '']}>All files <span class="text-dark-text-muted">/workspace</span></button>
           {#each projects as p (p.path)}
             <button type="button" role="menuitem" onclick={() => openProject(p.path)} class={['flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-dark-elevated', project === p.path ? 'font-semibold' : '']}>
@@ -1071,17 +1094,17 @@
         {/if}
       </span>
       {#if runtimeConnected && space.status === 'ready' && !starting}
-        <button type="button" onclick={stop} class="p-1.5 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title={isMachine ? 'Disconnect the page (the computer stays connected)' : 'Stop the container (files are kept)'} aria-label="Stop the space"><Power size={14} /></button>
+        <button type="button" onclick={stop} class="shrink-0 p-1.5 text-dark-text-muted hover:text-dark-text hover:bg-dark-elevated" title={isMachine ? 'Disconnect the page (the computer stays connected)' : 'Stop the container (files are kept)'} aria-label="Stop the space"><Power size={14} /></button>
       {:else if !starting}
         <button type="button" onclick={start} disabled={starting || !!space.active_control_id || (isMachine ? !machineOnline : !!space.runtime?.unavailable)} class="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-dark-base hover:bg-dark-highest bg-accent disabled:opacity-50" title={isMachine ? (machineOnline ? 'Open the folder on your computer' : 'Run `at machine connect` on the computer first') : space.runtime?.unavailable ? (space.runtime.notice || 'Containers are not available on this server') : 'Start the container'}>{isMachine ? 'Open' : 'Start'}</button>
       {/if}
       {#if !isMachine}
-        <button type="button" onclick={() => (settingsOpen ? (settingsOpen = false) : openSettings())} class={['p-1.5 hover:text-dark-text hover:bg-dark-elevated', settingsOpen ? 'text-dark-text' : 'text-dark-text-muted']} title="Space settings (image and resource limits)" aria-label="Space settings" aria-expanded={settingsOpen}><Settings size={14} /></button>
+        <button type="button" onclick={() => (settingsOpen ? (settingsOpen = false) : openSettings())} class={['shrink-0 p-1.5 hover:text-dark-text hover:bg-dark-elevated', settingsOpen ? 'text-dark-text' : 'text-dark-text-muted']} title="Space settings (image and resource limits)" aria-label="Space settings" aria-expanded={settingsOpen}><Settings size={14} /></button>
       {/if}
-      <button type="button" onclick={reset} class="p-1.5 text-dark-text-muted hover:text-red-300 hover:bg-dark-elevated" title={isMachine ? 'Remove this space (files stay on the computer)' : 'Reset the space (deletes everything)'} aria-label={isMachine ? 'Remove the space' : 'Reset the space'}><Trash2 size={14} /></button>
+      <button type="button" onclick={reset} class="shrink-0 p-1.5 text-dark-text-muted hover:text-red-300 hover:bg-dark-elevated" title={isMachine ? 'Remove this space (files stay on the computer)' : 'Reset the space (deletes everything)'} aria-label={isMachine ? 'Remove the space' : 'Reset the space'}><Trash2 size={14} /></button>
     {/if}
-    <button type="button" onclick={() => { showTerminal = !showTerminal; if (showTerminal && !terminals.length) newTerminal(); }} class={['p-1.5 hover:bg-dark-elevated', showTerminal ? 'text-dark-text' : 'text-dark-text-muted']} title="Toggle terminal (Ctrl+`)" aria-label="Toggle terminal" aria-pressed={showTerminal}><PanelBottom size={15} /></button>
-    <button type="button" onclick={() => (rightView = rightView === 'git' ? 'none' : 'git')} class={['p-1.5 hover:bg-dark-elevated', rightView !== 'none' ? 'text-dark-text' : 'text-dark-text-muted']} title="Toggle source control" aria-label="Toggle source control" aria-pressed={rightView !== 'none'}><PanelRight size={15} /></button>
+    <button type="button" onclick={() => { showTerminal = !showTerminal; if (showTerminal && !terminals.length) newTerminal(); }} class={['shrink-0 p-1.5 hover:bg-dark-elevated', showTerminal ? 'text-dark-text' : 'text-dark-text-muted']} title="Toggle terminal (Ctrl+`)" aria-label="Toggle terminal" aria-pressed={showTerminal}><PanelBottom size={15} /></button>
+    <button type="button" onclick={() => (rightView = rightView === 'git' ? 'none' : 'git')} class={['shrink-0 p-1.5 hover:bg-dark-elevated', rightView !== 'none' ? 'text-dark-text' : 'text-dark-text-muted']} title="Toggle source control" aria-label="Toggle source control" aria-pressed={rightView !== 'none'}><PanelRight size={15} /></button>
   </div>
 
   {#if machinesOpen}
@@ -1488,10 +1511,15 @@
         {/if}
         {#if runtimeAvailable}
           <!-- Minimizing clips the panel to its tab strip instead of unmounting
-               it, so the shells stay connected and xterm keeps its size. -->
-          <div class="shrink-0 overflow-hidden" style={`height:${terminalMinimized ? 32 : terminalHeight}px`}>
-            <div style={`height:${terminalHeight}px`}>
-              <TerminalPanel tabs={terminals} active={activeTerminal} minimized={terminalMinimized} ontoggleminimize={() => (terminalMinimized = !terminalMinimized)} onselect={id => (activeTerminal = id)} onclose={closeTerminal} onnew={newTerminal} onreconnect={id => { terminals = terminals.map(t => (t.id === id ? { ...t, generation: t.generation + 1 } : t)); }} />
+               it, so the shells stay connected and xterm keeps its size. Full
+               screen restyles the same elements for the same reason; fixed skips
+               the body's safe-area padding, so it brings its own. -->
+          <div
+            class={terminalMaximized ? 'fixed inset-0 z-50 bg-dark-surface' : 'shrink-0 overflow-hidden'}
+            style={terminalMaximized ? 'padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)' : `height:${terminalMinimized ? 32 : terminalHeight}px`}
+          >
+            <div style={terminalMaximized ? 'height:100%' : `height:${terminalHeight}px`}>
+              <TerminalPanel tabs={terminals} active={activeTerminal} minimized={terminalMinimized} ontoggleminimize={() => (terminalMinimized = !terminalMinimized)} maximized={terminalMaximized} ontogglemaximize={toggleTerminalMaximized} onselect={id => (activeTerminal = id)} onclose={closeTerminal} onnew={newTerminal} onreconnect={id => { terminals = terminals.map(t => (t.id === id ? { ...t, generation: t.generation + 1 } : t)); }} />
             </div>
           </div>
         {:else}
