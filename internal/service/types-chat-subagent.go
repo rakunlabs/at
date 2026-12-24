@@ -70,9 +70,21 @@ type ChatSubagentRun struct {
 	CreatedAt   string `json:"created_at"`
 	StartedAt   string `json:"started_at,omitempty"`
 	CompletedAt string `json:"completed_at,omitempty"`
+	ChatSubagentUsage
 	// History is the child's transcript (no system prompt) in the runner's own
 	// message shape, kept so a later call can continue it. Never sent to clients.
 	History json.RawMessage `json:"-"`
+}
+
+// ChatSubagentUsage is what a run spent on model calls, agents it started
+// included. UnpricedCalls used a model without a price and are not in
+// CostCents.
+type ChatSubagentUsage struct {
+	ModelCalls    int     `json:"model_calls"`
+	UnpricedCalls int     `json:"unpriced_calls"`
+	InputTokens   int64   `json:"input_tokens"`
+	OutputTokens  int64   `json:"output_tokens"`
+	CostCents     float64 `json:"cost_cents"`
 }
 
 // ChatSubagentEvent is one step of a child run, in order.
@@ -104,6 +116,8 @@ type ChatSubagentStorer interface {
 	// given, selects runs by ID instead (for an unsaved chat).
 	ListChatSubagentRuns(ctx context.Context, owner, workspaceID, conversationID string, ids []string) ([]ChatSubagentRun, error)
 	UpdateChatSubagentRun(ctx context.Context, owner, workspaceID, id string, update ChatSubagentUpdate) error
+	// AddChatSubagentUsage adds one or more model calls to a run's totals.
+	AddChatSubagentUsage(ctx context.Context, runID string, usage ChatSubagentUsage) error
 	// AppendChatSubagentEvent stores the next step; past the cap it only counts.
 	// activity, when set, replaces the run's one-line activity.
 	AppendChatSubagentEvent(ctx context.Context, runID, kind, activity string, data map[string]any) (int, error)

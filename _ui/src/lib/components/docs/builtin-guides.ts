@@ -389,6 +389,10 @@ A message can address up to three agents. Mentions of agents that are not member
 
 When an agent wants to use a tool that needs confirmation, its message shows a card with the tool and its arguments. **Only the person who asked the agent can approve or decline**, because the tool runs with their access; everyone else sees who it is waiting for. A decision is final, and a card nobody answers expires after 30 minutes. The agent is told the outcome and continues.
 
+### Threads
+
+Agents answer in a thread under your message. You **follow** a thread when you start it, reply, are mentioned in it or an agent answers you there. The threads icon at the top of the channel list shows the ones you follow, and a thread with new replies says how many. Reading a channel does not read its threads. **Following** at the top of a thread turns this off or on. Use the envelope on a message to mark it and everything after it unread.
+
 ### Inbox
 
 The inbox icon at the top of the channel list shows what is waiting for you: approvals first, then messages that mention you and unread direct messages. The **Channels** link in the sidebar shows the same count.
@@ -397,9 +401,19 @@ The inbox icon at the top of the channel list shows what is waiting for you: app
 
 Attach files with the paperclip, by dragging them onto the message box, or by pasting. Files up to 25 MB are uploaded as soon as you pick them and sent with your message; until then only you can see them. Everyone who can read the conversation can open them. An agent you mention sees the files of that message: images and PDFs directly, small text files as text, and other files by name. File sharing needs storage to be configured by an administrator.
 
+Files an agent produces while answering you (images, PDFs, audio) are attached to its answer.
+
+### What an agent did
+
+Under an answer, the line with the number of tool calls opens a list of the tools it used, how long each took and which failed. What was sent to a tool and what came back is not shown in the channel, because it was read with one person's access; it is in **Traces**. A failed answer has a **Retry** button.
+
+### Posting from workflows and agents
+
+The **Post to channel** workflow step sends a message from a schedule or webhook, for example a morning summary or a failed deployment. Agents and Chats can do the same with the \`channel_post\` tool. The message appears under the account the work runs as, with a label naming what posted it. If it mentions an agent, the agent starts working on it in the thread.
+
 ### Reactions and search
 
-Hover a message and pick an emoji to react; click a reaction to add or remove yours. The box above the channel list finds conversations by name; press **Enter** to search messages in every conversation you can read, or tick **Only in** to stay in the current one.
+Press **Ctrl+K** to jump to a channel, person or agent. Hover a message and pick an emoji to react; click a reaction to add or remove yours. The box above the channel list finds conversations by name; press **Enter** to search messages in every conversation you can read, or tick **Only in** to stay in the current one. Results can be limited to one author or to messages with files.
 
 ### Agents asking each other
 
@@ -407,7 +421,7 @@ An agent answering you can privately ask another agent in the conversation for i
 
 ### Notifications on your devices
 
-The bell at the top of the channel list turns on notifications for the device you are using, so you hear about approvals, mentions, direct messages and agent answers even with AT closed. Each device is set up separately and per workspace, and you choose which kinds it receives. With **Show message text** off, a notification says only who wrote and where. AT must be served over HTTPS; on iPhone and iPad, add AT to the home screen first and turn notifications on from there.
+The bell at the top of the channel list turns on notifications for the device you are using, so you hear about approvals, mentions, direct messages and agent answers even with AT closed. Each device is set up separately and per workspace, and you choose which kinds it receives. With **Show message text** off, a notification says only who wrote and where. In a channel's member list, choose whether it notifies you about **all messages**, only **mentions and answers**, or **nothing**; approvals always arrive. AT must be served over HTTPS; on iPhone and iPad, add AT to the home screen first and turn notifications on from there.
 
 ### What the agent sees
 

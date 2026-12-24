@@ -468,6 +468,8 @@ func builtinToolFeatureKey(name string) string {
 		return service.FeatureTasks
 	case "lsp_query":
 		return service.FeatureFiles
+	case "channel_post":
+		return service.FeatureChannels
 	case "telegram_notify":
 		return service.FeatureBots
 	case "run_log":

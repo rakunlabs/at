@@ -294,6 +294,16 @@ func (n *emailNode) resolveAttachments(ctx context.Context, inputs map[string]an
 	if err != nil {
 		return nil, err
 	}
+	files, err := resolveStepAttachments(ctx, inputs, rendered)
+	if err != nil {
+		return nil, fmt.Errorf("email: %w", err)
+	}
+	return files, nil
+}
+
+// resolveStepAttachments loads the files named by a step's rendered
+// attachments field and its attachments input port.
+func resolveStepAttachments(ctx context.Context, inputs map[string]any, rendered string) ([]mailer.File, error) {
 	portValue, hasPort := inputs["attachments"]
 	if strings.TrimSpace(rendered) == "" && (!hasPort || portValue == nil) {
 		return nil, nil
@@ -301,24 +311,20 @@ func (n *emailNode) resolveAttachments(ctx context.Context, inputs map[string]an
 
 	runDir, err := runWorkspaceDir(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("email: attachments need a workflow run workspace: %w", err)
+		return nil, fmt.Errorf("attachments need a workflow run workspace: %w", err)
 	}
 	specs, err := parseAttachmentField(runDir, rendered)
 	if err != nil {
-		return nil, fmt.Errorf("email: attachments: %w", err)
+		return nil, fmt.Errorf("attachments: %w", err)
 	}
 	if hasPort {
 		fromPort, err := parseAttachmentInput(runDir, portValue)
 		if err != nil {
-			return nil, fmt.Errorf("email: attachments input: %w", err)
+			return nil, fmt.Errorf("attachments input: %w", err)
 		}
 		specs = append(specs, fromPort...)
 	}
-	attachments, err := loadAttachments(ctx, specs)
-	if err != nil {
-		return nil, fmt.Errorf("email: %w", err)
-	}
-	return attachments, nil
+	return loadAttachments(ctx, specs)
 }
 
 // renderEmailTemplate renders a Go text/template string, returning empty string for empty templates.

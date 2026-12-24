@@ -2845,6 +2845,15 @@ report run follows), `TestChatRunWaitsForReader`, `internal/server/chat-subagent
 `internal/store/postgres/chat-subagents_test.go`,
 `_ui/tests/chat-subagents.test.mjs`.
 
+Spending per child (migration 146, `chat_subagent_runs.model_calls`,
+`unpriced_calls`, `input_tokens`, `output_tokens`, `cost_cents`):
+`runChatSubagent` puts a `usageMeter` (`usage-meter.go`) on the run's context
+and `recordUsageFunc` reports every model call to it, agents the child starts
+included. The session sidebar shows it per child and as a *subagents* line and
+total under the conversation's own cost, which never contains it; the child's
+header shows it too. Calls without a price are counted, never shown as free.
+Runs from before the migration show nothing.
+
 Chats list activity and agent messages (`internal/server/chat-agents.go`,
 `internal/store/postgres/chat-agents.go`, migration 132). The list polls
 `GET /chats/activity` (4 s while anything runs, 20 s otherwise, only while the
@@ -3188,7 +3197,7 @@ device opts into kinds `approval`, `mention`, `dm`, `answer` (an agent
 finished answering the person it ran for) and `preview` (off: the text never
 goes to the push service, only who and where). Triggers: a posted message
 (mentioned people; in a DM every other person; never the author), a finished
-agent answer, and an approval card. Recipients are re-checked at send time
+agent answer, an approval card, and any message where the person chose `all`. Recipients are re-checked at send time
 (`ChannelPushTargets`: still a channel member, account enabled, active
 workspace membership or installation admin). Delivery is best effort: a bounded queue (256, a full queue drops the
 notice) feeds 8 workers per replica (15s per send), stopped on shutdown,
@@ -3468,6 +3477,50 @@ and finished-run cases), `TestChannelThreadLastReplyRecomputed`,
 `TestChannelAnswerStreamSlowNotify`, `TestChannelJudgeStateCutsOnRuneBoundary`.
 
 Out of scope for now: custom emoji, search ranking.
+
+**Threads: read state and following** (migration 145, `channel_thread_state`,
+store `channel-threads.go`). The timeline and each thread have their own read
+position. A person follows a thread by starting it, replying, being mentioned
+in it, or having an agent answer them there; an explicit unfollow holds until
+they reply or are mentioned again. Followed threads count new replies
+(`thread_unread` on root messages and channels), and the inbox compares a
+mention with the position of where it stands. A read never passes an answer
+still being written (`channelReadPosition`), because the finished answer keeps
+its early ID; running answers do not count as unread. Mark-read returns the
+stored position, which the page must adopt. Routes: `GET /channels/threads`,
+`PUT /channels/{id}/threads/{message}/follow`, `POST /channels/{id}/unread`,
+`POST /channels/{id}/read` with `thread_root_id`. Regression:
+`TestChannelThreadFollowAndRead`.
+
+**Files and steps of an answer** (`channel-artifacts.go`). A channel run gets
+its own `AT_WORK_DIR`; the files it leaves there (not hidden ones, not
+symlinks) become the answer's attachments (≤10, 25 MiB each), and what could
+not be attached is named in the answer. `ChannelMessage.steps` lists the tools
+used with status and duration, live through `run.progress` (`step`,
+`step_index`). Never add arguments or results: the tool ran with one person's
+access and every member reads the message. Regressions:
+`TestChannelAnswerDeliversFilesAndSteps`, `TestChannelRunFilesDeliver`.
+
+**Automated posts** (`channel-post.go`). The non-host built-in `channel_post`
+and the workflow step of the same name (`nodes/channel-post.go`,
+`Dependencies.ChannelPoster`) post as the run account, in channels it can post
+in, with `via` (`{kind: workflow|agent|assistant, name}`) shown on the
+message. Such posts are unread for the account they are posted for. A
+mentioned agent starts, in a clean context that carries only the run's
+identity (`channelPostRunContext`), and is told that automation wrote the
+message; posts from a channel answer or an API token start nobody. Rate: burst
+30 per channel, then one per 2s, per replica. Regressions:
+`TestChannelPostTool`, `TestChannelPostNode`.
+
+**Notification mode** (`channel_members.notify`: `all` | `mentions` | `mute`,
+own setting, `PUT /channels/{id}/notify`) is applied in `ChannelPushTargets`.
+Approvals ignore it; push kind `message` is sent only where it is `all`.
+
+On the page: Ctrl+K (`ChannelSwitcher`), Retry on a failed latest answer,
+copy link/text, mark unread, the full emoji picker (`emoji-data.ts`, generated
+from Unicode data and limited to what `validReaction` accepts) and search
+filters for author and files. Dialogs and the member panel are components
+under `lib/components/channels/`. Mention handles match Unicode letters.
 
 **Errors.** `channelError(w, r, err)` (`channels.go`) is the only mapping from
 channel errors to HTTP: not found / message gone 404; name, archived, notes and

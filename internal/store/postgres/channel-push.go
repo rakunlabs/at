@@ -288,6 +288,15 @@ func (p *Postgres) ChannelPushTargets(ctx context.Context, workspaceID, channelI
 		Select(goqu.I("cm.member_id")).
 		Where(goqu.I("cm.channel_id").Eq(channelID), goqu.I("cm.member_kind").Eq(service.ChannelMemberUser), goqu.I("cm.member_id").In(userIDs),
 			goqu.Or(goqu.I("u.admin").IsTrue(), goqu.L("EXISTS ?", activeMember)))
+	// The person's own mode for this channel. An approval blocks work that
+	// they started, so it always arrives.
+	switch kind {
+	case service.ChannelPushApproval:
+	case service.ChannelPushMessage:
+		members = members.Where(goqu.I("cm.notify").Eq(service.ChannelNotifyAll))
+	default:
+		members = members.Where(goqu.I("cm.notify").Neq(service.ChannelNotifyMute))
+	}
 	var rows []channelPushRow
 	if err := p.goqu.From(p.tableChannelPush()).Select(channelPushColumns...).Where(
 		goqu.Ex{"workspace_id": workspaceID},

@@ -36,6 +36,13 @@ export interface ChatSubagentRun {
   created_at: string;
   started_at?: string;
   completed_at?: string;
+  /** Model calls of the run, agents it started included. */
+  model_calls?: number;
+  /** Calls of models without a price; not in cost_cents. */
+  unpriced_calls?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cost_cents?: number;
 }
 
 export interface ChatSubagentEvent {

@@ -3,7 +3,7 @@
   import ChannelNotifications from '@/lib/components/channels/ChannelNotifications.svelte';
   import SubagentView from '@/lib/components/playground/SubagentView.svelte';
   import { claimChatSubagentReports, getChatSubagent, linkChatSubagents, listChatSubagentAgents, listChatSubagents, markChatSubagentsReported, startChatSubagent, stopChatSubagent, type ChatSubagentAgent, type ChatSubagentRun } from '@/lib/api/chat-subagents';
-  import { GENERAL_SUBAGENT, SUBAGENT_TOOL, SUBAGENT_TOOL_PLACEHOLDER, backgroundReport, backgroundStartedResult, foregroundResult, orderSubagents, parseBackgroundReport, subagentElapsed, subagentIdFrom, subagentStatusLabel, subagentTerminal, subagentTitle, subagentToolDefinition } from '@/lib/helper/chat-subagents';
+  import { GENERAL_SUBAGENT, SUBAGENT_TOOL, SUBAGENT_TOOL_PLACEHOLDER, backgroundReport, backgroundStartedResult, foregroundResult, orderSubagents, parseBackgroundReport, subagentElapsed, subagentIdFrom, subagentSpend, subagentStatusLabel, subagentTerminal, subagentTitle, subagentToolDefinition, type SubagentSpend } from '@/lib/helper/chat-subagents';
   import BindingApproval from '@/lib/components/BindingApproval.svelte';
   import { bindingRequestFromResult } from '@/lib/helper/binding-approval';
   import { toolResultsByMessage } from '@/lib/helper/tool-activity';
@@ -4614,6 +4614,9 @@
     return { cents, priced, unpriced };
   });
 
+  /** Subagents are billed apart from the calls above. */
+  let subagentCost = $derived(subagentSpend(subagents));
+
   function formatCost(cents: number): string {
     const dollars = cents / 100;
     if (dollars === 0) return '$0.00';
@@ -6624,6 +6627,10 @@
   <title>AT | Chats</title>
 </svelte:head>
 
+{#snippet spendLabel(spend: SubagentSpend)}
+  {#if spend.priced > 0}<span class="text-[var(--oc-peach)]">{formatCost(spend.cents)}</span>{:else}<span class="text-dark-text-faint">—</span>{/if}{#if spend.unpriced > 0}<span class="text-dark-text-faint"> +{spend.unpriced} unpriced</span>{/if}
+{/snippet}
+
 {#snippet copyAction(index: number)}
   {@const hasText = !!messageText(messages[index]?.content ?? '').trim()}
   {#if hasText}
@@ -7806,6 +7813,7 @@
         now={subagentNow}
         workspace={workspaceTransport.selected}
         formatSize={formatFileSize}
+        {formatCost}
         onback={closeSubagent}
         onstep={stepSubagent}
         onstop={id => void stopSubagent(id)}
@@ -8565,6 +8573,15 @@
             {#if conversationCost.unpriced > 0}<span class="text-dark-text-faint"> +{conversationCost.unpriced} unpriced</span>{/if}
           </span>
         </div>
+        {#if subagentCost.calls > 0}
+          <div class="flex justify-between text-dark-text-muted" title={`${subagentCost.calls} model calls by subagents: ${subagentCost.input.toLocaleString('en-US')} tokens in, ${subagentCost.output.toLocaleString('en-US')} out.`}>
+            <span>subagents</span>
+            <span class="tabular-nums">{@render spendLabel(subagentCost)}</span>
+          </div>
+          {#if conversationCost.priced + subagentCost.priced > 0}
+            <div class="flex justify-between text-dark-text-secondary"><span>total</span><span class="tabular-nums text-[var(--oc-peach)]">{formatCost(conversationCost.cents + subagentCost.cents)}</span></div>
+          {/if}
+        {/if}
         {#if historyTruncated}<p class="mt-1 text-dark-text-faint">cost covers loaded messages</p>{/if}
       </section>
 
@@ -8585,6 +8602,10 @@
                     <span class="shrink-0 tabular-nums text-dark-text-faint">{subagentElapsed(run, subagentNow)}</span>
                   </span>
                   {#if live && run.activity}<span class="ml-[2ch] truncate text-dark-text-faint">{run.activity}</span>{/if}
+                  {#if run.model_calls}
+                    {@const spend = subagentSpend([run])}
+                    <span class="ml-[2ch] flex justify-between gap-[1ch] tabular-nums text-dark-text-faint" title={`${spend.calls} model calls: ${spend.input.toLocaleString('en-US')} tokens in, ${spend.output.toLocaleString('en-US')} out`}><span>{formatTokens(spend.input + spend.output)} tokens</span><span>{@render spendLabel(spend)}</span></span>
+                  {/if}
                 </button>
               </li>
             {/each}

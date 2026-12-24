@@ -27,6 +27,7 @@ Built-in node types. Each file defines one node type and registers it via `init(
 | `cron-trigger.go` | `cron_trigger` | Cron schedule trigger, merges static payload + metadata |
 | `exec.go` | `exec` | Sandboxed shell execution (`/bin/sh -c`) |
 | `email.go` | `email` | Email via a NodeConfig email server (SMTP or Nightmail, `service/mailer`) |
+| `channel-post.go` | `channel_post` | Posts in a team channel as the run account (`Dependencies.ChannelPoster`); a mentioned agent starts working |
 | `template.go` | `template` | Go text/template rendering with mustache conversion |
 | `log.go` | `log` | Log data at configurable level, pass through unchanged |
 | `skill-config.go` | `skill_config` | Resource node: outputs skill names for agent_call |

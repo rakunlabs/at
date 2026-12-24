@@ -73,12 +73,6 @@ func channelFileKey(settings service.StorageSettings, workspace, channel, id str
 // "file"). The file waits, visible only to its uploader, until a message
 // attaches it.
 func (s *Server) UploadChannelFileAPI(w http.ResponseWriter, r *http.Request) {
-	files, ok := s.store.(service.ChannelFileStorer)
-	objects, ok2 := s.store.(service.StorageObjectStorer)
-	if !ok || !ok2 {
-		nativeError(w, http.StatusServiceUnavailable, "channel files unavailable")
-		return
-	}
 	principal, admitted := service.AccessPrincipalFromContext(r.Context())
 	if !admitted || principal.WorkspaceID == "" || principal.UserID == "" {
 		nativeError(w, http.StatusForbidden, "sign in to share files")
@@ -92,8 +86,7 @@ func (s *Server) UploadChannelFileAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	target, settings, err := s.channelFileBackend(r.Context())
-	if err != nil {
+	if _, _, err := s.channelFileBackend(r.Context()); err != nil {
 		channelError(w, r, err)
 		return
 	}
@@ -116,60 +109,89 @@ func (s *Server) UploadChannelFileAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close() //nolint:errcheck
-	name, err := channelFileName(header.Filename)
-	if err != nil {
-		nativeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	data, err := io.ReadAll(io.LimitReader(file, service.ChannelFileMaxBytes+1))
 	if err != nil {
 		nativeError(w, http.StatusBadRequest, "could not read the file")
-		return
-	}
-	if len(data) == 0 {
-		nativeError(w, http.StatusBadRequest, "the file is empty")
 		return
 	}
 	if len(data) > service.ChannelFileMaxBytes {
 		nativeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("files can be at most %d MiB", service.ChannelFileMaxBytes>>20))
 		return
 	}
+	created, err := s.storeChannelFile(r.Context(), principal.WorkspaceID, principal.UserID, channelID, header.Filename, data)
+	if err != nil {
+		channelError(w, r, err)
+		return
+	}
+	httpResponseJSON(w, created, http.StatusCreated)
+}
+
+// storeChannelFile stores a pending file for userID (the caller), to be
+// attached to a message next. Errors carry a reason for the person.
+func (s *Server) storeChannelFile(ctx context.Context, workspaceID, userID, channelID, rawName string, data []byte) (*service.ChannelAttachment, error) {
+	files, ok := s.store.(service.ChannelFileStorer)
+	objects, ok2 := s.store.(service.StorageObjectStorer)
+	if !ok || !ok2 {
+		return nil, fmt.Errorf("%w: channel files unavailable", service.ErrChannelStorage)
+	}
+	name, err := channelFileName(rawName)
+	if err != nil {
+		return nil, service.ChannelInvalid("%s", err.Error())
+	}
+	if len(data) == 0 {
+		return nil, service.ChannelInvalid("the file is empty")
+	}
+	if len(data) > service.ChannelFileMaxBytes {
+		return nil, service.ChannelInvalid("files can be at most %d MiB", service.ChannelFileMaxBytes>>20)
+	}
+	target, settings, err := s.channelFileBackend(ctx)
+	if err != nil {
+		return nil, err
+	}
 	// The bytes decide the type; the name refines only generic sniffs and
 	// can never make a file render inline.
 	contentType := artifactContentType(name, data)
-	objectKey := channelFileKey(settings, principal.WorkspaceID, channelID, ulid.Make().String())
+	objectKey := channelFileKey(settings, workspaceID, channelID, ulid.Make().String())
 	sum := sha256.Sum256(data)
-	if err := target.Put(r.Context(), objectKey, contentType, data); err != nil {
+	if err := target.Put(ctx, objectKey, contentType, data); err != nil {
 		slog.Error("channel file upload failed", "backend", settings.Backend, "error", err.Error())
-		nativeError(w, http.StatusBadGateway, "storage rejected the file")
-		return
+		return nil, fmt.Errorf("%w: storage rejected the file", service.ErrChannelStorage)
 	}
 	cleanup := func() {
-		if err := target.Delete(context.WithoutCancel(r.Context()), objectKey); err != nil {
+		if err := target.Delete(context.WithoutCancel(ctx), objectKey); err != nil {
 			slog.Warn("orphaned channel file blob", "key", objectKey, "error", err.Error())
 		}
 	}
-	obj, err := objects.PutStorageObject(r.Context(), service.StoredObject{
-		WorkspaceID: principal.WorkspaceID, OwnerUserID: principal.UserID, Namespace: service.StorageNamespaceChannels,
+	obj, err := objects.PutStorageObject(ctx, service.StoredObject{
+		WorkspaceID: workspaceID, OwnerUserID: userID, Namespace: service.StorageNamespaceChannels,
 		Path: channelID + "/" + path.Base(objectKey), Backend: settings.Backend, StorageKey: objectKey,
 		ContentType: contentType, SizeBytes: int64(len(data)), Checksum: hex.EncodeToString(sum[:]),
 	})
 	if err != nil {
 		cleanup()
-		nativeError(w, http.StatusInternalServerError, "could not record the file")
-		return
+		return nil, fmt.Errorf("record channel file: %w", err)
 	}
-	created, err := files.CreateChannelFile(r.Context(), service.ChannelFile{
+	created, err := files.CreateChannelFile(ctx, service.ChannelFile{
 		ChannelAttachment: service.ChannelAttachment{Name: name, ContentType: contentType, SizeBytes: int64(len(data))},
 		ChannelID:         channelID, StorageObjectID: obj.ID,
 	})
 	if err != nil {
-		_, _ = objects.DeleteStorageObject(context.WithoutCancel(r.Context()), principal.WorkspaceID, service.StorageNamespaceChannels, obj.Path)
+		_, _ = objects.DeleteStorageObject(context.WithoutCancel(ctx), workspaceID, service.StorageNamespaceChannels, obj.Path)
 		cleanup()
-		channelError(w, r, err)
-		return
+		return nil, err
 	}
-	httpResponseJSON(w, created.ChannelAttachment, http.StatusCreated)
+	return &created.ChannelAttachment, nil
+}
+
+// channelFileFailure is the reason a file could not be attached, as members
+// may read it.
+func channelFileFailure(err error) string {
+	for _, known := range []error{service.ErrChannelInvalid, service.ErrChannelStorage} {
+		if errors.Is(err, known) {
+			return strings.TrimPrefix(err.Error(), known.Error()+": ")
+		}
+	}
+	return "the file could not be stored"
 }
 
 // ChannelFileAPI handles GET /api/v1/channels/{id}/files/{file}: download a

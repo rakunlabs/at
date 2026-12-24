@@ -1,14 +1,18 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import { Loader2, Square, Trash2, Pencil, MessageSquareReply, Check, X, AlertTriangle, Activity, Bot, ShieldQuestion, FileText, Download, SmilePlus, Pin, Paperclip } from 'lucide-svelte';
+  import { Loader2, Square, Trash2, Pencil, MessageSquareReply, Check, X, AlertTriangle, Activity, Bot, ShieldQuestion, FileText, Download, SmilePlus, Pin, Paperclip, Link, Copy, MailOpen, RotateCcw, Zap } from 'lucide-svelte';
   import Markdown from '@/lib/components/Markdown.svelte';
   import { agentAvatar } from '@/lib/helper/avatar';
   import { formatMessageTime } from '@/lib/helper/format';
   import { continuesGroup, startsNewDay, routingNote, routingTitle as routingTitleOf, formatFileSize, isPreviewableImage, admitChannelFiles, channelErrorMessage, type StreamedText } from '@/lib/helper/channels';
   import { attachableFile } from '@/lib/helper/image-resize';
   import { addToast } from '@/lib/store/toast.svelte';
-  import { channelFileURL, uploadChannelFile, deletePendingChannelFile, type ChannelAttachment, type ChannelMessage } from '@/lib/api/channels';
+  import { channelFileURL, uploadChannelFile, deletePendingChannelFile, type ChannelAttachment, type ChannelMessage, type ChannelRunStep } from '@/lib/api/channels';
   import { workspaceTransport } from '@/lib/api/transport';
+
+  import { copyText } from '@/lib/helper/clipboard';
+  import EmojiPicker from './EmojiPicker.svelte';
+  import ChannelSteps from './ChannelSteps.svelte';
 
   interface Props {
     messages: ChannelMessage[];
@@ -18,6 +22,12 @@
     progress: Record<string, string>;
     /** Text of running answers as it is written. */
     streamed?: Record<string, StreamedText>;
+    /** Tools of running answers as they are used. */
+    liveSteps?: Record<string, ChannelRunStep[]>;
+    oncopylink?: (msg: ChannelMessage) => void;
+    onunread?: (msg: ChannelMessage) => void;
+    /** Has the agent answer again; offered on the last answer when it failed. */
+    onretry?: (msg: ChannelMessage) => void;
     /** Root messages show reply counts and a reply button; threads do not. */
     thread?: boolean;
     canManage?: boolean;
@@ -38,10 +48,25 @@
     routingPending?: ReadonlySet<string>;
   }
 
-  let { messages, selfId, nameOf, avatarSeedOf, progress, streamed = {}, thread = false, canManage = false, onreply, onedit, ondelete, onstop, ondecide, onreact, onpin, highlightId = '', newFromId = '', routingPending }: Props = $props();
+  let { messages, selfId, nameOf, avatarSeedOf, progress, streamed = {}, thread = false, canManage = false, onreply, onedit, ondelete, onstop, ondecide, onreact, onpin, highlightId = '', newFromId = '', routingPending, liveSteps = {}, oncopylink, onunread, onretry }: Props = $props();
 
   const quickReactions = ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🚀'];
   let pickerFor = $state('');
+  let allEmoji = $state(false);
+  function pick(msg: ChannelMessage, emoji: string) {
+    const has = msg.reactions?.find(r => r.emoji === emoji)?.users.includes(selfId);
+    onreact?.(msg, emoji, !has);
+    pickerFor = '';
+  }
+  async function copyMessage(msg: ChannelMessage) {
+    addToast(await copyText(msg.content) ? 'Text copied.' : 'Could not copy the text.', 'info');
+  }
+  // /retry answers again with the agent's latest answer, so only that one
+  // offers it, and only to people who may set it aside.
+  function canRetry(msg: ChannelMessage) {
+    if (!onretry || msg.author_kind !== 'agent' || (msg.run_by_user_id !== selfId && !canManage)) return false;
+    return messages.findLast(m => m.author_kind === 'agent' && m.author_id === msg.author_id && !m.deleted_at)?.id === msg.id;
+  }
   function reactionTitle(users: string[]) {
     const names = users.slice(0, 6).map(id => (id === selfId ? 'You' : nameOf('user', id)));
     return names.join(', ') + (users.length > 6 ? ` and ${users.length - 6} more` : '');
@@ -167,8 +192,8 @@
     for (const m of msg.mentions) {
       const handle = nameOf(m.kind, m.id).trim().replace(/\s+/g, '-');
       if (!handle) continue;
-      const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      text = text.replace(new RegExp(`(^|[^\\w@\`])@${escaped}(?![\\w-])`, 'gi'), (_all, pre) => `${pre}**@${handle.replace(/[\\`*_{}[\]()#+!|<>~]/g, '\\$&')}**`);
+      const escaped = handle.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+      text = text.replace(new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}_@\`])@${escaped}(?![\\p{L}\\p{M}\\p{N}_-])`, 'giu'), (_all, pre) => `${pre}**@${handle.replace(/[\\`*_{}[\]()#+!|<>~]/g, '\\$&')}**`);
     }
     return text;
   }
@@ -215,6 +240,7 @@
         <div class="flex items-baseline gap-2">
           <span class="truncate text-sm font-semibold text-dark-text">{nameOf(msg.author_kind, msg.author_id)}</span>
           {#if isAgent}<span class="inline-flex items-center gap-1 border border-dark-border px-1 text-[10px] text-oc-violet"><Bot size={10} />agent</span>{/if}
+          {#if msg.via}<span class="inline-flex min-w-0 items-center gap-1 border border-dark-border px-1 text-[10px] text-oc-peach" title={`Posted automatically by the ${msg.via.kind} “${msg.via.name}”`}><Zap size={10} class="shrink-0" /><span class="truncate">{msg.via.name}</span></span>{/if}
           <time class="text-[11px] text-dark-text-muted" datetime={msg.created_at}>{formatMessageTime(msg.created_at)}</time>
           {#if msg.pinned_at && !msg.deleted_at}<span class="inline-flex items-center gap-0.5 text-[10px] text-oc-peach" title={msg.pinned_by ? `Pinned by ${nameOf('user', msg.pinned_by)}` : 'Pinned'}><Pin size={10} />pinned</span>{/if}
         </div>
@@ -297,6 +323,7 @@
             </p>
           {/if}
         {/if}
+        {#if msg.status === 'running' && liveSteps[msg.id]?.length}<ChannelSteps steps={liveSteps[msg.id]} />{/if}
         {#if msg.content}
           <Markdown source={highlight(msg)} safe class="text-sm leading-6 text-dark-text [overflow-wrap:anywhere]" />
         {/if}
@@ -304,7 +331,9 @@
           {@const ws = workspaceTransport.selected}
           <div class="mt-1 flex flex-wrap gap-2">
             {#each msg.attachments as file (file.id)}
-              {#if isPreviewableImage(file.content_type)}
+              {#if file.content_type.startsWith('audio/')}
+                <figure class="border border-dark-border p-2 text-xs"><figcaption class="mb-1 max-w-xs truncate text-dark-text-secondary">{file.name}</figcaption><audio controls preload="none" src={channelFileURL(msg.channel_id, file.id, ws)} class="h-9 max-w-xs"></audio></figure>
+              {:else if isPreviewableImage(file.content_type)}
                 <a href={channelFileURL(msg.channel_id, file.id, ws)} target="_blank" rel="noopener noreferrer" class="block border border-dark-border hover:border-accent" title={`${file.name} · ${formatFileSize(file.size_bytes)}`}>
                   <img src={channelFileURL(msg.channel_id, file.id, ws)} alt={file.name} loading="lazy" class="block max-h-60 max-w-xs object-contain" />
                 </a>
@@ -319,8 +348,11 @@
           </div>
         {/if}
         {#if msg.status === 'failed'}
-          <p class="mt-1 flex items-start gap-1.5 text-xs text-oc-red" role="alert"><AlertTriangle size={13} class="mt-0.5 shrink-0" />{msg.error || 'The agent could not answer.'}</p>
+          <p class="mt-1 flex items-start gap-1.5 text-xs text-oc-red" role="alert"><AlertTriangle size={13} class="mt-0.5 shrink-0" /><span class="min-w-0">{msg.error || 'The agent could not answer.'}</span>
+            {#if canRetry(msg)}<button onclick={() => onretry?.(msg)} class="inline-flex shrink-0 items-center gap-1 border border-dark-border px-1.5 text-dark-text hover:bg-dark-elevated"><RotateCcw size={11} /> Retry</button>{/if}
+          </p>
         {/if}
+        {#if msg.status !== 'running' && msg.steps?.length}<ChannelSteps steps={msg.steps} />{/if}
         {#if msg.edited_at}<span class="text-[10px] text-dark-text-faint">(edited)</span>{/if}
         {#if msg.local === 'sending'}<span class="text-[10px] text-dark-text-faint" role="status">Sending…</span>{/if}
       {/if}
@@ -349,10 +381,12 @@
           {#if pickerFor === msg.id}
             <div class="flex items-center border border-dark-border bg-dark-surface" role="group" aria-label="Add a reaction">
               {#each quickReactions as e (e)}
-                <button onclick={() => { const has = msg.reactions?.find(r => r.emoji === e)?.users.includes(selfId); onreact?.(msg, e, !has); pickerFor = ''; }} aria-label={`React ${e}`} class="flex size-6 items-center justify-center text-sm hover:bg-dark-elevated">{e}</button>
+                <button onclick={() => pick(msg, e)} aria-label={`React ${e}`} class="flex size-6 items-center justify-center text-sm hover:bg-dark-elevated">{e}</button>
               {/each}
+              <button onclick={() => { allEmoji = !allEmoji; }} aria-expanded={allEmoji} class="h-6 px-1.5 text-[11px] text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text">More</button>
               <button onclick={() => { pickerFor = ''; }} aria-label="Close" class="flex size-6 items-center justify-center text-dark-text-muted hover:text-dark-text"><X size={11} /></button>
             </div>
+            {#if allEmoji}<div class="w-full"><EmojiPicker onpick={(e) => pick(msg, e)} onclose={() => { pickerFor = ''; }} /></div>{/if}
           {/if}
         </div>
       {/if}
@@ -360,6 +394,7 @@
       {#if !thread && msg.reply_count > 0 && !msg.thread_root_id}
         <button onclick={() => onreply?.(msg)} class="mt-1 inline-flex items-center gap-1.5 text-xs text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent">
           <MessageSquareReply size={12} /> {msg.reply_count} {msg.reply_count === 1 ? 'reply' : 'replies'}
+          {#if msg.thread_unread}<span class="bg-accent px-1 text-[10px] font-semibold text-dark-base">{msg.thread_unread} new</span>{/if}
           {#if msg.last_reply_at}<span class="text-dark-text-muted">· {formatMessageTime(msg.last_reply_at)}</span>{/if}
         </button>
       {/if}
@@ -374,13 +409,22 @@
           <a href={`#/traces/${msg.trace_id}`} title="Open trace" aria-label="Open trace" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><Activity size={12} /></a>
         {/if}
         {#if onreact && msg.status === 'posted'}
-          <button onclick={() => { pickerFor = pickerFor === msg.id ? '' : msg.id; }} title="Add reaction" aria-label="Add reaction" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><SmilePlus size={12} /></button>
+          <button onclick={() => { allEmoji = false; pickerFor = pickerFor === msg.id ? '' : msg.id; }} title="Add reaction" aria-label="Add reaction" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><SmilePlus size={12} /></button>
         {/if}
         {#if !thread && !msg.thread_root_id && onpin && msg.status === 'posted'}
           <button onclick={() => onpin?.(msg, !msg.pinned_at)} title={msg.pinned_at ? 'Unpin' : 'Pin to channel'} aria-label={msg.pinned_at ? 'Unpin message' : 'Pin message'} aria-pressed={!!msg.pinned_at} class={['flex size-7 items-center justify-center hover:bg-dark-elevated', msg.pinned_at ? 'text-oc-peach' : 'text-dark-text-secondary hover:text-dark-text']}><Pin size={12} /></button>
         {/if}
         {#if !thread && !msg.thread_root_id && onreply}
           <button onclick={() => onreply?.(msg)} title="Reply in thread" aria-label="Reply in thread" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><MessageSquareReply size={12} /></button>
+        {/if}
+        {#if msg.content && msg.status !== 'running'}
+          <button onclick={() => copyMessage(msg)} title="Copy text" aria-label="Copy text" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><Copy size={12} /></button>
+        {/if}
+        {#if oncopylink}
+          <button onclick={() => oncopylink?.(msg)} title="Copy link" aria-label="Copy link" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><Link size={12} /></button>
+        {/if}
+        {#if onunread && (!own || msg.via) && msg.status !== 'running'}
+          <button onclick={() => onunread?.(msg)} title="Mark unread from here" aria-label="Mark unread from here" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><MailOpen size={12} /></button>
         {/if}
         {#if own && onedit}
           <button onclick={() => startEdit(msg)} title="Edit" aria-label="Edit message" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><Pencil size={12} /></button>

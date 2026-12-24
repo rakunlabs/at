@@ -6,12 +6,13 @@ export const PUSH_KIND_LABELS: Record<string, string> = {
   mention: 'Mentions of you',
   dm: 'Direct messages',
   answer: 'Agent answers to your messages',
+  message: 'Every message, in channels you set to all messages',
   chat_waiting: 'Chats: a question or approval waits for you',
   chat_answer: 'Chats: a background run finished',
 };
 
 /** The kinds a Channels device setting shows, and the Chats ones. */
-export const CHANNEL_PUSH_KINDS = ['approval', 'mention', 'dm', 'answer'] as const;
+export const CHANNEL_PUSH_KINDS = ['approval', 'mention', 'dm', 'answer', 'message'] as const;
 export const CHAT_PUSH_KINDS = ['chat_waiting', 'chat_answer'] as const;
 
 /** VAPID keys are base64url; PushManager wants the raw bytes. */

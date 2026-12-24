@@ -48,8 +48,8 @@ func waitChatSubagent(t *testing.T, s *Server, token, id string) chatSubagentVie
 
 func TestChatSubagentGeneralRunsAndRecordsSteps(t *testing.T) {
 	p := &chatRunProvider{responses: []*service.LLMResponse{
-		{ToolCalls: []service.ToolCall{{ID: "call-1", Name: "current_time", Arguments: map[string]any{"timezone": "UTC"}}}, FinishReason: "tool_calls"},
-		{Content: "The time is known.", FinishReason: "stop", Finished: true},
+		{ToolCalls: []service.ToolCall{{ID: "call-1", Name: "current_time", Arguments: map[string]any{"timezone": "UTC"}}}, FinishReason: "tool_calls", Usage: service.Usage{PromptTokens: 1000, CacheReadTokens: 500, CompletionTokens: 100}},
+		{Content: "The time is known.", FinishReason: "stop", Finished: true, Usage: service.Usage{PromptTokens: 2000, CompletionTokens: 50}},
 		{Content: "Continued with context.", FinishReason: "stop", Finished: true},
 	}}
 	s, tokens, c := chatRunFixture(t, p)
@@ -67,6 +67,10 @@ func TestChatSubagentGeneralRunsAndRecordsSteps(t *testing.T) {
 		view := waitChatSubagent(t, s, tokens[0], run.ID)
 		if view.Run.Status != service.ChatSubagentCompleted || view.Run.Result != "The time is known." {
 			t.Fatalf("outcome: %+v", view.Run)
+		}
+		// Both calls are on the run; without a price the cost is unknown, not zero.
+		if got, want := view.Run.ChatSubagentUsage, (service.ChatSubagentUsage{ModelCalls: 2, UnpricedCalls: 2, InputTokens: 3500, OutputTokens: 150}); got != want {
+			t.Fatalf("usage: %+v", got)
 		}
 		kinds := []string{}
 		for _, e := range view.Events {

@@ -132,6 +132,7 @@ var builtinToolBindings = []builtinToolBinding{
 	{Name: "generate_image", Execute: (*Server).execGenerateImage, Class: builtinNonHost},
 	{Name: "generate_speech", Execute: (*Server).execGenerateSpeech, Class: builtinNonHost},
 	{Name: "send_email", Execute: (*Server).execSendEmail, Class: builtinNonHost},
+	{Name: "channel_post", Execute: (*Server).execChannelPost, Class: builtinNonHost},
 	{Name: "telegram_notify", Execute: (*Server).execTelegramNotify, Class: builtinNonHost},
 	{Name: "run_log", Execute: (*Server).execRunLog, Class: builtinNonHost},
 	{Name: "current_time", Execute: (*Server).execCurrentTime, Class: builtinNonHost},

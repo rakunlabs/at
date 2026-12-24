@@ -117,6 +117,13 @@ export const workflowNodeDefinitions = [
     }),
   },
   {
+    type: 'channel_post',
+    label: 'Post to channel',
+    description: 'Post a message in a team channel',
+    paletteGroup: 'Processing',
+    createDefaultData: () => ({ label: 'Post to channel', channel: '', message: '', thread: '', attachments: '' }),
+  },
+  {
     type: 'script',
     label: 'Script',
     description: 'Run JavaScript code',

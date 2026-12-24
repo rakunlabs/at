@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { moduleURL } from './typescript-module.mjs';
 
 const {
-  backgroundReport, parseBackgroundReport, foregroundResult, subagentTranscript, subagentElapsed,
+  backgroundReport, parseBackgroundReport, foregroundResult, subagentSpend, subagentTranscript, subagentElapsed,
   orderSubagents, subagentToolDefinition, subagentIdFrom, subagentStatusLabel,
 } = await import(await moduleURL(new URL('../src/lib/helper/chat-subagents.ts', import.meta.url)));
 
@@ -69,4 +69,12 @@ test('elapsed, order and labels', () => {
   assert.deepEqual(ordered.map(r => r.id), ['b', 'c', 'a']);
   assert.equal(subagentStatusLabel({ status: 'completed' }), 'finished');
   assert.equal(subagentStatusLabel({ status: 'cancelled' }), 'stopped');
+});
+
+test('subagent spending adds up and keeps unpriced calls apart', () => {
+  assert.deepEqual(subagentSpend([
+    { model_calls: 3, unpriced_calls: 1, input_tokens: 1000, output_tokens: 50, cost_cents: 1.5 },
+    { model_calls: 2, unpriced_calls: 0, input_tokens: 500, output_tokens: 20, cost_cents: 0.5 },
+    {}, // a run from before spending was kept
+  ]), { calls: 5, priced: 4, unpriced: 1, cents: 2, input: 1500, output: 70 });
 });

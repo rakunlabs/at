@@ -64,12 +64,13 @@ func (p *Postgres) commitAgentMessage(ctx context.Context, tx *goqu.TxDatabase, 
 // placeholder (server-minted, never from a request). It only updates rows
 // still running, so a stopped or swept run cannot be overwritten by a late
 // result.
-func (p *Postgres) FinishChannelAgentMessage(ctx context.Context, messageID, content, status, errText, traceID string, mentions, consulted []service.ChannelRef) (*service.ChannelMessage, error) {
+func (p *Postgres) FinishChannelAgentMessage(ctx context.Context, messageID string, result service.ChannelAgentResult) (*service.ChannelMessage, error) {
+	status := result.Status
 	if status != service.ChannelMessagePosted && status != service.ChannelMessageFailed && status != service.ChannelMessagePassed {
 		return nil, service.ChannelInvalid("invalid status")
 	}
-	content = truncateUTF8(content, service.ChannelMessageMaxBytes-3)
-	errText = truncateUTF8(errText, 2000)
+	content := truncateUTF8(result.Content, service.ChannelMessageMaxBytes-3)
+	errText := truncateUTF8(result.Error, 2000)
 	tx, err := p.goqu.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin finish channel agent message: %w", err)
@@ -89,7 +90,7 @@ func (p *Postgres) FinishChannelAgentMessage(ctx context.Context, messageID, con
 	if err != nil {
 		return nil, err
 	}
-	kept := validMentions(mentions, members)
+	kept := validMentions(result.Mentions, members)
 	out := kept[:0]
 	for _, m := range kept {
 		if m.Kind != service.ChannelMemberAgent || m.ID != current.AuthorID {
@@ -100,7 +101,7 @@ func (p *Postgres) FinishChannelAgentMessage(ctx context.Context, messageID, con
 	if err != nil {
 		return nil, err
 	}
-	asked := validMentions(consulted, members)
+	asked := validMentions(result.Consulted, members)
 	if asked == nil {
 		asked = []service.ChannelRef{}
 	}
@@ -108,14 +109,43 @@ func (p *Postgres) FinishChannelAgentMessage(ctx context.Context, messageID, con
 	if err != nil {
 		return nil, err
 	}
+	steps := result.Steps
+	if len(steps) > service.ChannelMaxSteps {
+		steps = steps[:service.ChannelMaxSteps]
+	}
+	if steps == nil || status == service.ChannelMessagePassed {
+		steps = []service.ChannelRunStep{}
+	}
+	stepsJSON, err := json.Marshal(steps)
+	if err != nil {
+		return nil, err
+	}
 	set := goqu.Record{
-		"content": content, "status": status, "error": errText, "trace_id": traceID, "run_heartbeat_at": nil, "mentions": string(encoded),
+		"steps":   string(stepsJSON),
+		"content": content, "status": status, "error": errText, "trace_id": result.TraceID, "run_heartbeat_at": nil, "mentions": string(encoded),
 		"referenced": string(askedJSON),
 	}
 	var row channelMessageRow
 	if _, err := tx.Update(p.tableChannelMessages()).Set(set).Where(goqu.Ex{"id": messageID}).
 		Returning(channelMessageColumns...).Executor().ScanStructContext(ctx, &row); err != nil {
 		return nil, fmt.Errorf("finish channel agent message: %w", err)
+	}
+	msg := channelMessageRecord(row)
+	if len(result.Attachments) > 0 && status != service.ChannelMessagePassed {
+		owner := service.AccessPrincipal{UserID: row.RunByUserID, WorkspaceID: row.WorkspaceID}
+		if msg.Attachments, err = p.attachChannelFiles(ctx, tx, owner, row.ChannelID, row.ID, result.Attachments); err != nil {
+			return nil, err
+		}
+	}
+	// People the answer mentions follow its thread from here on.
+	if row.ThreadRootID.Valid && len(msg.Mentions) > 0 && status == service.ChannelMessagePosted {
+		var root channelMessageRow
+		if _, err := tx.From(p.tableChannelMessages()).Select(channelMessageColumns...).Where(goqu.Ex{"id": row.ThreadRootID.String}).ScanStructContext(ctx, &root); err != nil {
+			return nil, fmt.Errorf("read thread root: %w", err)
+		}
+		if err := p.followThread(ctx, tx, root, msg); err != nil {
+			return nil, err
+		}
 	}
 	// A passed answer leaves no reply in its thread.
 	if status == service.ChannelMessagePassed && row.ThreadRootID.Valid {
@@ -129,7 +159,6 @@ func (p *Postgres) FinishChannelAgentMessage(ctx context.Context, messageID, con
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit finish channel agent message: %w", err)
 	}
-	msg := channelMessageRecord(row)
 	return &msg, nil
 }
 

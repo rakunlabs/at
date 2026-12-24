@@ -193,6 +193,22 @@ export function subagentElapsed(run: Pick<ChatSubagentRun, 'started_at' | 'creat
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
 }
 
+export interface SubagentSpend { calls: number; priced: number; unpriced: number; cents: number; input: number; output: number }
+
+/** What runs spent together. Runs from before spending was kept add nothing. */
+export function subagentSpend(runs: ChatSubagentRun[]): SubagentSpend {
+  const sum: SubagentSpend = { calls: 0, priced: 0, unpriced: 0, cents: 0, input: 0, output: 0 };
+  for (const r of runs) {
+    sum.calls += r.model_calls ?? 0;
+    sum.unpriced += r.unpriced_calls ?? 0;
+    sum.cents += r.cost_cents ?? 0;
+    sum.input += r.input_tokens ?? 0;
+    sum.output += r.output_tokens ?? 0;
+  }
+  sum.priced = sum.calls - sum.unpriced;
+  return sum;
+}
+
 /** Children ordered for the picker: running first, then newest finished. */
 export function orderSubagents(runs: ChatSubagentRun[]): ChatSubagentRun[] {
   const running = runs.filter(r => !subagentTerminal(r.status));

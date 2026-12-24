@@ -497,6 +497,16 @@ func (s *Server) runChatSubagent(ctx context.Context, store service.ChatSubagent
 		collect = func(ctx context.Context) chatArtifactCollection { return s.collectChatArtifacts(ctx, workDir) }
 	}
 	loopCtx = contextWithChatMediaRefs(loopCtx)
+	// Everything spent under this run counts as its spending.
+	loopCtx = contextWithUsageMeter(loopCtx, func(ctx context.Context, usage service.Usage, costCents float64, priced bool) {
+		spent := service.ChatSubagentUsage{ModelCalls: 1, InputTokens: int64(usage.TotalInputTokens()), OutputTokens: int64(usage.CompletionTokens), CostCents: costCents}
+		if !priced {
+			spent.UnpricedCalls, spent.CostCents = 1, 0
+		}
+		if err := store.AddChatSubagentUsage(ctx, run.ID, spent); err != nil {
+			slog.Warn("chats subagent: spending not recorded", "run", run.ID, "error", err)
+		}
+	})
 
 	var final, runError string
 	var saved []service.Message

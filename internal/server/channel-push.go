@@ -246,7 +246,10 @@ func (s *Server) notifyChannelMessage(ctx context.Context, ch *service.Channel, 
 	if ch == nil || msg == nil || msg.Status != service.ChannelMessagePosted {
 		return
 	}
-	self := func(id string) bool { return msg.AuthorKind == service.ChannelMemberUser && msg.AuthorID == id }
+	// An automated post is news to the person it was posted for.
+	self := func(id string) bool {
+		return msg.Via == nil && msg.AuthorKind == service.ChannelMemberUser && msg.AuthorID == id
+	}
 	var mentioned, dm []string
 	for _, m := range msg.Mentions {
 		if m.Kind == service.ChannelMemberUser && !self(m.ID) {
@@ -260,10 +263,23 @@ func (s *Server) notifyChannelMessage(ctx context.Context, ch *service.Channel, 
 			}
 		}
 	}
-	if len(mentioned) == 0 && len(dm) == 0 {
+	// People who asked to hear about every message here; the store keeps
+	// only those. An answer already tells the person who asked.
+	var all []string
+	if ch.Kind != service.ChannelDM {
+		for _, m := range ch.Members {
+			if m.Kind == service.ChannelMemberUser && !self(m.ID) && m.ID != msg.RunByUserID && !slices.Contains(mentioned, m.ID) {
+				all = append(all, m.ID)
+			}
+		}
+	}
+	if len(mentioned) == 0 && len(dm) == 0 && len(all) == 0 {
 		return
 	}
 	author := s.channelNames(ctx, []service.ChannelRef{{Kind: msg.AuthorKind, ID: msg.AuthorID}})[service.ChannelRef{Kind: msg.AuthorKind, ID: msg.AuthorID}]
+	if msg.Via != nil {
+		author = msg.Via.Name + " (" + author + ")"
+	}
 	preview := clipPreview(msg.Content)
 	if preview == "" && len(msg.Attachments) > 0 {
 		preview = "Shared " + msg.Attachments[0].Name
@@ -276,6 +292,11 @@ func (s *Server) notifyChannelMessage(ctx context.Context, ch *service.Channel, 
 		n := base
 		n.Kind, n.Title, n.Body = service.ChannelPushMention, author+" mentioned you", channelPlace(ch)
 		s.queueChannelPush(channelPushJob{workspaceID: ch.WorkspaceID, channelID: ch.ID, kind: service.ChannelPushMention, users: mentioned, notice: n, preview: preview, urgency: "high"})
+	}
+	if len(all) > 0 {
+		n := base
+		n.Kind, n.Title, n.Body = service.ChannelPushMessage, author, "New message in "+channelPlace(ch)
+		s.queueChannelPush(channelPushJob{workspaceID: ch.WorkspaceID, channelID: ch.ID, kind: service.ChannelPushMessage, users: all, notice: n, preview: preview, urgency: "normal"})
 	}
 	if len(dm) > 0 {
 		n := base

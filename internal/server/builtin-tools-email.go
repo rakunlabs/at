@@ -31,7 +31,9 @@ type emailLimiter struct {
 	servers map[string]*rate.Limiter
 }
 
-func (l *emailLimiter) allow(id string) bool {
+func (l *emailLimiter) allow(id string) bool { return l.allowRate(id, sendEmailEvery, sendEmailBurst) }
+
+func (l *emailLimiter) allowRate(id string, every time.Duration, burst int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.servers == nil {
@@ -39,7 +41,7 @@ func (l *emailLimiter) allow(id string) bool {
 	}
 	limit, ok := l.servers[id]
 	if !ok {
-		limit = rate.NewLimiter(rate.Every(sendEmailEvery), sendEmailBurst)
+		limit = rate.NewLimiter(rate.Every(every), burst)
 		l.servers[id] = limit
 	}
 	return limit.Allow()

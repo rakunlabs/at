@@ -815,6 +815,7 @@ func (s *Server) buildWorkflowEngine(ctx context.Context) *workflow.Engine {
 		SkillLookup:           skillLookup,
 		MCPSetToolLister:      s.listExecutionMCPSetTools,
 		SpaceMCPTools:         s.spaceMCPToolset,
+		ChannelPoster:         s.postToChannel,
 		MCPSetToolCaller:      s.callExecutionMCPSetTool,
 		VarLookup:             varLookup,
 		VarLister:             varLister,

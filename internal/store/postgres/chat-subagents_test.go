@@ -32,6 +32,16 @@ func TestChatSubagentRuns(t *testing.T) {
 		t.Fatalf("foreign conversation linked: %+v %v", stray, err)
 	}
 
+	// Spending accumulates per call.
+	for _, u := range []service.ChatSubagentUsage{{ModelCalls: 1, InputTokens: 100, OutputTokens: 10, CostCents: 0.25}, {ModelCalls: 1, UnpricedCalls: 1, InputTokens: 50, OutputTokens: 5}} {
+		if err := p.AddChatSubagentUsage(ctx, run.ID, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := p.GetChatSubagentRun(ctx, owner.ID, w.ID, run.ID); err != nil || got.ChatSubagentUsage != (service.ChatSubagentUsage{ModelCalls: 2, UnpricedCalls: 1, InputTokens: 150, OutputTokens: 15, CostCents: 0.25}) {
+		t.Fatalf("spending: %+v %v", got, err)
+	}
+
 	// Ownership: other accounts and workspaces read not found.
 	if _, err := p.GetChatSubagentRun(ctx, other.ID, w.ID, run.ID); !errors.Is(err, service.ErrChatSubagentNotFound) {
 		t.Fatalf("foreign read: %v", err)

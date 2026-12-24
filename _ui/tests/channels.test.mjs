@@ -8,6 +8,7 @@ const {
   channelErrorMessage, channelReadTarget, readThreadWidth, clampThreadWidth,
   draftKey, loadDraft, saveDraft, DRAFTS_KEY, DRAFTS_MAX,
   noteTyping, clearTyping, pruneTyping, typingPlace, typingLabel, TYPING_TTL_MS, routingTitle,
+  firstUnread, applyRunStep, stepsSummary, formatStepTime, filterSwitcher,
 } = await import(await moduleURL(new URL('../src/lib/helper/channels.ts', import.meta.url)));
 
 class FakeSocket {
@@ -202,19 +203,53 @@ test('channelErrorMessage prefers the server reason, never the generic 500', () 
   assert.equal(channelErrorMessage(null, 'fallback'), 'fallback');
 });
 
-test('channelReadTarget counts the open thread', () => {
-  const timeline = [{ id: '01A' }, { id: '01C' }];
-  // A thread reply newer than the timeline is what was left unread before.
-  assert.equal(channelReadTarget(timeline, [{ id: '01B' }, { id: '01D' }], '01C'), '01D');
-  assert.equal(channelReadTarget(timeline, [], ''), '01C');
-  assert.equal(channelReadTarget(timeline, [{ id: '01B' }], '01C'), '');
-  assert.equal(channelReadTarget(timeline, [{ id: '01D' }], '01D'), '');
-  assert.equal(channelReadTarget([], [], undefined), '');
-  // Scrolled up: unseen timeline messages stay unread.
-  const tl = [{ id: '01A' }, { id: '01E' }];
-  assert.equal(channelReadTarget(tl, [{ id: '01B' }, { id: '01F' }], '01A', false), '01B');
-  assert.equal(channelReadTarget(tl, [{ id: '01F' }], '01A', false), '');
-  assert.equal(channelReadTarget(tl, [{ id: '01F' }], '01E', false), '01F');
+test('channelReadTarget marks the newest message in view', () => {
+  const list = [{ id: '01A' }, { id: '01C' }, { id: '~sending', local: 'sending' }];
+  assert.equal(channelReadTarget(list, ''), '01C');
+  assert.equal(channelReadTarget(list, '01A'), '01C');
+  assert.equal(channelReadTarget(list, '01C'), '');
+  assert.equal(channelReadTarget(list, '01A', false), '');
+  assert.equal(channelReadTarget([], undefined), '');
+});
+
+test('firstUnread skips own messages but not automated ones', () => {
+  const list = [
+    { id: '1', author_kind: 'user', author_id: 'me' }, { id: '2', author_kind: 'user', author_id: 'me' },
+    { id: '3', author_kind: 'user', author_id: 'me', via: { kind: 'workflow', name: 'n' } }, { id: '4', author_kind: 'agent', author_id: 'a' },
+  ];
+  assert.equal(firstUnread(list, '1', 'me'), '3');
+  assert.equal(firstUnread(list, '3', 'me'), '4');
+  assert.equal(firstUnread(list, '4', 'me'), '');
+  assert.equal(firstUnread(list, '', 'me'), '');
+});
+
+test('run steps update in place and ignore gaps', () => {
+  let steps = applyRunStep(undefined, 0, { tool: 'a', status: 'running', ms: 0 });
+  steps = applyRunStep(steps, 0, { tool: 'a', status: 'ok', ms: 1200 });
+  assert.deepEqual(steps, [{ tool: 'a', status: 'ok', ms: 1200 }]);
+  assert.equal(applyRunStep(steps, 5, { tool: 'z', status: 'ok', ms: 1 }).length, 1);
+  assert.equal(stepsSummary([...steps, { tool: 'b', status: 'error', ms: 300 }]), '2 tool calls · 1.5s · 1 failed');
+  assert.equal(formatStepTime(125000), '2m 5s');
+});
+
+test('quick switcher ranks by prefix, then news', () => {
+  const list = [{ key: '1', label: 'my-dev', unread: 3 }, { key: '2', label: 'dev', unread: 0 }, { key: '3', label: 'ops', unread: 1 }];
+  assert.deepEqual(filterSwitcher(list, '#dev').map(e => e.key), ['2', '1']);
+  assert.deepEqual(filterSwitcher(list, '').map(e => e.key), ['1', '3', '2']);
+});
+
+test('reaction emoji are unique and match what the server accepts', async () => {
+  const { EMOJI_GROUPS } = await import(await moduleURL(new URL('../src/lib/helper/emoji-data.ts', import.meta.url)));
+  const all = EMOJI_GROUPS.flatMap(g => g.items.map(i => i.slice(0, i.indexOf(' '))));
+  assert.ok(all.length > 1000);
+  assert.equal(new Set(all).size, all.length);
+  for (const e of all) {
+    assert.ok([...e].length <= 16 && Buffer.byteLength(e) <= 64, e);
+    for (const c of e) {
+      const o = c.codePointAt(0);
+      assert.ok(o === 0x200d || o === 0xfe0f || (o >= 0xe0020 && o <= 0xe007f) || (o >= 0x1f000 && o <= 0x1faff) || (o >= 0x2000 && o < 0x3000 && /\p{S}/u.test(c)), e);
+    }
+  }
 });
 
 test('thread width is restored and clamped', () => {
@@ -322,4 +357,11 @@ test('thread commands are parsed only when exact', async () => {
   assert.deepEqual(channelCommandSuggestions('/re').map(c => c.name), ['retry']);
   assert.deepEqual(channelCommandSuggestions('/re x'), []);
   assert.deepEqual(channelCommandSuggestions('hi'), []);
+});
+
+test('mentions work with non-ASCII names', () => {
+  const members = [{ kind: 'agent', id: 'a', name: 'Çizer' }, { kind: 'user', id: 'u', name: 'Işıl Öz' }];
+  assert.deepEqual(parseMentions('@Çizer çiz, @ışıl-öz ve @Işıl-Öz.', members).map(m => m.id), ['a', 'u']);
+  assert.deepEqual(parseMentions('ş@Çizer', members), []);
+  assert.deepEqual(mentionQueryAt('selam @Çi', 9), { start: 6, query: 'Çi' });
 });

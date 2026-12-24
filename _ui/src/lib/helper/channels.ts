@@ -14,6 +14,9 @@ export interface SocketEvent {
   text?: string;
   offset?: number;
   call?: number;
+  /** run.progress: a tool call that started or ended. */
+  step?: { tool: string; status: 'running' | 'ok' | 'error'; ms: number };
+  step_index?: number;
 }
 
 /** A running answer's text as streamed so far. */
@@ -191,7 +194,7 @@ export function parseMentions(text: string, members: MentionCandidate[]): { kind
   for (const m of members) byHandle.set(mentionHandle(m.name).toLowerCase(), m);
   const out: { kind: 'user' | 'agent'; id: string }[] = [];
   const seen = new Set<string>();
-  const re = /(^|[^\w@])@([\w.-]+)/g;
+  const re = /(^|[^\p{L}\p{M}\p{N}_@])@([\p{L}\p{M}\p{N}_.-]+)/gu;
   let match: RegExpExecArray | null;
   while ((match = re.exec(text))) {
     const handle = match[2].replace(/[.-]+$/, '').toLowerCase();
@@ -210,7 +213,7 @@ export function parseMentions(text: string, members: MentionCandidate[]): { kind
  */
 export function mentionQueryAt(text: string, caret: number): { start: number; query: string } | null {
   const before = text.slice(0, caret);
-  const match = /(^|[^\w@])@([\w.-]*)$/.exec(before);
+  const match = /(^|[^\p{L}\p{M}\p{N}_@])@([\p{L}\p{M}\p{N}_.-]*)$/u.exec(before);
   if (!match) return null;
   return { start: caret - match[2].length - 1, query: match[2] };
 }
@@ -229,6 +232,7 @@ export interface GroupableMessage {
   author_kind: string;
   author_id: string;
   created_at: string;
+  via?: { kind: string; name: string };
 }
 
 /**
@@ -237,7 +241,7 @@ export interface GroupableMessage {
  */
 export function continuesGroup(prev: GroupableMessage | undefined, cur: GroupableMessage): boolean {
   if (!prev) return false;
-  if (prev.author_kind !== cur.author_kind || prev.author_id !== cur.author_id) return false;
+  if (prev.author_kind !== cur.author_kind || prev.author_id !== cur.author_id || prev.via?.name !== cur.via?.name) return false;
   const a = Date.parse(prev.created_at), b = Date.parse(cur.created_at);
   if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
   if (new Date(a).toDateString() !== new Date(b).toDateString()) return false;
@@ -369,10 +373,11 @@ export function snippetParts(snippet: string): { text: string; hit: boolean }[] 
 
 /** Hash route of a channel, optionally opening a thread and marking a
  * message (the server builds the same form for notifications). */
-export function channelRoute(id: string, opts: { thread?: string; message?: string } = {}): string {
+export function channelRoute(id: string, opts: { thread?: string; message?: string; ws?: string } = {}): string {
   const q = new URLSearchParams();
   if (opts.thread) q.set('thread', opts.thread);
   if (opts.message) q.set('message', opts.message);
+  if (opts.ws) q.set('ws', opts.ws);
   const qs = q.toString();
   return `/channels/${encodeURIComponent(id)}${qs ? '?' + qs : ''}`;
 }
@@ -450,33 +455,54 @@ export function channelErrorMessage(e: unknown, fallback: string): string {
 }
 
 /**
- * The message a member has now read up to, or '' when the read position
- * does not move. The open thread counts: its replies sort after the
- * timeline's last message (IDs are ULIDs), and mentions are answered in
- * threads, so reading only the timeline left those replies unread forever.
- * The position is a single ID, so while the timeline is not scrolled to its
- * end (timelineSeen false) the thread may only advance it up to the first
- * timeline message the person has not seen yet.
+ * The message to mark as read in a timeline or thread, or '' when there is
+ * nothing new or its end is not in view (seen false).
  */
-export function channelReadTarget(
-  timeline: { id: string }[],
-  thread: { id: string }[],
-  lastRead: string | undefined,
-  timelineSeen = true,
-): string {
-  const read = lastRead || '';
-  let target = timelineSeen ? timeline.at(-1)?.id || '' : '';
-  let threadLast = thread.at(-1)?.id || '';
-  if (!timelineSeen && threadLast) {
-    const firstUnseen = timeline.find(m => m.id > read)?.id;
-    if (firstUnseen && threadLast >= firstUnseen) {
-      // Replies older than that message are still safe to mark.
-      threadLast = [...thread].reverse().find(m => m.id < firstUnseen)?.id || '';
-    }
-  }
-  if (threadLast > target) target = threadLast;
-  if (!target || (read && read >= target)) return '';
-  return target;
+export function channelReadTarget(messages: { id: string; local?: unknown }[], lastRead: string | undefined, seen = true): string {
+  const last = seen ? messages.findLast(m => !m.local)?.id || '' : '';
+  return last > (lastRead || '') ? last : '';
+}
+
+/** First message after lastRead that is news to the person ('' for none). */
+export function firstUnread(messages: { id: string; author_kind: string; author_id: string; via?: unknown }[], lastRead: string | undefined, selfId: string): string {
+  if (!lastRead) return '';
+  return messages.find(m => m.id > lastRead && (m.via || !(m.author_kind === 'user' && m.author_id === selfId)))?.id || '';
+}
+
+interface RunStep { tool: string; status: 'running' | 'ok' | 'error'; ms: number }
+
+/** Applies a live tool step. A gap (missed event) leaves the list as it is. */
+export function applyRunStep(steps: RunStep[] | undefined, index: number, step: RunStep): RunStep[] {
+  const next = [...(steps || [])];
+  if (index <= next.length) next[index] = step;
+  return next;
+}
+
+/** "3 tools · 4.2s", with failures named. */
+export function stepsSummary(steps: RunStep[]): string {
+  const failed = steps.filter(s => s.status === 'error').length;
+  const parts = [`${steps.length} ${steps.length === 1 ? 'tool call' : 'tool calls'}`, formatStepTime(steps.reduce((n, s) => n + s.ms, 0))];
+  if (failed) parts.push(`${failed} failed`);
+  return parts.join(' · ');
+}
+
+export function formatStepTime(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`;
+}
+
+export interface SwitcherEntry { key: string; label: string; unread: number }
+
+/** Conversations for the quick switcher: names starting with the query come
+ * first, then the ones with news, otherwise in the order given. */
+export function filterSwitcher<T extends SwitcherEntry>(entries: T[], query: string, limit = 12): T[] {
+  const q = query.trim().toLowerCase().replace(/^[#@]/, '');
+  return entries
+    .map((e, i) => ({ e, i, label: e.label.toLowerCase() }))
+    .filter(x => !q || x.label.includes(q))
+    .sort((a, b) => Number(!!q && !a.label.startsWith(q)) - Number(!!q && !b.label.startsWith(q)) || Number(!a.e.unread) - Number(!b.e.unread) || a.i - b.i)
+    .slice(0, limit).map(x => x.e);
 }
 
 export const THREAD_WIDTH_KEY = 'at.channels.thread-width';

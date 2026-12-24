@@ -54,6 +54,8 @@
   import SkillConfigNode from '@/lib/components/workflow/SkillConfigNode.svelte';
   import AgentConfigNode from '@/lib/components/workflow/AgentConfigNode.svelte';
   import MCPConfigNode from '@/lib/components/workflow/MCPConfigNode.svelte';
+  import ChannelPostNode from '@/lib/components/workflow/ChannelPostNode.svelte';
+  import ChannelPostProps from '@/lib/components/workflow/ChannelPostProps.svelte';
   import EmailNode from '@/lib/components/workflow/EmailNode.svelte';
   import LogNode from '@/lib/components/workflow/LogNode.svelte';
   import WorkflowCallNode from '@/lib/components/workflow/WorkflowCallNode.svelte';
@@ -115,6 +117,7 @@
     agent_config: AgentConfigProps,
     mcp_config: MCPConfigProps,
     email: EmailProps,
+    channel_post: ChannelPostProps,
     log: LogProps,
     workflow_call: WorkflowCallProps,
     group: GroupProps,
@@ -156,6 +159,7 @@
     agent_config: AgentConfigNode,
     mcp_config: MCPConfigNode,
     email: EmailNode,
+    channel_post: ChannelPostNode,
     log: LogNode,
     workflow_call: WorkflowCallNode,
     group: GroupNode,

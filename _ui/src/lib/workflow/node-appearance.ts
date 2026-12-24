@@ -1,6 +1,6 @@
 import {
   ArrowRightFromLine, AudioLines, Binary, Bot, Braces, CalendarClock, CodeXml, Combine, DoorOpen, FileText,
-  Funnel, GitBranch, Globe, Group, ListChecks, Hourglass, LogIn, Mail, Mic, PencilLine, Plug, Repeat, Route, ScrollText,
+  Funnel, GitBranch, Globe, Group, Hash, ListChecks, Hourglass, LogIn, Mail, Mic, PencilLine, Plug, Repeat, Route, ScrollText,
   Sigma, Sparkles, SquareTerminal, StickyNote, Target, UserCog, Webhook, Workflow, BookOpen,
 } from 'lucide-svelte';
 
@@ -70,6 +70,7 @@ const appearances: Record<string, WorkflowNodeAppearance> = {
   workflow_call: { icon: Workflow, kind: 'integration' },
   http_request: { icon: Globe, kind: 'integration' },
   email: { icon: Mail, kind: 'integration' },
+  channel_post: { icon: Hash, kind: 'integration' },
   log: { icon: ScrollText, kind: 'code' },
   audio_generate: { icon: AudioLines, kind: 'media' },
   audio_transcribe: { icon: Mic, kind: 'media' },

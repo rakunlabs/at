@@ -44,6 +44,7 @@ var authUserDeletionTables = []struct {
 	// Reactions stay with the messages for the same reason.
 	{"channel_approvals", "run_by_user_id"},
 	{"channel_developer_state", "user_id"},
+	{"channel_thread_state", "user_id"},
 	{"channel_push_subscriptions", "user_id"},
 	{"agents", "owner_user_id"},
 	// Personal workflows; versions and triggers go with them by cascade.

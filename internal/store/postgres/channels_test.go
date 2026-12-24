@@ -231,16 +231,16 @@ func TestChannelMessagesThreadsUnreadAndDeletion(t *testing.T) {
 		t.Fatalf("after cursor: %+v %v", after, err)
 	}
 
-	// Bob's own reply advanced his read position only to his message; the
-	// two later root messages from Alice are unread for him.
+	// Bob's reply says nothing about the timeline: Alice's three messages
+	// there are unread for him.
 	list, err := p.ListChannels(f.bob, false)
-	if err != nil || len(list) != 1 || list[0].Unread != 2 {
+	if err != nil || len(list) != 1 || list[0].Unread != 3 {
 		t.Fatalf("unread: %+v %v", list, err)
 	}
-	if err := p.MarkChannelRead(f.bob, ch.ID, timeline[2].ID); err != nil {
+	if _, err := p.MarkChannelRead(f.bob, ch.ID, timeline[2].ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.MarkChannelRead(f.bob, ch.ID, root.ID); err != nil { // moving back is ignored
+	if _, err := p.MarkChannelRead(f.bob, ch.ID, root.ID); err != nil { // moving back is ignored
 		t.Fatal(err)
 	}
 	if list, _ := p.ListChannels(f.bob, false); list[0].Unread != 0 {
@@ -313,11 +313,11 @@ func TestChannelAgentMessagesAndSweep(t *testing.T) {
 	if err != nil || running.Status != service.ChannelMessageRun || running.RunByUserID != f.aliceID {
 		t.Fatalf("start: %+v %v", running, err)
 	}
-	done, err := p.FinishChannelAgentMessage(t.Context(), running.ID, "LGTM", service.ChannelMessagePosted, "", "trace-1", nil, nil)
+	done, err := p.FinishChannelAgentMessage(t.Context(), running.ID, service.ChannelAgentResult{Content: "LGTM", Status: service.ChannelMessagePosted, Error: "", TraceID: "trace-1"})
 	if err != nil || done.Content != "LGTM" || done.TraceID != "trace-1" {
 		t.Fatalf("finish: %+v %v", done, err)
 	}
-	if _, err := p.FinishChannelAgentMessage(t.Context(), running.ID, "again", service.ChannelMessagePosted, "", "", nil, nil); !errors.Is(err, service.ErrChannelMessageGone) {
+	if _, err := p.FinishChannelAgentMessage(t.Context(), running.ID, service.ChannelAgentResult{Content: "again", Status: service.ChannelMessagePosted, Error: "", TraceID: ""}); !errors.Is(err, service.ErrChannelMessageGone) {
 		t.Fatalf("finished twice: %v", err)
 	}
 
@@ -499,7 +499,7 @@ func TestChannelApprovals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.FinishChannelAgentMessage(t.Context(), stopped.ID, "", service.ChannelMessageFailed, "Stopped.", "", nil, nil); err != nil {
+	if _, err := p.FinishChannelAgentMessage(t.Context(), stopped.ID, service.ChannelAgentResult{Content: "", Status: service.ChannelMessageFailed, Error: "Stopped.", TraceID: ""}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := p.DecideChannelApproval(f.alice, orphan.ID, true, false); !errors.Is(err, service.ErrChannelApprovalClosed) || got.Status != service.ChannelApprovalCancelled {
@@ -560,7 +560,7 @@ func TestChannelInbox(t *testing.T) {
 		t.Fatalf("inbox = %v, want %v", kinds, want)
 	}
 	// Reading the DM clears it; Alice's inbox has nothing of Bob's.
-	if err := p.MarkChannelRead(f.bob, dm.ID, items[1].Message.ID); err != nil {
+	if _, err := p.MarkChannelRead(f.bob, dm.ID, items[1].Message.ID); err != nil {
 		t.Fatal(err)
 	}
 	items, _ = p.ListChannelInbox(f.bob, 50)
@@ -823,7 +823,7 @@ func TestChannelReviewFixes(t *testing.T) {
 		if err := p.DeleteChannelMessage(f.alice, ch.ID, running.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.FinishChannelAgentMessage(t.Context(), running.ID, "secret answer", service.ChannelMessagePosted, "", "", nil, nil); !errors.Is(err, service.ErrChannelMessageGone) {
+		if _, err := p.FinishChannelAgentMessage(t.Context(), running.ID, service.ChannelAgentResult{Content: "secret answer", Status: service.ChannelMessagePosted, Error: "", TraceID: ""}); !errors.Is(err, service.ErrChannelMessageGone) {
 			t.Fatalf("finished a deleted answer: %v", err)
 		}
 		got, _ := p.GetChannelMessage(f.bob, ch.ID, running.ID)
@@ -838,7 +838,7 @@ func TestChannelReviewFixes(t *testing.T) {
 			t.Fatal(err)
 		}
 		long := strings.Repeat("ğ", service.ChannelMessageMaxBytes) // 2 bytes each
-		done, err := p.FinishChannelAgentMessage(t.Context(), running.ID, long, service.ChannelMessagePosted, strings.Repeat("ş", 1500), "", nil, nil)
+		done, err := p.FinishChannelAgentMessage(t.Context(), running.ID, service.ChannelAgentResult{Content: long, Status: service.ChannelMessagePosted, Error: strings.Repeat("ş", 1500), TraceID: ""})
 		if err != nil {
 			t.Fatalf("finish: %v", err)
 		}
@@ -868,7 +868,7 @@ func TestChannelReviewFixes(t *testing.T) {
 	})
 
 	t.Run("read position only accepts real messages", func(t *testing.T) {
-		if err := p.MarkChannelRead(f.bob, ch.ID, "~~~~~~~~~~~~~~~~~~~~~~~~~~"); err != nil {
+		if _, err := p.MarkChannelRead(f.bob, ch.ID, "~~~~~~~~~~~~~~~~~~~~~~~~~~"); err != nil {
 			t.Fatal(err)
 		}
 		msg, _ := p.PostChannelMessage(f.alice, service.ChannelMessage{ChannelID: ch.ID, Content: "new"})

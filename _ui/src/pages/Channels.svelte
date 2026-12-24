@@ -2,24 +2,21 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { push, router } from 'svelte-spa-router';
-  import { Hash, Lock, Plus, Search, X, Loader2, Users, Archive, ArchiveRestore, LogOut, Bot, UserPlus, MessageSquare, PanelLeft, ArrowLeft, ArrowDown, Pencil, Settings2, Inbox, Bell, NotebookPen, Pin, TerminalSquare } from 'lucide-svelte';
+  import { Hash, Lock, Plus, Search, X, Loader2, Users, Archive, ArchiveRestore, LogOut, Bot, UserPlus, MessageSquare, PanelLeft, ArrowLeft, ArrowDown, Pencil, Settings2, Inbox, Bell, BellOff, MessageSquareReply, NotebookPen, Pin, TerminalSquare } from 'lucide-svelte';
   import { storeNavbar } from '@/lib/store/store.svelte';
   import { storeAuth } from '@/lib/store/auth.svelte';
   import { addToast } from '@/lib/store/toast.svelte';
   import {
-    listChannels, getChannel, createChannel, openDirectMessage, updateChannel, joinChannel,
+    listChannels, getChannel, openDirectMessage, updateChannel,
     addChannelMembers, removeChannelMember, markChannelRead, listChannelMessages, getChannelMessage,
     postChannelMessage, editChannelMessage, deleteChannelMessage, stopChannelRun, channelSocketURL,
-    setChannelAgentAutoReply, getChannelSettings, saveChannelSettings, decideChannelApproval, getChannelInbox, setChannelReaction, setChannelPin, listChannelPins, runChannelCommand, searchChannelMessages, getChannelDirectory,
+    setChannelAgentAutoReply, listChannelThreads, followChannelThread, setChannelNotify, markChannelUnread, decideChannelApproval, getChannelInbox, setChannelReaction, setChannelPin, listChannelPins, runChannelCommand, searchChannelMessages, getChannelDirectory,
     type ChannelDirectoryEntry,
     type ChannelInboxItem, type ChannelSearchHit,
-    type Channel, type ChannelMessage, type ChannelRef, type ChannelSettings,
+    type Channel, type ChannelMessage, type ChannelRef, type ChannelThread, type ChannelNotifyMode, type ChannelRunStep,
   } from '@/lib/api/channels';
-  import { can } from '@/lib/store/workspace.svelte';
   import { setChannelInboxAttention } from '@/lib/store/channel-inbox.svelte';
-  import { getInfo } from '@/lib/api/gateway';
-  import { isNativeAdmin } from '@/lib/store/auth.svelte';
-  import { judgeChoices, channelErrorMessage, channelReadTarget, draftKey, noteTyping, clearTyping, pruneTyping, typingPlace, typingLabel, type TypingState, readThreadWidth, type JudgeChoice, ChannelSocket, channelTitle, mergeMessages, toggleReaction, channelRoute, applyStreamedText, type StreamedText, type ParsedChannelCommand, type MentionCandidate, type SocketEvent } from '@/lib/helper/channels';
+  import { channelErrorMessage, channelReadTarget, firstUnread, applyRunStep, draftKey, noteTyping, clearTyping, pruneTyping, typingPlace, typingLabel, type TypingState, readThreadWidth, ChannelSocket, channelTitle, mergeMessages, toggleReaction, channelRoute, applyStreamedText, type StreamedText, type ParsedChannelCommand, type MentionCandidate, type SocketEvent } from '@/lib/helper/channels';
   import ChannelMessageList from '@/lib/components/channels/ChannelMessageList.svelte';
   import ChannelComposer from '@/lib/components/channels/ChannelComposer.svelte';
   import ChannelNotifications from '@/lib/components/channels/ChannelNotifications.svelte';
@@ -29,6 +26,16 @@
   import { isFeatureEnabled } from '@/lib/store/features.svelte';
   import { FEATURE_DEVELOPER_SPACES } from '@/lib/api/features';
   import ChannelThreadPanel from '@/lib/components/channels/ChannelThreadPanel.svelte';
+  import ChannelMembersPanel from '@/lib/components/channels/ChannelMembersPanel.svelte';
+  import ChannelCreateDialog from '@/lib/components/channels/ChannelCreateDialog.svelte';
+  import ChannelSettingsDialog from '@/lib/components/channels/ChannelSettingsDialog.svelte';
+  import ChannelBrowseDialog from '@/lib/components/channels/ChannelBrowseDialog.svelte';
+  import ChannelPicker from '@/lib/components/channels/ChannelPicker.svelte';
+  import ChannelThreads from '@/lib/components/channels/ChannelThreads.svelte';
+  import ChannelSwitcher, { type SwitcherItem } from '@/lib/components/channels/ChannelSwitcher.svelte';
+  import { copyText } from '@/lib/helper/clipboard';
+  import { deploymentUrl } from '@/lib/helper/deployment-url';
+  import { workspaceTransport } from '@/lib/api/transport';
   import ChannelInbox from '@/lib/components/channels/ChannelInbox.svelte';
   import ChannelSearchResults from '@/lib/components/channels/ChannelSearchResults.svelte';
 
@@ -42,7 +49,6 @@
 
   let selfId = $state('');
   let channels = $state<Channel[]>([]);
-  let browsable = $state<Channel[]>([]);
   let directory = $state<DirectoryEntry[]>([]);
   let loading = $state(true);
   let loadError = $state('');
@@ -79,31 +85,28 @@
   let notesRefresh = $state(0);
   let dialog = $state<'' | 'create' | 'dm' | 'browse' | 'add' | 'settings' | 'notifications'>('');
   let showInbox = $state(false);
+  let showThreads = $state(false);
+  let threads = $state<ChannelThread[]>([]);
+  let threadsLoading = $state(false);
+  let switching = $state(false);
+  // Tools of running answers as they are used (run.progress).
+  let liveSteps = $state<Record<string, ChannelRunStep[]>>({});
+  // Where the "New" divider sits in the open thread.
+  let threadNewFrom = $state('');
+  // Marked unread by hand: reading here waits until the person moves on.
+  let holdRead = '';
   // Message search results (null: not searching).
   let searchHits = $state<ChannelSearchHit[] | null>(null);
   let searching = $state(false);
   let searchHere = $state(false);
+  let searchFrom = $state('');
+  let searchFiles = $state(false);
   let searchedFor = $state('');
   let inbox = $state<ChannelInboxItem[]>([]);
   let inboxAttention = $state(0);
   let inboxLoading = $state(false);
-  let settings = $state<ChannelSettings | null>(null);
-  let judgeDraft = $state('');
-  let routerDraft = $state(true);
-  let judgeOptions = $state<JudgeChoice[]>([]);
-  const selectedJudge = $derived(judgeOptions.find(o => o.value === judgeDraft));
-  let savingSettings = $state(false);
-  const canConfigure = $derived(isNativeAdmin() || can('workspace.write'));
   let editingTopic = $state(false);
   let topicDraft = $state('');
-
-  // Create-channel form
-  let newKind = $state<'public' | 'private'>('public');
-  let newName = $state('');
-  let newTopic = $state('');
-  let newMembers = $state<ChannelRef[]>([]);
-  let creating = $state(false);
-  let pickerSearch = $state('');
 
   const nameIndex = $derived.by(() => {
     const map = new Map<string, string>();
@@ -128,6 +131,7 @@
   const rooms = $derived(filtered.filter(ch => ch.kind !== 'dm' && !ch.archived_at));
   const directs = $derived(filtered.filter(ch => ch.kind === 'dm' && !ch.archived_at));
   const archived = $derived(filtered.filter(ch => ch.archived_at));
+  const threadNews = $derived(channels.reduce((n, c) => n + (c.notify === 'mute' ? 0 : c.thread_unread), 0));
   const canManage = $derived(!!current && (current.role === 'owner'));
 
   const socket = new ChannelSocket({
@@ -177,6 +181,8 @@
     showSpaces = false;
     pins = [];
     streamed = {};
+    liveSteps = {};
+    holdRead = '';
     editingTopic = false;
     loadingMessages = true;
     stickToBottom = true;
@@ -202,8 +208,7 @@
       socket.subscribe([id]);
       showListMobile = false;
       // The first message I have not read, by someone else.
-      const read = ch.last_read_message_id || '';
-      newFromId = read ? page.find(m => m.id > read && !(m.author_kind === 'user' && m.author_id === selfId))?.id || '' : '';
+      newFromId = firstUnread(page, ch.last_read_message_id, selfId);
       await tick();
       const first = newFromId ? document.getElementById(`channel-msg-${newFromId}`) : null;
       if (first && messagesEl && first.offsetTop > messagesEl.clientHeight / 2) {
@@ -214,7 +219,7 @@
       } else {
         scrollToBottom(messagesEl);
       }
-      void markRead();
+      markRead();
     } catch (e: any) {
       if (params.id !== id) return;
       current = null;
@@ -259,7 +264,8 @@
   }
 
   async function openThread(root: ChannelMessage) {
-    if (threadRoot?.id !== root.id) threadMessages = [];
+    const reopened = threadRoot?.id === root.id;
+    if (!reopened) { threadMessages = []; threadNewFrom = ''; if (holdRead !== root.channel_id) holdRead = ''; }
     threadRoot = root;
     showMembers = false;
     showNotes = false;
@@ -278,9 +284,12 @@
       }
       threadRoot = loaded;
       threadMessages = list.filter(m => m.id !== root.id);
+      if (!reopened && loaded.thread_following) threadNewFrom = firstUnread(threadMessages, loaded.thread_last_read_id, selfId);
       await tick();
-      scrollToBottom(threadEl);
-      void markRead();
+      const first = threadNewFrom && !reopened ? document.getElementById(`channel-msg-${threadNewFrom}`) : null;
+      if (first) first.scrollIntoView({ block: 'center' });
+      else scrollToBottom(threadEl);
+      markRead();
     } catch {
       if (threadRoot?.id !== root.id) return;
       threadRoot = null;
@@ -293,6 +302,7 @@
   // Refetch everything that may have changed while events were not arriving.
   async function resync() {
     void loadInbox();
+    if (showThreads) void loadThreads();
     await loadChannels();
     if (current) {
       const id = current.id;
@@ -354,7 +364,7 @@
           const msg = await getChannelMessage(chID, ev.message).catch(() => null);
           if (!msg || !stillOn(chID)) return;
           // The stored answer replaces the streamed text once the run is done.
-          if (msg.status !== 'running' && streamed[msg.id]) delete streamed[msg.id];
+          if (msg.status !== 'running') { delete streamed[msg.id]; delete liveSteps[msg.id]; }
           // A posted message ends its author's typing notice.
           if (ev.type === 'message.created' && msg.author_kind === 'user') typingState = clearTyping(typingState, typingPlace(chID, msg.thread_root_id || ''), msg.author_id);
           if (ev.type === 'message.created' && msg.author_kind === 'user' && msg.author_id === selfId) {
@@ -379,30 +389,39 @@
             messages = mergeMessages(messages, [msg]);
             if (nearBottom) { await tick(); scrollToBottom(messagesEl); }
             else if (isNew) newBelow++;
-            if (document.visibilityState === 'visible') void markRead();
+            markRead();
           } else {
-            // Reply counters live on the root; refresh it in place.
-            const rootIdx = messages.findIndex(m => m.id === msg.thread_root_id);
-            if (rootIdx >= 0 && ev.type === 'message.created') {
+            // Reply counters and the person's own thread state live on the
+            // root; refresh it in place when a reply arrives or is finished.
+            const shown = threadRoot?.id === msg.thread_root_id || messages.some(m => m.id === msg.thread_root_id);
+            if (shown && (ev.type === 'message.created' || (msg.author_kind === 'agent' && msg.status !== 'running'))) {
               const root = await getChannelMessage(chID, msg.thread_root_id).catch(() => null);
-              if (root && stillOn(chID)) messages = mergeMessages(messages, [root]);
-              if (root && stillOn(chID) && msg.author_kind === 'agent' && openOnAnswer.delete(root.id) && !threadRoot) void openThread(root);
+              if (!stillOn(chID)) return;
+              if (root) {
+                if (messages.some(m => m.id === root.id)) messages = mergeMessages(messages, [root]);
+                if (threadRoot?.id === root.id) threadRoot = root;
+                if (ev.type === 'message.created' && msg.author_kind === 'agent' && openOnAnswer.delete(root.id) && !threadRoot) void openThread(root);
+              }
             }
             if (threadRoot && msg.thread_root_id === threadRoot.id) {
               const nearBottom = isNearBottom(threadEl);
               threadMessages = mergeMessages(threadMessages, [msg]);
               if (nearBottom) { await tick(); scrollToBottom(threadEl); }
-              if (document.visibilityState === 'visible') void markRead();
+              markRead();
             }
           }
           if (threadRoot && msg.id === threadRoot.id) threadRoot = msg;
           if (showPins && (ev.detail === 'pin' || pins.some(p => p.id === msg.id))) void loadPins();
         }
-        if (ev.type === 'message.created' && (!current || chID !== current.id)) scheduleChannelRefresh();
+        // An answer counts as unread once it is finished, and thread counts
+        // change for the open channel as well.
+        if (!current || chID !== current.id || ev.thread) scheduleChannelRefresh();
+        if (ev.thread && showThreads) scheduleThreads();
         break;
       }
       case 'run.progress':
         if (ev.message && ev.detail) progress[ev.message] = ev.detail;
+        if (ev.message && ev.step) liveSteps[ev.message] = applyRunStep(liveSteps[ev.message], ev.step_index ?? 0, ev.step);
         break;
       case 'run.text':
         if (ev.message) {
@@ -636,39 +655,147 @@
     }
   }
 
-  let readTimer: ReturnType<typeof setTimeout> | null = null;
-  async function markRead() {
-    if (!current?.is_member) return;
-    const target = channelReadTarget(messages.filter(m => !m.local), threadRoot?.channel_id === current.id ? threadMessages.filter(m => !m.local) : [], current.last_read_message_id, stickToBottom);
-    if (!target) return;
-    const last = { id: target };
-    if (readTimer) clearTimeout(readTimer);
-    const id = current.id;
-    readTimer = setTimeout(async () => {
-      if (!stillOn(id)) return;
+  // The timeline and each thread have their own read position. The server
+  // answers with the one it stored: it stays before an answer that is still
+  // being written, so the finished answer counts as new.
+  const readTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  function queueRead(place: string, run: () => Promise<void>) {
+    clearTimeout(readTimers.get(place));
+    readTimers.set(place, setTimeout(async () => {
+      readTimers.delete(place);
       try {
-        await markChannelRead(id, last.id);
-        if (stillOn(id) && current) current.last_read_message_id = last.id;
+        await run();
         scheduleInbox();
-        channels = channels.map(c => c.id === id ? { ...c, unread: 0, last_read_message_id: last.id } : c);
       } catch { /* best effort */ }
-    }, 300);
+    }, 300));
+  }
+  function markRead() {
+    if (!current?.is_member || document.visibilityState !== 'visible') return;
+    const id = current.id;
+    const target = holdRead === id ? '' : channelReadTarget(messages, current.last_read_message_id, stickToBottom);
+    if (target) queueRead(id, async () => {
+      const at = await markChannelRead(id, target);
+      if (stillOn(id) && current) current.last_read_message_id = at;
+      channels = channels.map(c => c.id === id ? { ...c, unread: 0, last_read_message_id: at } : c);
+    });
+    const root = threadRoot;
+    if (!root?.thread_following || root.channel_id !== id || holdRead === root.id) return;
+    const reply = channelReadTarget(threadMessages, root.thread_last_read_id, isNearBottom(threadEl));
+    if (reply) queueRead(root.id, async () => {
+      const at = await markChannelRead(id, reply, root.id);
+      patchThread(root.id, { thread_last_read_id: at, thread_unread: 0 });
+      scheduleChannelRefresh();
+      if (showThreads) scheduleThreads();
+    });
+  }
+  function patchThread(rootId: string, patch: Partial<ChannelMessage>) {
+    if (threadRoot?.id === rootId) threadRoot = { ...threadRoot, ...patch };
+    messages = messages.map(m => m.id === rootId ? { ...m, ...patch } : m);
   }
 
-  async function submitCreate() {
-    if (creating) return;
-    creating = true;
+  async function markUnread(msg: ChannelMessage) {
+    const place = msg.thread_root_id || msg.channel_id;
+    clearTimeout(readTimers.get(place));
+    readTimers.delete(place);
+    holdRead = place;
     try {
-      const ch = await createChannel({ kind: newKind, name: newName, topic: newTopic, members: newMembers });
-      dialog = '';
-      newName = ''; newTopic = ''; newMembers = [];
+      await markChannelUnread(msg.channel_id, msg.id);
+      if (msg.thread_root_id) {
+        threadNewFrom = msg.id;
+        const root = await getChannelMessage(msg.channel_id, msg.thread_root_id).catch(() => null);
+        if (root) patchThread(root.id, root);
+      }
+      else newFromId = msg.id;
       await loadChannels();
-      push(`/channels/${ch.id}`);
-    } catch (e: any) {
-      addToast(channelErrorMessage(e, 'Could not create the channel.'), 'alert');
-    } finally {
-      creating = false;
+      scheduleInbox();
+    } catch (e) {
+      holdRead = '';
+      addToast(channelErrorMessage(e, 'Could not mark the message unread.'), 'alert');
     }
+  }
+
+  async function follow(on: boolean) {
+    if (!threadRoot) return;
+    const { id, channel_id } = threadRoot;
+    try {
+      await followChannelThread(channel_id, id, on);
+      patchThread(id, { thread_following: on, thread_unread: 0, thread_last_read_id: threadMessages.findLast(m => !m.local)?.id || id });
+      scheduleChannelRefresh();
+      if (showThreads) scheduleThreads();
+    } catch (e) {
+      addToast(channelErrorMessage(e, 'Could not change following.'), 'alert');
+    }
+  }
+
+  async function changeNotify(mode: ChannelNotifyMode) {
+    if (!current) return;
+    const id = current.id;
+    try {
+      await setChannelNotify(id, mode);
+      channels = channels.map(c => c.id === id ? { ...c, notify: mode } : c);
+      if (stillOn(id) && current) current.notify = mode;
+    } catch (e) {
+      addToast(channelErrorMessage(e, 'Could not save.'), 'alert');
+    }
+  }
+
+  async function copyLink(msg: ChannelMessage) {
+    const route = channelRoute(msg.channel_id, { thread: msg.thread_root_id, message: msg.id, ws: workspaceTransport.selected });
+    addToast(await copyText(deploymentUrl('#' + route)) ? 'Link copied.' : 'Could not copy the link.', 'info');
+  }
+
+  function retry(msg: ChannelMessage) {
+    void command({ name: 'retry', agentId: msg.author_id, focus: '' }, msg.thread_root_id);
+  }
+
+  let threadsTimer: ReturnType<typeof setTimeout> | null = null;
+  async function loadThreads() {
+    threadsLoading = threads.length === 0;
+    try {
+      threads = await listChannelThreads();
+    } catch (e) {
+      addToast(channelErrorMessage(e, 'Could not load your threads.'), 'alert');
+    } finally {
+      threadsLoading = false;
+    }
+  }
+  function scheduleThreads() {
+    if (threadsTimer) return;
+    threadsTimer = setTimeout(() => { threadsTimer = null; void loadThreads(); }, 600);
+  }
+
+  // Ctrl+K: conversations first, then people and agents without a direct
+  // message yet.
+  const switcherItems = $derived.by<SwitcherItem[]>(() => {
+    const open = channels.filter(c => !c.archived_at);
+    const known = new Set(open.filter(c => c.kind === 'dm').flatMap(c => {
+      const others = (c.members || []).filter(m => !(m.kind === 'user' && m.id === selfId));
+      return others.length === 1 ? [others[0].kind + ':' + others[0].id] : [];
+    }));
+    return [
+      ...open.map(c => ({ key: c.id, label: channelTitle(c, selfId), unread: c.unread + c.thread_unread, kind: c.kind, id: c.id })),
+      ...directory.filter(e => !(e.kind === 'user' && e.id === selfId) && !known.has(e.kind + ':' + e.id))
+        .map(e => ({ key: e.kind + ':' + e.id, label: e.name, unread: 0, kind: e.kind, id: e.id })),
+    ];
+  });
+  function switchTo(item: SwitcherItem) {
+    switching = false;
+    if (item.kind === 'user' || item.kind === 'agent') {
+      const entry = directory.find(e => e.kind === item.kind && e.id === item.id);
+      if (entry) void startDM(entry);
+    } else push(`/channels/${item.id}`);
+  }
+  function globalKey(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k' && !dialog) {
+      e.preventDefault();
+      switching = !switching;
+    }
+  }
+
+  async function created(ch: Channel) {
+    dialog = '';
+    await loadChannels();
+    push(`/channels/${ch.id}`);
   }
 
   async function startDM(entry: DirectoryEntry) {
@@ -679,29 +806,6 @@
       push(`/channels/${ch.id}`);
     } catch (e: any) {
       addToast(channelErrorMessage(e, 'Could not open the conversation.'), 'alert');
-    }
-  }
-
-  async function openBrowse() {
-    dialog = 'browse';
-    try {
-      browsable = (await listChannels(true)).filter(c => c.kind === 'public');
-    } catch (e) {
-      // An empty list would read as "no public channels".
-      browsable = [];
-      dialog = '';
-      addToast(channelErrorMessage(e, 'Could not list the channels.'), 'alert');
-    }
-  }
-
-  async function join(ch: Channel) {
-    try {
-      await joinChannel(ch.id);
-      dialog = '';
-      await loadChannels();
-      push(`/channels/${ch.id}`);
-    } catch (e: any) {
-      addToast(channelErrorMessage(e, 'Could not join the channel.'), 'alert');
     }
   }
 
@@ -766,43 +870,6 @@
     }
   }
 
-  async function openSettings() {
-    dialog = 'settings';
-    try {
-      settings = await getChannelSettings();
-      judgeDraft = settings.judge_provider;
-      routerDraft = settings.router_enabled;
-    } catch (e) {
-      settings = null;
-      dialog = '';
-      addToast(channelErrorMessage(e, 'Could not load the answer settings.'), 'alert');
-      return;
-    }
-    try {
-      // Decision providers first: they answer in one fast call; any other
-      // provider answers through its chat model.
-      const providers = (await getInfo()).providers || [];
-      judgeOptions = judgeChoices(providers);
-    } catch (e) {
-      // Without the list the form would claim no provider is configured.
-      judgeOptions = [];
-      addToast(channelErrorMessage(e, 'Could not list the providers; the judge list is incomplete.'), 'alert');
-    }
-  }
-
-  async function submitSettings() {
-    savingSettings = true;
-    try {
-      settings = await saveChannelSettings({ judge_provider: judgeDraft, router_enabled: routerDraft });
-      dialog = '';
-      addToast('Channel settings saved.', 'info');
-    } catch (e: any) {
-      addToast(channelErrorMessage(e, 'Could not save the settings.'), 'alert');
-    } finally {
-      savingSettings = false;
-    }
-  }
-
   let inboxTimer: ReturnType<typeof setTimeout> | null = null;
   async function loadInbox() {
     inboxLoading = inbox.length === 0;
@@ -829,12 +896,13 @@
   }
   async function runSearch() {
     const q = search.trim();
-    if (!q) { searchHits = null; return; }
+    if (!q && !searchFrom && !searchFiles) { searchHits = null; return; }
     searching = true;
     showInbox = false;
+    showThreads = false;
     searchedFor = q;
     try {
-      searchHits = await searchChannelMessages({ q, channel: searchHere && current ? current.id : undefined, limit: 50 });
+      searchHits = await searchChannelMessages({ q, channel: searchHere && current ? current.id : undefined, from: searchFrom || undefined, has: searchFiles ? 'file' : undefined, limit: 50 });
     } catch (e: any) {
       addToast(channelErrorMessage(e, 'Search failed.'), 'alert');
     } finally {
@@ -880,7 +948,7 @@
     atBottom = stickToBottom;
     if (atBottom) newBelow = 0;
     if (messagesEl && messagesEl.scrollTop < 80 && hasOlder) void loadOlder();
-    if (stickToBottom) void markRead();
+    if (stickToBottom) markRead();
   }
 
   // ─── Lifecycle ───
@@ -904,7 +972,8 @@
     if (typingTimer) clearTimeout(typingTimer);
     if (refreshTimer) clearTimeout(refreshTimer);
     if (inboxTimer) clearTimeout(inboxTimer);
-    if (readTimer) clearTimeout(readTimer);
+    for (const t of readTimers.values()) clearTimeout(t);
+    if (threadsTimer) clearTimeout(threadsTimer);
     if (highlightTimer) clearTimeout(highlightTimer);
     for (const t of awaitTimers) clearTimeout(t);
   });
@@ -932,61 +1001,40 @@
   });
 
   function visibilityChange() {
-    if (document.visibilityState === 'visible' && stickToBottom) void markRead();
+    if (document.visibilityState === 'visible') markRead();
   }
 
   // Personal agents may only join the owner's DMs, so they are offered only there.
   const pickerEntries = $derived.by(() => {
-    const q = pickerSearch.trim().toLowerCase();
     const existing = new Set((current?.members || []).map(m => m.kind + ':' + m.id));
     return directory
       .filter(e => !(e.kind === 'user' && e.id === selfId))
       .filter(e => dialog !== 'add' || !existing.has(e.kind + ':' + e.id))
-      .filter(e => dialog === 'dm' || !(e.kind === 'agent' && e.personal))
-      .filter(e => !q || e.name.toLowerCase().includes(q));
+      .filter(e => dialog === 'dm' || !(e.kind === 'agent' && e.personal));
   });
 </script>
 
 <svelte:document onvisibilitychange={visibilityChange} />
+<svelte:window onkeydown={globalKey} />
 
 {#snippet channelRow(ch: Channel)}
   {@const active = current?.id === ch.id}
+  {@const muted = ch.notify === 'mute'}
   <a
     href={`#/channels/${ch.id}`}
     aria-current={active ? 'page' : undefined}
     class={['flex min-h-8 items-center gap-2 px-3 py-1 text-sm focus-visible:outline-2 focus-visible:outline-accent',
-      active ? 'bg-dark-elevated text-dark-text' : ch.unread ? 'font-semibold text-dark-text hover:bg-dark-surface' : 'text-dark-text-secondary hover:bg-dark-surface hover:text-dark-text']}
+      active ? 'bg-dark-elevated text-dark-text' : ch.unread && !muted ? 'font-semibold text-dark-text hover:bg-dark-surface' : 'text-dark-text-secondary hover:bg-dark-surface hover:text-dark-text']}
   >
     {#if ch.kind === 'dm'}
       {@const others = (ch.members || []).filter(m => !(m.kind === 'user' && m.id === selfId))}
       {#if others.length === 1 && others[0].kind === 'agent'}<Bot size={14} class={active ? 'text-oc-peach' : 'text-oc-violet'} />{:else}<MessageSquare size={14} class={active ? 'text-oc-peach' : ''} />{/if}
     {:else if ch.kind === 'private'}<Lock size={14} class={active ? 'text-oc-peach' : ''} />{:else}<Hash size={14} class={active ? 'text-oc-peach' : ''} />{/if}
     <span class="min-w-0 flex-1 truncate">{channelTitle(ch, selfId)}</span>
-    {#if ch.unread > 0 && !active}<span class="min-w-5 bg-accent px-1 text-center text-[10px] font-semibold text-dark-base" aria-label={`${ch.unread} unread`}>{ch.unread > 99 ? '99+' : ch.unread}</span>{/if}
+    {#if muted}<BellOff size={11} class="shrink-0 text-dark-text-faint" aria-label="Muted" />{/if}
+    {#if ch.thread_unread > 0}<span class="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-accent" title={`${ch.thread_unread} ${ch.thread_unread === 1 ? 'thread' : 'threads'} with new replies`}><MessageSquareReply size={11} />{ch.thread_unread}</span>{/if}
+    {#if ch.unread > 0 && !active}<span class={["min-w-5 px-1 text-center text-[10px] font-semibold", muted ? "text-dark-text-muted" : "bg-accent text-dark-base"]} aria-label={`${ch.unread} unread`}>{ch.unread > 99 ? '99+' : ch.unread}</span>{/if}
   </a>
-{/snippet}
-
-{#snippet pickerList(onpick: (e: DirectoryEntry) => void, selected?: ChannelRef[])}
-  <label class="mb-2 flex h-8 items-center gap-2 border border-dark-border px-2 text-dark-text-secondary focus-within:border-accent">
-    <Search size={13} /><input bind:value={pickerSearch} placeholder="Find people and agents…" aria-label="Find people and agents" class="w-full bg-transparent text-sm text-dark-text outline-none" />
-  </label>
-  <ul class="max-h-72 overflow-y-auto border border-dark-border">
-    {#each pickerEntries as e (e.kind + e.id)}
-      {@const isSelected = selected?.some(s => s.kind === e.kind && s.id === e.id)}
-      <li>
-        <button type="button" onclick={() => onpick(e)} class={['flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-dark-surface', isSelected ? 'bg-dark-elevated' : '']}>
-          {#if e.kind === 'agent'}<Bot size={14} class="shrink-0 text-oc-violet" />{:else}<Users size={14} class="shrink-0 text-dark-text-muted" />{/if}
-          <span class="min-w-0 flex-1">
-            <span class="block truncate text-dark-text">{e.name}{e.personal ? ' (personal)' : ''}</span>
-            {#if e.description}<span class="block truncate text-xs text-dark-text-muted">{e.description}</span>{/if}
-          </span>
-          {#if isSelected}<span class="text-xs text-oc-green">Added</span>{/if}
-        </button>
-      </li>
-    {:else}
-      <li class="px-3 py-4 text-center text-xs text-dark-text-muted">Nobody to add.</li>
-    {/each}
-  </ul>
 {/snippet}
 
 <div class="flex h-full min-h-0 bg-dark-base">
@@ -1002,18 +1050,22 @@
         <span class={['size-1.5', connected ? 'bg-oc-green' : 'bg-dark-text-faint']} title={connected ? 'Live' : 'Reconnecting…'} aria-label={connected ? 'Live updates connected' : 'Live updates reconnecting'}></span>
       </h2>
       <div class="flex items-center">
-        <button onclick={() => { showInbox = !showInbox; if (showInbox) void loadInbox(); }} aria-pressed={showInbox} title="Inbox" aria-label={inboxAttention ? `Inbox, ${inboxAttention} need attention` : 'Inbox'} class="relative flex size-8 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text">
+        <button onclick={() => { showInbox = !showInbox; showThreads = false; if (showInbox) void loadInbox(); }} aria-pressed={showInbox} title="Inbox" aria-label={inboxAttention ? `Inbox, ${inboxAttention} need attention` : 'Inbox'} class="relative flex size-8 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text">
           <Inbox size={15} />
           {#if inboxAttention > 0}<span class="absolute right-0.5 top-0.5 min-w-3.5 bg-oc-peach px-0.5 text-center text-[9px] font-semibold leading-3.5 text-dark-base">{inboxAttention > 9 ? '9+' : inboxAttention}</span>{/if}
         </button>
+        <button onclick={() => { showThreads = !showThreads; showInbox = false; if (showThreads) void loadThreads(); }} aria-pressed={showThreads} title="Threads you follow" aria-label={threadNews ? `Threads, ${threadNews} with new replies` : 'Threads'} class="relative flex size-8 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text">
+          <MessageSquareReply size={15} />
+          {#if threadNews > 0}<span class="absolute right-0.5 top-0.5 min-w-3.5 bg-accent px-0.5 text-center text-[9px] font-semibold leading-3.5 text-dark-base">{threadNews > 9 ? '9+' : threadNews}</span>{/if}
+        </button>
         <button onclick={() => { dialog = 'notifications'; }} title="Notifications" aria-label="Notifications" class="flex size-8 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><Bell size={15} /></button>
-        <button onclick={openSettings} title="How agents answer" aria-label="Channel settings" class="flex size-8 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><Settings2 size={15} /></button>
-        <button onclick={() => { dialog = 'create'; pickerSearch = ''; }} title="New channel" aria-label="New channel" class="flex size-8 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><Plus size={15} /></button>
+        <button onclick={() => { dialog = 'settings'; }} title="How agents answer" aria-label="Channel settings" class="flex size-8 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><Settings2 size={15} /></button>
+        <button onclick={() => { dialog = 'create'; }} title="New channel" aria-label="New channel" class="flex size-8 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><Plus size={15} /></button>
       </div>
     </div>
     <label class="m-2 flex h-8 shrink-0 items-center gap-2 border border-dark-border px-2 text-dark-text-secondary focus-within:border-accent">
       <Search size={13} />
-      <input bind:value={search} placeholder="Find a conversation or search…" aria-label="Find a conversation; Enter searches messages" onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void runSearch(); } if (e.key === 'Escape') { search = ''; searchHits = null; } }} oninput={() => { if (!search.trim()) searchHits = null; }} class="w-full min-w-0 bg-transparent text-base text-dark-text outline-none sm:text-xs" />
+      <input bind:value={search} placeholder="Find or search… (Ctrl+K: go to)" aria-label="Find a conversation; Enter searches messages" onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void runSearch(); } if (e.key === 'Escape') { search = ''; searchHits = null; } }} oninput={() => { if (!search.trim() && !searchFrom && !searchFiles) searchHits = null; }} class="w-full min-w-0 bg-transparent text-base text-dark-text outline-none sm:text-xs" />
       {#if searching}<Loader2 size={12} class="shrink-0 animate-spin" />{/if}
     </label>
     {#if search.trim() && searchHits === null}
@@ -1027,9 +1079,15 @@
         onlyHere={searchHere}
         {nameOf}
         onopen={openSearchHit}
-        onclear={() => { searchHits = null; search = ''; }}
+        onclear={() => { searchHits = null; search = ''; searchFrom = ''; searchFiles = false; }}
         onscope={(on) => { searchHere = on; void runSearch(); }}
+        people={directory} from={searchFrom} onlyFiles={searchFiles}
+        onfrom={(v) => { searchFrom = v; void runSearch(); }}
+        onfiles={(on) => { searchFiles = on; void runSearch(); }}
       />
+    {:else if showThreads}
+      <ChannelThreads {threads} loading={threadsLoading} {nameOf} onclose={() => { showThreads = false; }}
+        onopen={(t) => { push(channelRoute(t.channel.id, { thread: t.root.id })); showListMobile = false; }} />
     {:else if showInbox}
       <ChannelInbox items={inbox} loading={inboxLoading} {nameOf} onopen={openInboxItem} onclose={() => { showInbox = false; }} />
     {:else}
@@ -1041,14 +1099,14 @@
       {:else}
         <div class="mt-1 flex items-center justify-between px-3 py-1 text-[11px] text-dark-text-muted">
           <span>Channels</span>
-          <button onclick={openBrowse} class="hover:text-dark-text">Browse</button>
+          <button onclick={() => { dialog = 'browse'; }} class="hover:text-dark-text">Browse</button>
         </div>
         {#each rooms as ch (ch.id)}{@render channelRow(ch)}{/each}
         {#if !rooms.length}<p class="px-3 py-1 text-xs text-dark-text-muted">{search ? 'No match.' : 'No channels yet.'}</p>{/if}
 
         <div class="mt-3 flex items-center justify-between px-3 py-1 text-[11px] text-dark-text-muted">
           <span>Direct messages</span>
-          <button onclick={() => { dialog = 'dm'; pickerSearch = ''; }} class="hover:text-dark-text" aria-label="New direct message" title="New direct message"><Plus size={12} /></button>
+          <button onclick={() => { dialog = 'dm'; }} class="hover:text-dark-text" aria-label="New direct message" title="New direct message"><Plus size={12} /></button>
         </div>
         {#each directs as ch (ch.id)}{@render channelRow(ch)}{/each}
         {#if !directs.length}<p class="px-3 py-1 text-xs text-dark-text-muted">{search ? 'No match.' : 'Message a teammate or an agent.'}</p>{/if}
@@ -1070,9 +1128,9 @@
           <h2 class="text-lg font-semibold text-dark-text">Talk with your team and agents</h2>
           <p class="mt-2 text-dark-text-secondary">Channels are shared conversations. Add agents as members and mention them with <code>@name</code>: the agent answers in the thread, with the access and budget of whoever asked.</p>
           <div class="mt-4 flex flex-wrap gap-2">
-            <button onclick={() => { dialog = 'create'; pickerSearch = ''; }} class="inline-flex items-center gap-1.5 border border-accent bg-accent px-3 py-1.5 text-dark-base"><Plus size={14} /> New channel</button>
-            <button onclick={() => { dialog = 'dm'; pickerSearch = ''; }} class="inline-flex items-center gap-1.5 border border-dark-border px-3 py-1.5 text-dark-text hover:bg-dark-elevated"><MessageSquare size={14} /> Direct message</button>
-            <button onclick={openBrowse} class="inline-flex items-center gap-1.5 border border-dark-border px-3 py-1.5 text-dark-text hover:bg-dark-elevated"><Hash size={14} /> Browse channels</button>
+            <button onclick={() => { dialog = 'create'; }} class="inline-flex items-center gap-1.5 border border-accent bg-accent px-3 py-1.5 text-dark-base"><Plus size={14} /> New channel</button>
+            <button onclick={() => { dialog = 'dm'; }} class="inline-flex items-center gap-1.5 border border-dark-border px-3 py-1.5 text-dark-text hover:bg-dark-elevated"><MessageSquare size={14} /> Direct message</button>
+            <button onclick={() => { dialog = 'browse'; }} class="inline-flex items-center gap-1.5 border border-dark-border px-3 py-1.5 text-dark-text hover:bg-dark-elevated"><Hash size={14} /> Browse channels</button>
           </div>
         </div>
       </div>
@@ -1129,15 +1187,16 @@
                 </div>
               {/if}
               <ChannelMessageList
-                {messages} {selfId} {nameOf} {avatarSeedOf} {progress} {streamed} {canManage} {newFromId}
-                onreply={openThread} onedit={edit} ondelete={remove} onstop={stop} ondecide={decide} onreact={react} onpin={current.is_member && !current.archived_at ? pin : undefined} routingPending={awaitingAnswer} {highlightId}
+                {messages} {selfId} {nameOf} {avatarSeedOf} {progress} {streamed} {liveSteps} {canManage} {newFromId}
+                onreply={openThread} onedit={edit} ondelete={remove} onstop={stop} ondecide={decide} onreact={react} oncopylink={copyLink} onunread={current.is_member ? markUnread : undefined}
+                onretry={current.kind === 'dm' && !current.archived_at ? retry : undefined} onpin={current.is_member && !current.archived_at ? pin : undefined} routingPending={awaitingAnswer} {highlightId}
               />
             {/if}
           </div>
           {#if !atBottom && !loadingMessages}
             <div class="relative">
               <button
-                onclick={() => { scrollToBottom(messagesEl); stickToBottom = true; void markRead(); }}
+                onclick={() => { scrollToBottom(messagesEl); stickToBottom = true; markRead(); }}
                 class="absolute bottom-2 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 border border-dark-border bg-dark-surface px-3 py-1 text-xs text-dark-text hover:bg-dark-elevated"
               >
                 <ArrowDown size={12} />{newBelow ? `${newBelow} new ${newBelow === 1 ? 'message' : 'messages'}` : 'Jump to latest'}
@@ -1175,7 +1234,10 @@
             channelId={current.id}
             canReply={!current.archived_at && !threadRoot.deleted_at && !!threadRoot.created_at}
             members={mentionMembers}
-            {selfId} {nameOf} {avatarSeedOf} {progress} {streamed} {canManage} {highlightId}
+            {selfId} {nameOf} {avatarSeedOf} {progress} {streamed} {liveSteps} {canManage} {highlightId}
+            newFromId={threadNewFrom} following={!!threadRoot.thread_following}
+            onfollow={current.is_member ? follow : undefined} onscrolled={markRead}
+            oncopylink={copyLink} onunread={current.is_member ? markUnread : undefined} onretry={current.archived_at ? undefined : retry}
             bind:scroller={threadEl}
             onclose={() => { threadRoot = null; }}
             onsend={(content, mentions, files) => send(content, mentions, files, threadRoot?.id)}
@@ -1202,49 +1264,12 @@
             {#key current.id}<ChannelNotesPanel channel={current} refresh={notesRefresh} onclose={() => { showNotes = false; }} />{/key}
           </aside>
         {:else if showMembers}
-          <aside class="flex w-full min-w-0 flex-col border-l border-dark-border md:w-72 max-md:absolute max-md:inset-0 max-md:z-20 max-md:bg-dark-base" aria-label="Members">
-            <header class="flex h-11 shrink-0 items-center justify-between border-b border-dark-border px-3">
-              <h2 class="text-sm font-medium text-dark-text">Members</h2>
-              <button onclick={() => { showMembers = false; }} aria-label="Close members" class="flex size-8 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated"><X size={15} /></button>
-            </header>
-            <div class="min-h-0 flex-1 overflow-y-auto p-2">
-              {#if current.kind !== 'dm' && current.is_member && !current.archived_at}
-                <button onclick={() => { dialog = 'add'; pickerSearch = ''; }} class="mb-2 flex w-full items-center gap-2 px-2 py-1.5 text-sm text-accent hover:bg-dark-surface"><UserPlus size={14} /> Add people or agents</button>
-              {/if}
-              <ul>
-                {#each current.members || [] as m (m.kind + m.id)}
-                  <li class="group flex items-center gap-2 px-2 py-1.5 text-sm hover:bg-dark-surface">
-                    {#if m.kind === 'agent'}<Bot size={14} class="text-oc-violet" />{:else}
-                      {@const on = isOnline(m.id)}
-                      <span class="relative inline-flex"><Users size={14} class="text-dark-text-muted" /><span class={['absolute -bottom-0.5 -right-0.5 size-1.5 border border-dark-base', on ? 'bg-oc-green' : 'bg-dark-text-faint']} title={on ? 'Online' : 'Away'}></span></span>
-                      <span class="sr-only">{on ? 'online' : 'away'}</span>
-                    {/if}
-                    <span class="min-w-0 flex-1 truncate text-dark-text">{m.name || nameOf(m.kind, m.id)}{m.kind === 'user' && m.id === selfId ? ' (you)' : ''}</span>
-                    {#if m.role === 'owner'}<span class="text-[10px] text-dark-text-muted">owner</span>{/if}
-                    {#if m.kind === 'agent' && current.kind !== 'dm'}
-                      <label class="flex items-center gap-1 text-[10px] text-dark-text-muted" title="Answer messages that mention nobody when the router picks it">
-                        <input type="checkbox" checked={m.auto_reply} disabled={!canManage || !!current.archived_at} onchange={(e) => toggleAutoReply(m.id, e.currentTarget.checked)} class="size-3" />
-                        auto
-                      </label>
-                    {/if}
-                    {#if current.kind !== 'dm' && canManage && !(m.kind === 'user' && m.id === selfId)}
-                      <button onclick={() => removeMember({ kind: m.kind, id: m.id })} aria-label={`Remove ${m.name}`} class="flex size-6 items-center justify-center text-dark-text-muted opacity-0 hover:text-oc-red group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"><X size={12} /></button>
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-              {#if current.is_member}
-                <div class="mt-4 space-y-1 border-t border-dark-border pt-3 text-xs">
-                  {#if current.kind !== 'dm' && canManage}
-                    <button onclick={() => setArchived(!current?.archived_at)} class="flex w-full items-center gap-2 px-2 py-1.5 text-dark-text-secondary hover:bg-dark-surface hover:text-dark-text">
-                      {#if current.archived_at}<ArchiveRestore size={13} /> Unarchive channel{:else}<Archive size={13} /> Archive channel{/if}
-                    </button>
-                  {/if}
-                  <button onclick={() => removeMember({ kind: 'user', id: selfId })} class="flex w-full items-center gap-2 px-2 py-1.5 text-dark-text-secondary hover:bg-dark-surface hover:text-oc-red"><LogOut size={13} /> Leave {current.kind === 'dm' ? 'conversation' : 'channel'}</button>
-                </div>
-              {/if}
-            </div>
-          </aside>
+          <ChannelMembersPanel
+            channel={current} {selfId} {nameOf} {isOnline} {canManage}
+            onclose={() => { showMembers = false; }}
+            onadd={() => { dialog = 'add'; }}
+            onremove={removeMember} onautoreply={toggleAutoReply} onarchive={setArchived} onnotify={changeNotify}
+          />
         {/if}
       </div>
     {/if}
@@ -1262,89 +1287,22 @@
       </header>
       <div class="p-4 text-sm">
         {#if dialog === 'create'}
-          <form class="space-y-3" onsubmit={(e) => { e.preventDefault(); void submitCreate(); }}>
-            <label class="block space-y-1"><span class="text-xs text-dark-text-secondary">Name</span>
-              <div class="flex h-9 items-center gap-1 border border-dark-border bg-dark-base px-2 focus-within:border-accent">
-                {#if newKind === 'private'}<Lock size={13} class="text-dark-text-muted" />{:else}<Hash size={13} class="text-dark-text-muted" />{/if}
-                <!-- svelte-ignore a11y_autofocus -->
-                <input bind:value={newName} required autofocus maxlength="80" placeholder="release-planning" class="w-full bg-transparent text-sm text-dark-text outline-none" />
-              </div>
-              <span class="text-[11px] text-dark-text-muted">Lowercase letters, digits, '.', '_' and '-'. Spaces become dashes.</span>
-            </label>
-            <label class="block space-y-1"><span class="text-xs text-dark-text-secondary">Topic (optional)</span>
-              <input bind:value={newTopic} maxlength="1024" class="h-9 w-full border border-dark-border bg-dark-base px-2 text-sm text-dark-text focus-visible:outline-2 focus-visible:outline-accent" />
-            </label>
-            <fieldset class="space-y-1">
-              <legend class="text-xs text-dark-text-secondary">Visibility</legend>
-              <label class="flex items-start gap-2"><input type="radio" bind:group={newKind} value="public" class="mt-1" /><span><span class="text-dark-text">Public</span><span class="block text-xs text-dark-text-muted">Anyone in the workspace can find and join it.</span></span></label>
-              <label class="flex items-start gap-2"><input type="radio" bind:group={newKind} value="private" class="mt-1" /><span><span class="text-dark-text">Private</span><span class="block text-xs text-dark-text-muted">Only members can see it, including its messages.</span></span></label>
-            </fieldset>
-            <div class="space-y-1">
-              <span class="text-xs text-dark-text-secondary">Members (optional)</span>
-              {@render pickerList((e) => {
-                const i = newMembers.findIndex(m => m.kind === e.kind && m.id === e.id);
-                newMembers = i >= 0 ? newMembers.filter((_, j) => j !== i) : [...newMembers, { kind: e.kind, id: e.id }];
-              }, newMembers)}
-              <span class="text-[11px] text-dark-text-muted">Personal agents can only join your direct messages.</span>
-            </div>
-            <div class="flex justify-end gap-2 pt-1">
-              <button type="button" onclick={() => { dialog = ''; }} class="border border-dark-border px-3 py-1.5 text-dark-text">Cancel</button>
-              <button type="submit" disabled={creating || !newName.trim()} class="border border-accent bg-accent px-3 py-1.5 text-dark-base disabled:opacity-40">{creating ? 'Creating…' : 'Create channel'}</button>
-            </div>
-          </form>
+          <ChannelCreateDialog entries={directory.filter(e => !(e.kind === 'user' && e.id === selfId) && !(e.kind === 'agent' && e.personal))} onclose={() => { dialog = ''; }} oncreated={created} />
         {:else if dialog === 'dm'}
           <p class="mb-3 text-xs text-dark-text-secondary">Start a conversation with a teammate or an agent. In a direct message with an agent, the agent answers every message.</p>
-          {@render pickerList(startDM)}
+          <ChannelPicker entries={pickerEntries} onpick={startDM} />
         {:else if dialog === 'add'}
-          {@render pickerList(addMember)}
+          <ChannelPicker entries={pickerEntries} onpick={addMember} />
         {:else if dialog === 'notifications'}
           <ChannelNotifications onclose={() => { dialog = ''; }} />
         {:else if dialog === 'settings'}
-          <form class="space-y-4" onsubmit={(e) => { e.preventDefault(); void submitSettings(); }}>
-            <div class="space-y-1 text-xs text-dark-text-secondary">
-              <p><span class="text-dark-text">Mentioned agents</span> always answer. When a message mentions several, the judge decides which are asked to act and which are only named.</p>
-              <p><span class="text-dark-text">Agents</span> may hand work to each other by mentioning one; after 4 hand-offs without a person, mentions stop waking agents.</p>
-              <p><span class="text-dark-text">Messages that mention nobody</span> go to agent members marked <em>auto</em> in the member list, if the judge reads the message as theirs. Without a judge, only a reply in a thread an agent answered, or a person alone with one auto agent, gets an answer. Agents picked this way may stay silent.</p>
-            </div>
-            <label class="block space-y-1"><span class="text-xs text-dark-text-secondary">Judge</span>
-              <select bind:value={judgeDraft} disabled={!canConfigure} class="h-9 w-full border border-dark-border bg-dark-base px-2 text-sm text-dark-text">
-                <option value="">None — rules only</option>
-                {#each judgeOptions as o (o.value)}<option value={o.value}>{o.value} — {o.label}</option>{/each}
-                {#if judgeDraft && !judgeOptions.some(o => o.value === judgeDraft)}<option value={judgeDraft}>{judgeDraft}</option>{/if}
-              </select>
-              <span class="text-[11px] text-dark-text-muted">Fastest with a decision provider: type <code>systemone</code> (Laya or TypeSafe Jev), or an OpenAI provider with an API key (gpt-6-luna). Any other provider or model works too: it answers through a short chat call, so pick a small, fast model. Each judgement is billed like any other call.{judgeOptions.length ? '' : ' No provider is configured yet; add one under Model Providers.'}{#if selectedJudge} <span class="block mt-1 text-dark-text-secondary">{selectedJudge.label}: {selectedJudge.hint}</span>{/if}</span>
-            </label>
-            <label class="flex items-start gap-2 text-sm">
-              <input type="checkbox" bind:checked={routerDraft} disabled={!canConfigure} class="mt-1" />
-              <span><span class="text-dark-text">Answer messages that mention nobody</span><span class="block text-xs text-dark-text-muted">Off: agents answer only when mentioned.</span></span>
-            </label>
-            {#if !canConfigure}<p class="text-xs text-dark-text-muted">Only workspace administrators can change these settings.</p>{/if}
-            <div class="flex justify-end gap-2">
-              <button type="button" onclick={() => { dialog = ''; }} class="border border-dark-border px-3 py-1.5 text-dark-text">Close</button>
-              {#if canConfigure}<button type="submit" disabled={savingSettings} class="border border-accent bg-accent px-3 py-1.5 text-dark-base disabled:opacity-40">{savingSettings ? 'Saving…' : 'Save'}</button>{/if}
-            </div>
-          </form>
+          <ChannelSettingsDialog onclose={() => { dialog = ''; }} />
         {:else if dialog === 'browse'}
-          <ul class="max-h-96 overflow-y-auto border border-dark-border">
-            {#each browsable as ch (ch.id)}
-              <li class="flex items-center gap-2 border-b border-dark-border-subtle px-3 py-2 last:border-b-0">
-                <Hash size={14} class="shrink-0 text-dark-text-muted" />
-                <div class="min-w-0 flex-1">
-                  <p class="truncate text-dark-text">{ch.name}</p>
-                  <p class="truncate text-xs text-dark-text-muted">{ch.member_count} {ch.member_count === 1 ? 'member' : 'members'}{ch.topic ? ' · ' + ch.topic : ''}</p>
-                </div>
-                {#if ch.is_member}
-                  <a href={`#/channels/${ch.id}`} onclick={() => { dialog = ''; }} class="text-xs text-accent hover:underline">Open</a>
-                {:else}
-                  <button onclick={() => join(ch)} class="border border-dark-border px-2 py-1 text-xs text-dark-text hover:bg-dark-elevated">Join</button>
-                {/if}
-              </li>
-            {:else}
-              <li class="px-3 py-6 text-center text-xs text-dark-text-muted">No public channels yet.</li>
-            {/each}
-          </ul>
+          <ChannelBrowseDialog onclose={() => { dialog = ''; }} onjoined={created} />
         {/if}
       </div>
     </div>
   </div>
 {/if}
+
+{#if switching}<ChannelSwitcher items={switcherItems} onpick={switchTo} onclose={() => { switching = false; }} />{/if}

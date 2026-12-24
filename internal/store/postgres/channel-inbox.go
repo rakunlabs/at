@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
 
@@ -14,9 +15,19 @@ var _ service.ChannelInboxStorer = (*Postgres)(nil)
 
 type channelInboxRow struct {
 	channelMessageRow
-	ChannelKind string `db:"channel_kind"`
-	ChannelName string `db:"channel_name"`
-	LastReadID  string `db:"last_read_message_id"`
+	ChannelKind  string         `db:"channel_kind"`
+	ChannelName  string         `db:"channel_name"`
+	LastReadID   string         `db:"last_read_message_id"`
+	ThreadReadID sql.NullString `db:"thread_last_read"`
+}
+
+// unread compares the message with the position of where it stands: its
+// thread's, or the timeline's.
+func (r channelInboxRow) unread() bool {
+	if r.ThreadRootID.Valid && r.ThreadReadID.Valid {
+		return r.ID > r.ThreadReadID.String
+	}
+	return r.ID > r.LastReadID
 }
 
 func (p *Postgres) inboxSelect() []any {
@@ -24,7 +35,8 @@ func (p *Postgres) inboxSelect() []any {
 	for _, c := range channelMessageColumns {
 		cols = append(cols, goqu.I("msg."+c.(string)))
 	}
-	return append(cols, goqu.I("c.kind").As("channel_kind"), goqu.I("c.name").As("channel_name"), goqu.I("me.last_read_message_id").As("last_read_message_id"))
+	return append(cols, goqu.I("c.kind").As("channel_kind"), goqu.I("c.name").As("channel_name"), goqu.I("me.last_read_message_id").As("last_read_message_id"),
+		goqu.I("ts.last_read_message_id").As("thread_last_read"))
 }
 
 // inboxBase joins messages to channels the caller is a member of, so the
@@ -36,6 +48,9 @@ func (p *Postgres) inboxBase(a service.AccessPrincipal) *goqu.SelectDataset {
 			goqu.I("me.channel_id").Eq(goqu.I("msg.channel_id")),
 			goqu.I("me.member_kind").Eq(service.ChannelMemberUser),
 			goqu.I("me.member_id").Eq(a.UserID),
+		)).
+		LeftJoin(p.tableChannelThreadState().As("ts"), goqu.On(
+			goqu.I("ts.thread_root_id").Eq(goqu.I("msg.thread_root_id")), goqu.I("ts.user_id").Eq(a.UserID),
 		)).
 		Select(p.inboxSelect()...).
 		Where(goqu.I("msg.workspace_id").Eq(a.WorkspaceID), goqu.I("msg.deleted_at").IsNull(), goqu.I("c.archived_at").IsNull())
@@ -56,7 +71,7 @@ func (p *Postgres) ListChannelInbox(ctx context.Context, limit int) ([]service.C
 				Kind:    kind,
 				Channel: service.ChannelInboxRef{ID: row.ChannelID, Kind: row.ChannelKind, Name: row.ChannelName},
 				Message: channelMessageRecord(row.channelMessageRow),
-				Unread:  row.ID > row.LastReadID,
+				Unread:  row.unread(),
 			})
 		}
 	}
@@ -74,8 +89,7 @@ func (p *Postgres) ListChannelInbox(ctx context.Context, limit int) ([]service.C
 	var mentions []channelInboxRow
 	if err := p.inboxBase(a).Where(
 		goqu.L("msg.mentions @> ?::jsonb", fmt.Sprintf(`[{"kind":"user","id":%q}]`, a.UserID)),
-		goqu.L("NOT (msg.author_kind = 'user' AND msg.author_id = ?)", a.UserID),
-		goqu.I("msg.status").Neq(service.ChannelMessagePassed),
+		p.channelCountsUnread("msg", a.UserID),
 	).Order(goqu.I("msg.id").Desc()).Limit(uint(limit)).ScanStructsContext(ctx, &mentions); err != nil {
 		return nil, fmt.Errorf("list inbox mentions: %w", err)
 	}
@@ -85,7 +99,7 @@ func (p *Postgres) ListChannelInbox(ctx context.Context, limit int) ([]service.C
 	var dms []channelInboxRow
 	if err := p.inboxBase(a).Where(
 		goqu.I("c.kind").Eq(service.ChannelDM),
-		goqu.I("msg.id").Gt(goqu.I("me.last_read_message_id")),
+		goqu.L("msg.id > CASE WHEN msg.thread_root_id IS NULL THEN me.last_read_message_id ELSE COALESCE(ts.last_read_message_id, me.last_read_message_id) END"),
 		goqu.L("NOT (msg.author_kind = 'user' AND msg.author_id = ?)", a.UserID),
 		goqu.I("msg.status").Eq(service.ChannelMessagePosted),
 		goqu.L("msg.id = (SELECT max(m2.id) FROM ? m2 WHERE m2.channel_id = msg.channel_id AND m2.status = 'posted' AND m2.deleted_at IS NULL AND NOT (m2.author_kind = 'user' AND m2.author_id = ?))", p.tableChannelMessages(), a.UserID),

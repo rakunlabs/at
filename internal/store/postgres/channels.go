@@ -41,10 +41,12 @@ type channelRow struct {
 
 type channelListRow struct {
 	channelRow
-	Role        sql.NullString `db:"role"`
-	LastReadID  sql.NullString `db:"last_read_message_id"`
-	Unread      int            `db:"unread"`
-	MemberCount int            `db:"member_count"`
+	Role         sql.NullString `db:"role"`
+	LastReadID   sql.NullString `db:"last_read_message_id"`
+	Unread       int            `db:"unread"`
+	ThreadUnread int            `db:"thread_unread"`
+	Notify       sql.NullString `db:"notify"`
+	MemberCount  int            `db:"member_count"`
 }
 
 type channelMemberRow struct {
@@ -63,7 +65,7 @@ var channelMemberColumns = []any{"channel_id", "member_kind", "member_id", "role
 var channelMessageColumns = []any{
 	"id", "channel_id", "workspace_id", "thread_root_id", "author_kind", "author_id",
 	"content", "mentions", "referenced", "routing", "hop", "approval", "attachments", "reactions", "status", "error", "run_by_user_id", "trace_id",
-	"reply_count", "last_reply_at", "created_at", "edited_at", "deleted_at", "pinned_at", "pinned_by",
+	"reply_count", "last_reply_at", "created_at", "edited_at", "deleted_at", "pinned_at", "pinned_by", "steps", "via",
 }
 
 type channelMessageRow struct {
@@ -92,6 +94,8 @@ type channelMessageRow struct {
 	DeletedAt    sql.NullTime   `db:"deleted_at"`
 	PinnedAt     sql.NullTime   `db:"pinned_at"`
 	PinnedBy     string         `db:"pinned_by"`
+	Steps        string         `db:"steps"`
+	Via          string         `db:"via"`
 }
 
 func formatNullTime(t sql.NullTime) string {
@@ -144,6 +148,15 @@ func channelMessageRecord(row channelMessageRow) service.ChannelMessage {
 	}
 	if msg.Attachments == nil {
 		msg.Attachments = []service.ChannelAttachment{}
+	}
+	if row.Steps != "" && row.Steps != "[]" {
+		_ = json.Unmarshal([]byte(row.Steps), &msg.Steps)
+	}
+	if row.Via != "" && row.Via != "{}" {
+		var via service.ChannelVia
+		if json.Unmarshal([]byte(row.Via), &via) == nil && via.Kind != "" {
+			msg.Via = &via
+		}
 	}
 	if row.Reactions != "" {
 		_ = json.Unmarshal([]byte(row.Reactions), &msg.Reactions)
@@ -373,10 +386,12 @@ func (p *Postgres) channelListDataset(a service.AccessPrincipal) *goqu.SelectDat
 	unread := p.goqu.From(p.tableChannelMessages().As("msg")).Select(goqu.COUNT("*")).Where(
 		goqu.I("msg.channel_id").Eq(goqu.I("c.id")),
 		goqu.I("msg.thread_root_id").IsNull(),
-		goqu.I("msg.deleted_at").IsNull(),
-		goqu.I("msg.status").Neq(service.ChannelMessagePassed),
-		goqu.L("NOT (msg.author_kind = 'user' AND msg.author_id = ?)", a.UserID),
+		p.channelCountsUnread("msg", a.UserID),
 		goqu.I("msg.id").Gt(goqu.I("me.last_read_message_id")),
+	)
+	threads := p.goqu.From(p.tableChannelThreadState().As("ts")).Select(goqu.COUNT("*")).Where(
+		goqu.I("ts.channel_id").Eq(goqu.I("c.id")), goqu.I("ts.user_id").Eq(a.UserID), goqu.I("ts.following").IsTrue(),
+		goqu.L("(?) > 0", p.threadUnreadCount(a.UserID)),
 	)
 	members := p.goqu.From(p.tableChannelMembers().As("cm")).Select(goqu.COUNT("*")).Where(goqu.I("cm.channel_id").Eq(goqu.I("c.id")))
 	return p.goqu.From(p.tableChannels().As("c")).
@@ -387,7 +402,9 @@ func (p *Postgres) channelListDataset(a service.AccessPrincipal) *goqu.SelectDat
 		)).
 		Select(append(append([]any{}, channelColumns...),
 			goqu.I("me.role").As("role"), goqu.I("me.last_read_message_id").As("last_read_message_id"),
+			goqu.I("me.notify").As("notify"),
 			goqu.L("CASE WHEN me.member_id IS NULL THEN 0 ELSE (?) END", unread).As("unread"),
+			goqu.L("CASE WHEN me.member_id IS NULL THEN 0 ELSE (?) END", threads).As("thread_unread"),
 			goqu.L("(?)", members).As("member_count"),
 		)...)
 }
@@ -397,7 +414,7 @@ func channelListRecord(row channelListRow) service.Channel {
 	ch.IsMember = row.Role.Valid
 	ch.Role = row.Role.String
 	ch.LastReadID = row.LastReadID.String
-	ch.Unread = row.Unread
+	ch.Unread, ch.ThreadUnread, ch.Notify = row.Unread, row.ThreadUnread, row.Notify.String
 	ch.MemberCount = row.MemberCount
 	return ch
 }

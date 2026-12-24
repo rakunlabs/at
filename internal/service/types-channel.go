@@ -96,10 +96,14 @@ type Channel struct {
 	ArchivedAt  string `json:"archived_at,omitempty"`
 
 	// Caller-relative fields, filled on reads.
-	IsMember     bool            `json:"is_member"`
-	Role         string          `json:"role,omitempty"`
-	LastReadID   string          `json:"last_read_message_id,omitempty"`
-	Unread       int             `json:"unread"`
+	IsMember   bool   `json:"is_member"`
+	Role       string `json:"role,omitempty"`
+	LastReadID string `json:"last_read_message_id,omitempty"`
+	Unread     int    `json:"unread"`
+	// ThreadUnread counts threads the caller follows here with new replies.
+	ThreadUnread int `json:"thread_unread"`
+	// Notify is the caller's own notification mode ("" for non-members).
+	Notify       string          `json:"notify,omitempty"`
 	LastActivity string          `json:"last_activity_at,omitempty"`
 	MemberCount  int             `json:"member_count"`
 	Members      []ChannelMember `json:"members,omitempty"`
@@ -162,6 +166,82 @@ type ChannelMessage struct {
 	// PinnedAt is set while the message is pinned in its channel.
 	PinnedAt string `json:"pinned_at,omitempty"`
 	PinnedBy string `json:"pinned_by,omitempty"`
+	// Steps are the tools an agent's answer used, in order.
+	Steps []ChannelRunStep `json:"steps,omitempty"`
+	// Via is set when automation posted the message for its author.
+	Via *ChannelVia `json:"via,omitempty"`
+	// The caller's own state of the thread under this message.
+	ThreadFollowing  bool   `json:"thread_following,omitempty"`
+	ThreadUnread     int    `json:"thread_unread,omitempty"`
+	ThreadLastReadID string `json:"thread_last_read_id,omitempty"`
+}
+
+// ChannelRunStep is one tool call of an answer. Arguments and results are
+// left out on purpose: the tool ran with one person's access, while every
+// member reads the message. The trace has the details.
+type ChannelRunStep struct {
+	Tool   string `json:"tool"`
+	Status string `json:"status"` // running | ok | error
+	MS     int64  `json:"ms"`
+}
+
+// Channel run step statuses and the number kept per answer.
+const (
+	ChannelStepRunning = "running"
+	ChannelStepOK      = "ok"
+	ChannelStepError   = "error"
+	ChannelMaxSteps    = 200
+)
+
+// ChannelVia names the automation that posted a message in its author's
+// name: Kind is "workflow", "agent" or "assistant".
+type ChannelVia struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// ChannelAgentResult is how a running answer ended.
+type ChannelAgentResult struct {
+	Content  string
+	Status   string
+	Error    string
+	TraceID  string
+	Mentions []ChannelRef
+	// Consulted are agents it asked privately (a receipt on the message).
+	Consulted []ChannelRef
+	Steps     []ChannelRunStep
+	// Attachments are pending files uploaded for the person it ran for.
+	Attachments []ChannelAttachment
+}
+
+// Notification modes of one person in one channel.
+const (
+	ChannelNotifyAll      = "all"
+	ChannelNotifyMentions = "mentions"
+	ChannelNotifyMute     = "mute"
+)
+
+// ChannelThread is a thread the caller follows.
+type ChannelThread struct {
+	Channel ChannelInboxRef `json:"channel"`
+	Root    ChannelMessage  `json:"root"`
+	Latest  *ChannelMessage `json:"latest,omitempty"`
+	Unread  int             `json:"unread"`
+}
+
+// ChannelThreadStorer keeps each person's own thread and read state. Every
+// method needs membership of the channel.
+type ChannelThreadStorer interface {
+	// ListChannelThreads lists followed threads, latest reply first.
+	ListChannelThreads(ctx context.Context, limit int) ([]ChannelThread, error)
+	// MarkChannelThreadRead moves the read position of a followed thread
+	// forward, stopping before an answer still being written, and returns it.
+	MarkChannelThreadRead(ctx context.Context, channelID, rootID, messageID string) (string, error)
+	FollowChannelThread(ctx context.Context, channelID, rootID string, on bool) error
+	// MarkChannelUnread makes a message and what follows it unread again,
+	// in its thread or in the timeline.
+	MarkChannelUnread(ctx context.Context, channelID, messageID string) error
+	SetChannelNotify(ctx context.Context, channelID, mode string) error
 }
 
 // ChannelRouting records who answers a message and why: for a message nobody
@@ -427,6 +507,10 @@ type ChannelEvent struct {
 	Text   string `json:"text,omitempty"`
 	Offset int    `json:"offset,omitempty"`
 	Call   int    `json:"call,omitempty"`
+	// Step and StepIndex report a tool call of a running answer
+	// (run.progress), once when it starts and once when it ends.
+	Step      *ChannelRunStep `json:"step,omitempty"`
+	StepIndex int             `json:"step_index,omitempty"`
 }
 
 // Channel event types.
@@ -470,7 +554,10 @@ type ChannelStorer interface {
 	// SetChannelAgentAutoReply turns routing to an agent member on or off.
 	// Channel owners and workspace administrators only.
 	SetChannelAgentAutoReply(ctx context.Context, channelID, agentID string, on bool) error
-	MarkChannelRead(ctx context.Context, channelID, messageID string) error
+	// MarkChannelRead moves the timeline's read position forward, stopping
+	// before an answer still being written, and returns it. Threads have
+	// their own position.
+	MarkChannelRead(ctx context.Context, channelID, messageID string) (string, error)
 
 	ListChannelMessages(ctx context.Context, channelID string, q ChannelMessageQuery) ([]ChannelMessage, error)
 	GetChannelMessage(ctx context.Context, channelID, messageID string) (*ChannelMessage, error)
@@ -498,9 +585,8 @@ type ChannelRunStorer interface {
 	// StartChannelAgentMessage inserts a running placeholder authored by the
 	// agent. The caller (the poster) must be a member and the agent too.
 	StartChannelAgentMessage(ctx context.Context, msg ChannelMessage) (*ChannelMessage, error)
-	// FinishChannelAgentMessage completes a running answer. consulted are
-	// agents it asked privately (stored in Referenced, shown as a receipt).
-	FinishChannelAgentMessage(ctx context.Context, messageID, content, status, errText, traceID string, mentions, consulted []ChannelRef) (*ChannelMessage, error)
+	// FinishChannelAgentMessage completes a running answer.
+	FinishChannelAgentMessage(ctx context.Context, messageID string, result ChannelAgentResult) (*ChannelMessage, error)
 	HeartbeatChannelAgentMessages(ctx context.Context, messageIDs []string) error
 	// FailStaleChannelRuns marks running messages whose heartbeat is older
 	// than the cutoff as failed and returns how many changed.
@@ -600,6 +686,8 @@ const (
 	ChannelPushDM       = "dm"
 	// ChannelPushAnswer: an agent finished answering the person's message.
 	ChannelPushAnswer = "answer"
+	// ChannelPushMessage: any message in a channel the person set to "all".
+	ChannelPushMessage = "message"
 	// ChatPushAnswer: a Chats background run finished (or stopped on an
 	// error) while the person was not watching the conversation.
 	ChatPushAnswer = "chat_answer"
@@ -611,7 +699,7 @@ const (
 )
 
 // ChannelPushKinds is every kind, in display order.
-var ChannelPushKinds = []string{ChannelPushApproval, ChannelPushMention, ChannelPushDM, ChannelPushAnswer, ChatPushWaiting, ChatPushAnswer}
+var ChannelPushKinds = []string{ChannelPushApproval, ChannelPushMention, ChannelPushDM, ChannelPushAnswer, ChannelPushMessage, ChatPushWaiting, ChatPushAnswer}
 
 // ChannelPushDevice is one browser subscribed to channel notifications. The
 // endpoint and keys are never returned.

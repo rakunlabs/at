@@ -42,12 +42,18 @@ type chatSubagentRunRow struct {
 	CreatedAt      time.Time      `db:"created_at"`
 	StartedAt      sql.NullTime   `db:"started_at"`
 	CompletedAt    sql.NullTime   `db:"completed_at"`
+	ModelCalls     int            `db:"model_calls"`
+	UnpricedCalls  int            `db:"unpriced_calls"`
+	InputTokens    int64          `db:"input_tokens"`
+	OutputTokens   int64          `db:"output_tokens"`
+	CostCents      float64        `db:"cost_cents"`
 }
 
 var chatSubagentRunColumns = []any{
 	"id", "workspace_id", "owner_user_id", "conversation_id", "continues_run_id", "agent_id", "agent_name",
 	"description", "task", "model", "status", "result", "error", "artifacts", "artifacts_note", "trace_id",
 	"parent_trace_id", "history", "event_count", "reported", "activity", "created_at", "started_at", "completed_at",
+	"model_calls", "unpriced_calls", "input_tokens", "output_tokens", "cost_cents",
 }
 
 func (p *Postgres) chatSubagentRuns() exp.IdentifierExpression {
@@ -65,6 +71,9 @@ func chatSubagentRunFromRow(row chatSubagentRunRow, withHistory bool) (*service.
 		Task: row.Task, Model: row.Model, Status: row.Status, Result: row.Result, Error: row.Error,
 		ArtifactsNote: row.ArtifactsNote, TraceID: row.TraceID, ParentTraceID: row.ParentTraceID,
 		EventCount: row.EventCount, Reported: row.Reported, Activity: row.Activity, CreatedAt: row.CreatedAt.UTC().Format(time.RFC3339Nano),
+	}
+	run.ChatSubagentUsage = service.ChatSubagentUsage{
+		ModelCalls: row.ModelCalls, UnpricedCalls: row.UnpricedCalls, InputTokens: row.InputTokens, OutputTokens: row.OutputTokens, CostCents: row.CostCents,
 	}
 	if len(row.Artifacts) > 0 && string(row.Artifacts) != "[]" && string(row.Artifacts) != "null" {
 		run.Artifacts = json.RawMessage(row.Artifacts)
@@ -190,6 +199,19 @@ func (p *Postgres) UpdateChatSubagentRun(ctx context.Context, owner, workspaceID
 	}
 	if n, _ := result.RowsAffected(); n == 0 {
 		return service.ErrChatSubagentNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) AddChatSubagentUsage(ctx context.Context, runID string, usage service.ChatSubagentUsage) error {
+	if _, err := p.goqu.Update(p.chatSubagentRuns()).Set(goqu.Record{
+		"model_calls":    goqu.L("model_calls + ?", usage.ModelCalls),
+		"unpriced_calls": goqu.L("unpriced_calls + ?", usage.UnpricedCalls),
+		"input_tokens":   goqu.L("input_tokens + ?", usage.InputTokens),
+		"output_tokens":  goqu.L("output_tokens + ?", usage.OutputTokens),
+		"cost_cents":     goqu.L("cost_cents + ?", usage.CostCents),
+	}).Where(goqu.Ex{"id": runID}).Executor().ExecContext(ctx); err != nil {
+		return fmt.Errorf("add subagent usage: %w", err)
 	}
 	return nil
 }

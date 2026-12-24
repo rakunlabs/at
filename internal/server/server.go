@@ -142,8 +142,9 @@ type Server struct {
 	variableStore service.VariableStorer
 
 	// nodeConfigStore is the persistent store for node configurations (e.g. SMTP settings).
-	nodeConfigStore service.NodeConfigStorer
-	emailLimits     emailLimiter
+	nodeConfigStore   service.NodeConfigStorer
+	emailLimits       emailLimiter
+	channelPostLimits emailLimiter
 
 	// agentStore is the persistent store for agent definitions.
 	agentStore service.AgentStorer
@@ -1847,6 +1848,8 @@ func (s *Server) recordUsageFunc() workflow.RecordUsageFunc {
 				costCents, costAvailable = estimateUsageCost(pricingList, event.Provider, event.Model, fullModel, event.Usage, callStartedAt(event.LatencyMs))
 			}
 		}
+
+		meterUsage(ctx, event.Usage, costCents, costAvailable)
 
 		// Dollar-denominated for agent_usage (historic), cents for cost_events.
 		estimatedCost := costCents / 100

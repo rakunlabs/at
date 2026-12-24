@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/doug-martin/goqu/v9"
@@ -169,32 +170,31 @@ func (p *Postgres) RemoveChannelMember(ctx context.Context, channelID string, me
 	return tx.Commit()
 }
 
-func (p *Postgres) MarkChannelRead(ctx context.Context, channelID, messageID string) error {
-	a, err := p.channelActor(ctx)
-	if err != nil {
-		return err
+func (p *Postgres) MarkChannelRead(ctx context.Context, channelID, messageID string) (string, error) {
+	// Only a real message of this channel: an arbitrary string sorting after
+	// every ULID would hide all future unread messages.
+	a, _, err := p.channelMemberMessage(ctx, channelID, messageID)
+	if errors.Is(err, service.ErrChannelMessageGone) {
+		return "", nil
 	}
+	if err != nil {
+		return "", err
+	}
+	position, err := p.channelReadPosition(ctx, p.goqu, channelID, "", messageID, true)
+	if err != nil {
+		return "", err
+	}
+	mine := goqu.Ex{"channel_id": channelID, "member_kind": service.ChannelMemberUser, "member_id": a.UserID}
 	// Read positions only move forward, so a stale tab cannot undo a read.
-	result, err := p.goqu.Update(p.tableChannelMembers()).Set(goqu.Record{"last_read_message_id": messageID}).Where(
-		goqu.Ex{"channel_id": channelID, "member_kind": service.ChannelMemberUser, "member_id": a.UserID, "workspace_id": a.WorkspaceID},
-		goqu.C("last_read_message_id").Lt(messageID),
-		// Only a real message of this channel: an arbitrary string sorting
-		// after every ULID would hide all future unread messages.
-		goqu.L("EXISTS (SELECT 1 FROM ? m WHERE m.id = ? AND m.channel_id = ?)", p.tableChannelMessages(), messageID, channelID),
-	).Executor().ExecContext(ctx)
-	if err != nil {
-		return fmt.Errorf("mark channel read: %w", err)
+	if _, err := p.goqu.Update(p.tableChannelMembers()).Set(goqu.Record{"last_read_message_id": position}).
+		Where(mine, goqu.C("last_read_message_id").Lt(position)).Executor().ExecContext(ctx); err != nil {
+		return "", fmt.Errorf("mark channel read: %w", err)
 	}
-	if n, _ := result.RowsAffected(); n == 0 {
-		member, err := p.goqu.From(p.tableChannelMembers()).Where(goqu.Ex{"channel_id": channelID, "member_kind": service.ChannelMemberUser, "member_id": a.UserID, "workspace_id": a.WorkspaceID}).CountContext(ctx)
-		if err != nil {
-			return fmt.Errorf("check channel membership: %w", err)
-		}
-		if member == 0 {
-			return service.ErrChannelNotFound
-		}
+	var stored string
+	if _, err := p.goqu.From(p.tableChannelMembers()).Select("last_read_message_id").Where(mine).ScanValContext(ctx, &stored); err != nil {
+		return "", fmt.Errorf("read channel position: %w", err)
 	}
-	return nil
+	return stored, nil
 }
 
 func (p *Postgres) FilterSubscribableChannels(ctx context.Context, ids []string) ([]string, error) {

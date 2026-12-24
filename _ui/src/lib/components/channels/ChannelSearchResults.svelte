@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ChannelSearchHit } from '@/lib/api/channels';
+  import type { ChannelDirectoryEntry, ChannelSearchHit } from '@/lib/api/channels';
   import { channelPlace, snippetParts } from '@/lib/helper/channels';
   import { formatMessageTime } from '@/lib/helper/format';
 
@@ -15,19 +15,33 @@
     onopen: (hit: ChannelSearchHit) => void;
     onclear: () => void;
     onscope: (onlyHere: boolean) => void;
+    /** Who can be picked as the author. */
+    people: ChannelDirectoryEntry[];
+    /** "user:<id>", "agent:<id>" or '' for anyone. */
+    from: string;
+    onlyFiles: boolean;
+    onfrom: (from: string) => void;
+    onfiles: (onlyFiles: boolean) => void;
   }
 
-  let { hits, query, scopeLabel, onlyHere, nameOf, onopen, onclear, onscope }: Props = $props();
+  let { hits, query, scopeLabel, onlyHere, nameOf, onopen, onclear, onscope, people, from, onlyFiles, onfrom, onfiles }: Props = $props();
 </script>
 
 <div class="flex-1 overflow-y-auto border-t border-dark-border" aria-label="Search results">
   <div class="flex items-center justify-between gap-2 px-3 py-2 text-[11px] text-dark-text-muted">
-    <span class="truncate">{hits.length === 50 ? '50+' : hits.length} {hits.length === 1 ? 'result' : 'results'} for “{query}”</span>
+    <span class="truncate">{hits.length === 50 ? '50+' : hits.length} {hits.length === 1 ? 'result' : 'results'} {query ? `for “${query}”` : ''}</span>
     <button class="shrink-0 hover:text-dark-text" onclick={onclear}>Clear</button>
   </div>
   {#if scopeLabel}
     <label class="flex items-center gap-2 px-3 pb-2 text-[11px] text-dark-text-secondary"><input type="checkbox" checked={onlyHere} onchange={(e) => onscope(e.currentTarget.checked)} /> Only in {scopeLabel}</label>
   {/if}
+  <div class="flex items-center gap-3 px-3 pb-2 text-[11px] text-dark-text-secondary">
+    <select value={from} onchange={(e) => onfrom(e.currentTarget.value)} aria-label="From" class="h-7 min-w-0 flex-1 border border-dark-border bg-dark-base px-1 text-[11px] text-dark-text">
+      <option value="">From anyone</option>
+      {#each people as p (p.kind + p.id)}<option value={`${p.kind}:${p.id}`}>{p.name}{p.kind === 'agent' ? ' (agent)' : ''}</option>{/each}
+    </select>
+    <label class="flex shrink-0 items-center gap-1.5"><input type="checkbox" checked={onlyFiles} onchange={(e) => onfiles(e.currentTarget.checked)} /> With files</label>
+  </div>
   {#if !hits.length}
     <p class="px-3 py-6 text-center text-xs text-dark-text-muted">No messages match. Search looks for whole words and word beginnings.</p>
   {:else}

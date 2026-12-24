@@ -88,6 +88,9 @@ func (p *Postgres) ListChannelMessages(ctx context.Context, channelID string, q 
 	if root != nil {
 		out = append([]service.ChannelMessage{*root}, out...)
 	}
+	if err := p.attachThreadState(ctx, a, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -142,8 +145,11 @@ func (p *Postgres) GetChannelMessage(ctx context.Context, channelID, messageID s
 	if !found {
 		return nil, service.ErrChannelMessageGone
 	}
-	msg := channelMessageRecord(row)
-	return &msg, nil
+	msg := []service.ChannelMessage{channelMessageRecord(row)}
+	if err := p.attachThreadState(ctx, a, msg); err != nil {
+		return nil, err
+	}
+	return &msg[0], nil
 }
 
 // insertChannelMessage writes a message in a locked channel: it validates
@@ -154,8 +160,8 @@ func (p *Postgres) insertChannelMessage(ctx context.Context, tx *goqu.TxDatabase
 		return nil, service.ChannelInvalid("message is too long")
 	}
 	var root any
+	var parent channelMessageRow
 	if msg.ThreadRootID != "" {
-		var parent channelMessageRow
 		found, err := tx.From(p.tableChannelMessages()).Select(channelMessageColumns...).
 			Where(goqu.Ex{"id": msg.ThreadRootID, "channel_id": msg.ChannelID}).ForUpdate(exp.Wait).ScanStructContext(ctx, &parent)
 		if err != nil {
@@ -190,6 +196,13 @@ func (p *Postgres) insertChannelMessage(ctx context.Context, tx *goqu.TxDatabase
 		"content": msg.Content, "mentions": string(encoded), "status": status,
 		"run_by_user_id": msg.RunByUserID, "trace_id": msg.TraceID, "hop": msg.Hop,
 	}
+	if msg.Via != nil {
+		via, err := json.Marshal(msg.Via)
+		if err != nil {
+			return nil, err
+		}
+		record["via"] = string(via)
+	}
 	if status == service.ChannelMessageRun {
 		record["run_heartbeat_at"] = goqu.L("clock_timestamp()")
 	}
@@ -202,6 +215,9 @@ func (p *Postgres) insertChannelMessage(ctx context.Context, tx *goqu.TxDatabase
 			"reply_count": goqu.L("reply_count + 1"), "last_reply_at": goqu.L("clock_timestamp()"),
 		}).Where(goqu.Ex{"id": msg.ThreadRootID}).Executor().ExecContext(ctx); err != nil {
 			return nil, fmt.Errorf("update thread root: %w", err)
+		}
+		if err := p.followThread(ctx, tx, parent, channelMessageRecord(row)); err != nil {
+			return nil, err
 		}
 	}
 	if _, err := tx.Update(p.tableChannels()).Set(goqu.Record{"updated_at": goqu.L("clock_timestamp()")}).
@@ -286,7 +302,8 @@ func (p *Postgres) PostChannelMessage(ctx context.Context, msg service.ChannelMe
 	mentions := validMentions(msg.Mentions, members)
 	// A direct message with exactly one agent is a conversation with it:
 	// every message addresses the agent, so nobody has to type @name.
-	if state.row.Kind == service.ChannelDM {
+	// What automation posts there wakes the agent only when it names it.
+	if state.row.Kind == service.ChannelDM && msg.Via == nil {
 		var agents []service.ChannelRef
 		for _, m := range members {
 			if m.Kind == service.ChannelMemberAgent {
@@ -300,7 +317,7 @@ func (p *Postgres) PostChannelMessage(ctx context.Context, msg service.ChannelMe
 	out, err := p.insertChannelMessage(ctx, tx, a, service.ChannelMessage{
 		ChannelID: msg.ChannelID, ThreadRootID: msg.ThreadRootID,
 		AuthorKind: service.ChannelMemberUser, AuthorID: a.UserID,
-		Content: msg.Content, Mentions: mentions,
+		Content: msg.Content, Mentions: mentions, Via: msg.Via,
 	})
 	if err != nil {
 		return nil, err
@@ -310,11 +327,20 @@ func (p *Postgres) PostChannelMessage(ctx context.Context, msg service.ChannelMe
 			return nil, err
 		}
 	}
-	// The author has read their own message.
-	if _, err := tx.Update(p.tableChannelMembers()).Set(goqu.Record{"last_read_message_id": out.ID}).Where(
-		goqu.Ex{"channel_id": msg.ChannelID, "member_kind": service.ChannelMemberUser, "member_id": a.UserID},
-	).Executor().ExecContext(ctx); err != nil {
-		return nil, fmt.Errorf("advance read position: %w", err)
+	// Whoever writes in the timeline has read it. A reply says nothing about
+	// the timeline (followThread moves the thread's position), and what
+	// automation posts says nothing about the person at all.
+	if out.ThreadRootID == "" && out.Via == nil {
+		position, err := p.channelReadPosition(ctx, tx, msg.ChannelID, "", out.ID, true)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Update(p.tableChannelMembers()).Set(goqu.Record{"last_read_message_id": position}).Where(
+			goqu.Ex{"channel_id": msg.ChannelID, "member_kind": service.ChannelMemberUser, "member_id": a.UserID},
+			goqu.C("last_read_message_id").Lt(position),
+		).Executor().ExecContext(ctx); err != nil {
+			return nil, fmt.Errorf("advance read position: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit post channel message: %w", err)
@@ -396,7 +422,7 @@ func (p *Postgres) DeleteChannelMessage(ctx context.Context, channelID, messageI
 	// Everything the message carried goes; a running answer becomes failed so
 	// its run cannot finish it back to life.
 	found, err := tx.Update(p.tableChannelMessages()).Set(goqu.Record{
-		"content": "", "mentions": "[]", "attachments": "[]", "reactions": "[]", "referenced": "[]",
+		"content": "", "mentions": "[]", "attachments": "[]", "reactions": "[]", "referenced": "[]", "steps": "[]",
 		"routing": "{}", "approval": nil, "error": "", "pinned_at": nil, "pinned_by": "",
 		"status":     goqu.L("CASE WHEN status = ? THEN ? ELSE status END", service.ChannelMessageRun, service.ChannelMessageFailed),
 		"deleted_at": goqu.L("clock_timestamp()"),

@@ -310,6 +310,9 @@ type Dependencies struct {
 	MCPSetToolCaller MCPSetToolCallerFunc
 	SpaceMCPTools    SpaceMCPToolsFunc
 
+	// ChannelPoster posts in team channels (channel_post nodes).
+	ChannelPoster ChannelPosterFunc
+
 	// VarLookup resolves a variable key to its plaintext value.
 	// Used by getVar() in the Goja JS VM.
 	VarLookup VarLookup

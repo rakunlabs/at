@@ -35,9 +35,29 @@ export interface Channel {
   role?: string;
   last_read_message_id?: string;
   unread: number;
+  /** Followed threads here with new replies. */
+  thread_unread: number;
+  /** Your own notification mode for this channel. */
+  notify?: ChannelNotifyMode;
   last_activity_at?: string;
   member_count: number;
   members?: ChannelMember[];
+}
+
+export type ChannelNotifyMode = 'all' | 'mentions' | 'mute';
+
+/** One tool call of an answer. */
+export interface ChannelRunStep {
+  tool: string;
+  status: 'running' | 'ok' | 'error';
+  ms: number;
+}
+
+export interface ChannelThread {
+  channel: { id: string; kind: ChannelKind; name: string };
+  root: ChannelMessage;
+  latest?: ChannelMessage;
+  unread: number;
 }
 
 export interface ChannelMessage {
@@ -65,6 +85,12 @@ export interface ChannelMessage {
   deleted_at?: string;
   pinned_at?: string;
   pinned_by?: string;
+  steps?: ChannelRunStep[];
+  /** Set when automation posted the message in its author's name. */
+  via?: { kind: string; name: string };
+  thread_following?: boolean;
+  thread_unread?: number;
+  thread_last_read_id?: string;
   /** Set only in the browser on a message still being sent. */
   local?: 'sending';
 }
@@ -173,8 +199,26 @@ export async function removeChannelMember(id: string, member: ChannelRef): Promi
   await api.delete(`/channels/${id}/members/${member.kind}/${encodeURIComponent(member.id)}`);
 }
 
-export async function markChannelRead(id: string, messageId: string): Promise<void> {
-  await api.post(`/channels/${id}/read`, { message_id: messageId });
+/** Returns the stored position, which stays before an answer still being written. */
+export async function markChannelRead(id: string, messageId: string, thread?: string): Promise<string> {
+  return (await api.post<{ last_read_message_id: string }>(`/channels/${id}/read`, { message_id: messageId, thread_root_id: thread })).data.last_read_message_id || '';
+}
+
+/** Makes a message and everything after it unread again, in its thread or the timeline. */
+export async function markChannelUnread(id: string, messageId: string): Promise<void> {
+  await api.post(`/channels/${id}/unread`, { message_id: messageId });
+}
+
+export async function listChannelThreads(): Promise<ChannelThread[]> {
+  return (await api.get<{ threads: ChannelThread[] }>('/channels/threads')).data.threads || [];
+}
+
+export async function followChannelThread(id: string, rootId: string, on: boolean): Promise<void> {
+  await api.put(`/channels/${id}/threads/${rootId}/follow`, { on });
+}
+
+export async function setChannelNotify(id: string, mode: ChannelNotifyMode): Promise<void> {
+  await api.put(`/channels/${id}/notify`, { mode });
 }
 
 export async function listChannelMessages(id: string, params: { before?: string; after?: string; thread?: string; limit?: number } = {}): Promise<ChannelMessage[]> {
@@ -298,7 +342,7 @@ export function channelSocketURL(): string {
   return url.href;
 }
 
-export type ChannelPushKind = 'approval' | 'mention' | 'dm' | 'answer' | 'chat_waiting' | 'chat_answer';
+export type ChannelPushKind = 'approval' | 'mention' | 'dm' | 'answer' | 'message' | 'chat_waiting' | 'chat_answer';
 
 export interface ChannelPushDevice {
   id: string;

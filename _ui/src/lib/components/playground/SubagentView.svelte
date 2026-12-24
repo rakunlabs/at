@@ -3,7 +3,7 @@
   import ToolActivity from '@/lib/components/ToolActivity.svelte';
   import MessageContent from '@/lib/components/playground/MessageContent.svelte';
   import { getChatSubagent, type ChatSubagentEvent, type ChatSubagentRun } from '@/lib/api/chat-subagents';
-  import { subagentElapsed, subagentStatusLabel, subagentTerminal, subagentTitle, subagentTranscript } from '@/lib/helper/chat-subagents';
+  import { subagentElapsed, subagentSpend, subagentStatusLabel, subagentTerminal, subagentTitle, subagentTranscript } from '@/lib/helper/chat-subagents';
 
   interface Props {
     run: ChatSubagentRun;
@@ -13,12 +13,13 @@
     now: number;
     workspace: string;
     formatSize: (bytes: number) => string;
+    formatCost: (cents: number) => string;
     onback: () => void;
     onstep: (delta: number) => void;
     onstop: (id: string) => void;
     onupdate: (run: ChatSubagentRun) => void;
   }
-  let { run, position, count, now, workspace, formatSize, onback, onstep, onstop, onupdate }: Props = $props();
+  let { run, position, count, now, workspace, formatSize, formatCost, onback, onstep, onstop, onupdate }: Props = $props();
 
   let events = $state<ChatSubagentEvent[]>([]);
   let error = $state('');
@@ -30,6 +31,7 @@
   let follow = true;
   let lastCount = 0;
   let items = $derived(subagentTranscript(events));
+  let spend = $derived(subagentSpend([run]));
   let running = $derived(!subagentTerminal(run.status));
   // The last call without a result is the one running now.
   let activeCall = $derived.by(() => {
@@ -110,6 +112,9 @@
     {#if run.description}<span class="min-w-0 truncate text-dark-text-secondary">{run.description}</span>{/if}
     <span class={statusColor}>· {subagentStatusLabel(run)}</span>
     <span class="tabular-nums text-dark-text-faint">· {subagentElapsed(run, now)}</span>
+    {#if spend.calls > 0}
+      <span class="tabular-nums text-dark-text-faint" title={`${spend.calls} model calls: ${spend.input.toLocaleString('en-US')} tokens in, ${spend.output.toLocaleString('en-US')} out${spend.unpriced ? `; ${spend.unpriced} of them on a model without a price` : ''}`}>· {(spend.input + spend.output).toLocaleString('en-US')} tokens{#if spend.priced > 0} · <span class="text-[var(--oc-peach)]">{formatCost(spend.cents)}</span>{/if}</span>
+    {/if}
     <span class="flex-1"></span>
     {#if running}
       <button onclick={() => onstop(run.id)} class="inline-flex items-center gap-1 text-dark-text-muted hover:text-[var(--oc-red)] focus-visible:outline-1 focus-visible:outline-accent" title="Stop this subagent">

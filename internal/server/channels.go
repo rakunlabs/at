@@ -305,6 +305,8 @@ func (s *Server) RemoveChannelMemberAPI(w http.ResponseWriter, r *http.Request) 
 
 type markChannelReadRequest struct {
 	MessageID string `json:"message_id"`
+	// ThreadRootID marks a thread instead of the timeline.
+	ThreadRootID string `json:"thread_root_id"`
 }
 
 // MarkChannelReadAPI handles POST /api/v1/channels/{id}/read.
@@ -321,11 +323,22 @@ func (s *Server) MarkChannelReadAPI(w http.ResponseWriter, r *http.Request) {
 		nativeError(w, http.StatusBadRequest, "message_id is required")
 		return
 	}
-	if err := store.MarkChannelRead(r.Context(), r.PathValue("id"), req.MessageID); err != nil {
+	var position string
+	var err error
+	if req.ThreadRootID != "" {
+		threads := s.channelThreadStore(w)
+		if threads == nil {
+			return
+		}
+		position, err = threads.MarkChannelThreadRead(r.Context(), r.PathValue("id"), req.ThreadRootID, req.MessageID)
+	} else {
+		position, err = store.MarkChannelRead(r.Context(), r.PathValue("id"), req.MessageID)
+	}
+	if err != nil {
 		channelError(w, r, err)
 		return
 	}
-	httpResponse(w, "read", http.StatusOK)
+	httpResponseJSON(w, map[string]any{"last_read_message_id": position}, http.StatusOK)
 }
 
 // ─── Messages ───
