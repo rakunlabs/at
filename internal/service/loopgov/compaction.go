@@ -451,12 +451,15 @@ func IsContextOverflowError(err error) bool {
 		"exceeds the model's context",
 		"context window exceeded",
 		"prompt is too long",
+		"exceed context limit",
 		"input is too long",
 		"too many input tokens",
 		"input token count",
 		"maximum number of tokens",
 		"reduce the length of the messages",
 		"model_context_window_exceeded",
+		// Copilot's answer to a request too large to read in time.
+		"user_request_timeout",
 	} {
 		if strings.Contains(msg, needle) {
 			return true

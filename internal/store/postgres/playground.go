@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -124,10 +125,40 @@ func playgroundEncode(v map[string]any) (string, error) {
 		return "{}", nil
 	}
 	encoded, err := json.Marshal(v)
+	if err == nil && bytes.Contains(encoded, []byte(`\u0000`)) {
+		// JSONB refuses NUL characters, which binary tool output contains.
+		encoded, err = json.Marshal(withoutNUL(v))
+	}
 	if err != nil {
 		return "", fmt.Errorf("encode playground payload: %w", err)
 	}
 	return string(encoded), nil
+}
+
+func withoutNUL(v any) any {
+	switch t := v.(type) {
+	case string:
+		return strings.ReplaceAll(t, "\x00", "")
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, item := range t {
+			out[strings.ReplaceAll(k, "\x00", "")] = withoutNUL(item)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			out[i] = withoutNUL(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			out[i] = withoutNUL(item)
+		}
+		return out
+	}
+	return v
 }
 
 func playgroundLimit(n uint) uint {
@@ -452,7 +483,9 @@ func (p *Postgres) ListPlaygroundMessages(ctx context.Context, owner, id, before
 	return items, nil
 }
 
-func (p *Postgres) GetPlaygroundMessagePrefix(ctx context.Context, owner, id, beforeID string) ([]service.PlaygroundMessage, error) {
+// GetPlaygroundMessagePrefix lists the IDs of the messages before beforeID,
+// from the latest compaction summary on.
+func (p *Postgres) GetPlaygroundMessagePrefix(ctx context.Context, owner, id, beforeID string) ([]string, error) {
 	if _, err := p.GetPlaygroundConversation(ctx, owner, id); err != nil {
 		return nil, err
 	}
@@ -464,34 +497,33 @@ func (p *Postgres) GetPlaygroundMessagePrefix(ctx context.Context, owner, id, be
 	if !found {
 		return nil, service.ErrPlaygroundConflict
 	}
-	var rows []playgroundMessageRow
-	if err := p.goqu.From(p.tablePlaygroundMessages).Select(playgroundMessageColumns...).Where(goqu.Ex{"conversation_id": id}, goqu.C("sequence").Lt(sequence)).Order(goqu.C("sequence").Asc()).Limit(2001).ScanStructsContext(ctx, &rows); err != nil {
+	messages := p.goqu.From(p.tablePlaygroundMessages).Where(goqu.Ex{"conversation_id": id}, goqu.C("sequence").Lt(sequence))
+	var start int64
+	if _, err := messages.Select(goqu.L("COALESCE(MAX(sequence), 0)")).Where(goqu.L(`data @> '{"compaction": true}'`)).ScanValContext(ctx, &start); err != nil {
+		return nil, fmt.Errorf("find compaction summary: %w", err)
+	}
+	ids := []string{}
+	if err := messages.Select("id").Where(goqu.C("sequence").Gte(start)).Order(goqu.C("sequence").Asc()).ScanValsContext(ctx, &ids); err != nil {
 		return nil, fmt.Errorf("read history prefix: %w", err)
 	}
-	if len(rows) > 2000 {
-		return nil, service.ErrPlaygroundTooLarge
-	}
-	items := make([]service.PlaygroundMessage, 0, len(rows))
-	for _, row := range rows {
-		m, err := playgroundMessageRowToRecord(row)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, m)
-	}
-	return items, nil
+	return ids, nil
 }
 
 func (p *Postgres) GetPlaygroundMessageReferences(ctx context.Context, owner, id string, ids []string) ([]service.PlaygroundMessage, error) {
-	if len(ids) > 2000 {
-		return nil, service.ErrPlaygroundTooLarge
-	}
 	if _, err := p.GetPlaygroundConversation(ctx, owner, id); err != nil {
 		return nil, err
 	}
+	messages := p.goqu.From(p.tablePlaygroundMessages).Where(goqu.Ex{"conversation_id": id}, goqu.C("id").In(ids))
+	// Bound what is read into memory, not how many messages there are.
+	var size int64
+	if _, err := messages.Select(goqu.L("COALESCE(SUM(octet_length(data::text)), 0)")).ScanValContext(ctx, &size); err != nil {
+		return nil, fmt.Errorf("measure playground messages: %w", err)
+	}
+	if size > service.PlaygroundHistoryMaxBytes {
+		return nil, service.ErrPlaygroundTooLarge
+	}
 	var rows []playgroundMessageRow
-	if err := p.goqu.From(p.tablePlaygroundMessages).Select(playgroundMessageColumns...).
-		Where(goqu.Ex{"conversation_id": id}, goqu.C("id").In(ids)).ScanStructsContext(ctx, &rows); err != nil {
+	if err := messages.Select(playgroundMessageColumns...).ScanStructsContext(ctx, &rows); err != nil {
 		return nil, fmt.Errorf("resolve playground message references: %w", err)
 	}
 	byID := make(map[string]service.PlaygroundMessage, len(rows))

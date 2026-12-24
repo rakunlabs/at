@@ -7,7 +7,7 @@ import { moduleURL } from './typescript-module.mjs';
 const source = await readFile(new URL('../src/pages/Chat.svelte', import.meta.url), 'utf8');
 const script = source.slice(source.indexOf('>') + 1, source.indexOf('</script>'));
 const ast = ts.createSourceFile('Chat.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-const names = ['sendMessage', 'beginTurn', 'finishTurn', 'runCompletion', 'runCompletionStep', 'executeToolCall', 'ensureConversation', 'persistPending', 'resetBuffer', 'appendUserMessages', 'drainQueue', 'continueWithQueue', 'runUserTurn', 'sendQueuedNow', 'interruptAndSend', 'repairInterruptedTail', 'buildRequestMessages', 'storeCompaction', 'autoCompactAfterOverflow', 'askSideQuestion'];
+const names = ['sendMessage', 'beginTurn', 'finishTurn', 'runCompletion', 'runCompletionStep', 'executeToolCall', 'ensureConversation', 'persistPending', 'resetBuffer', 'appendUserMessages', 'drainQueue', 'continueWithQueue', 'runUserTurn', 'sendQueuedNow', 'interruptAndSend', 'repairInterruptedTail', 'buildRequestMessages', 'storeCompaction', 'autoCompactAfterOverflow', 'askSideQuestion', 'toolCallArgs', 'describeToolCall', 'toolCallWaitsForReader', 'compactAhead', 'compactionEntry', 'olderForSummary', 'writeSummary', 'activeContext', 'continueFromSummary', 'latestRequest', 'continueGoal', 'pauseGoal', 'setGoal', 'stopStreaming', 'clearSaveRetry', 'retrySave'];
 const functions = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text)).map(node => node.getText(ast));
 assert.equal(functions.length, names.length);
 const writer = ast.statements.find(node => ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => declaration.name.getText(ast) === 'transcriptWriter')).getText(ast);
@@ -16,14 +16,22 @@ const toolsURL = await moduleURL(new URL('../src/lib/helper/chat-tools.ts', impo
 const persistenceURL = await moduleURL(new URL('../src/lib/helper/chat-persistence.ts', import.meta.url));
 const queueURL = await moduleURL(new URL('../src/lib/helper/chat-queue.ts', import.meta.url));
 const commandsURL = await moduleURL(new URL('../src/lib/helper/chat-commands.ts', import.meta.url));
+const batchURL = await moduleURL(new URL('../src/lib/helper/chat-tool-batch.ts', import.meta.url));
+const compactionURL = await moduleURL(new URL('../src/lib/helper/chat-compaction.ts', import.meta.url));
+const contextURL = await moduleURL(new URL('../src/lib/helper/chat-context.ts', import.meta.url));
+const goalURL = await moduleURL(new URL('../src/lib/helper/chat-goal.ts', import.meta.url));
 const pasteURL = await moduleURL(new URL('../src/lib/helper/paste-collapse.ts', import.meta.url));
 const harness = `
 import { createChatTurnLifecycle, runChatIterations } from '${turnURL}';
 import { codeModeSelection, dispatchChatTool } from '${toolsURL}';
+import { runToolBatches } from '${batchURL}';
+import { COMPACTION_NUDGE, COMPACT_KEEP, checkpointMessage, compactionCeiling, compactionPrompt, compactionTranscript, isCheckpoint, isStructuredSummary, recentTail, summaryRoom } from '${compactionURL}';
+import { contextEstimate, continueAfterCompaction, shouldCompact } from '${contextURL}';
+import { isGoalReminder, GOAL_DEFAULT_STEPS, GOAL_IDLE_MAX, GOAL_REMINDER, GOAL_TOOL, GOAL_TOOL_DEFINITION, applyGoalUpdate, goalSystemPrompt } from '${goalURL}';
 import { PastedText } from '${pasteURL}';
-import { createTranscriptWriter } from '${persistenceURL}';
+import { TRANSCRIPT_BATCH_BYTES, createTranscriptWriter, fitTranscriptData } from '${persistenceURL}';
 import { INTERRUPTED_TOOL_RESULT, isEmptyAssistant, queuedMessage, unansweredToolCalls, userMessageContent } from '${queueURL}';
-import { AUTO_COMPACTION_NOTE, COMPACTION_FLAG, clipForCompaction, compactionMessageText, compactionRequest, compactionStart, isContextOverflowMessage, parseSlashInput } from '${commandsURL}';
+import { COMPACTION_FLAG, compactionStart, isContextOverflowMessage, parseSlashInput } from '${commandsURL}';
 export function fixture() {
   const turnLifecycle = createChatTurnLifecycle();
   const pasted = new PastedText();
@@ -32,6 +40,10 @@ export function fixture() {
   let queuedMessages = [], activeTurn = null;
   let conversationId = '', scratchSessionId = '', routedId = '', conversation = null, savedSettings = null;
   let historyTruncated = false, historyCursor = '', sideQuestion = null, warmCache = false, maxIterations = 0;
+  let modelWindow = 0; const contextWindowOf = () => modelWindow;
+  let goal = null, compacting = false, saveFailures = 0, saveRetryTimer, appendImpl = null, olderPages = [];
+  const SAVE_RETRY_MS = [5, 5, 5], toChatMessage = m => ({ role: m.role, ...m.data });
+  const listPlaygroundMessages = async () => olderPages.shift() ?? { data: [] };
   const cacheWarmer = { activity() {}, reset() {}, destroy() {} };
   const callUsage = u => u;
   let messages = [], meta = [], conversations = [], rawMessages = {}, pendingImages = [], pendingRefusals = [];
@@ -61,6 +73,7 @@ export function fixture() {
   const persistPlaygroundImages = async data => await uploadImpl(data), uploadAttachment = () => {};
   const createPlaygroundConversation = async input => { creates.push(input); return await createImpl(input); };
   const appendPlaygroundMessages = async (id, inputs) => {
+    if (appendImpl) await appendImpl(inputs);
     appends.push([id, inputs]);
     return inputs.map((input, index) => ({ id: 'stored-' + appends.length + '-' + index, data: input.data, sequence: appends.length * 100 + index, created_at: 'stored' }));
   };
@@ -71,7 +84,7 @@ export function fixture() {
     callbacks.onDelta('Answer');
   };
   const assertStrict = value => { if (!value) throw new Error('tool execution must require a complete stream'); };
-  const executeFrontendTool = async (name, args) => { tools.push([name, args]); return toolImpl ? await toolImpl(name, args) : 'Tool result'; };
+  const executeFrontendTool = async (name, args) => { if (name === GOAL_TOOL) { const u = applyGoalUpdate(goal, args); setGoal(u.goal); return u.result; } tools.push([name, args]); return toolImpl ? await toolImpl(name, args) : 'Tool result'; };
   const executeSkillTool = async () => '', callMCPSetTool = async () => ({}), callBuiltinTool = async () => ({ result: '' });
   const executeLocalTool = async () => '', executeExtensionTool = async () => '', collectSkillRuns = async () => '';
   // Background runs are off by default; these tests cover the browser loop.
@@ -99,12 +112,13 @@ export function fixture() {
   ${functions.join('\n')}
   return {
     sendMessage, persistPending, sendQueuedNow, interruptAndSend, askSideQuestion, side: () => sideQuestion,
-    stop() { abortController?.abort(); },
+    stop() { abortController?.abort(); }, stopStreaming, setWindow(value) { modelWindow = value; }, goal: () => goal, setGoal,
+    setAppend(value) { appendImpl = value; }, older(...pages) { olderPages = pages; historyCursor = 'c'; },
     setCreate(value) { createImpl = value; }, setStream(value) { streamImpl = value; }, setTool(value) { toolImpl = value; }, setUpload(value) { uploadImpl = value; },
     type(text) { userInput = text; },
     select(model) { selectedModel = model; },
     truncateHistory() { historyTruncated = true; },
-    seed(entries) { conversationId = 'saved'; messages = entries.map(e => e.message); meta = entries.map((e, i) => ({ id: 'row-' + i, sequence: i + 1, created_at: 'seed', imageNames: [], compaction: !!e.compaction })); },
+    seed(entries) { conversationId = 'saved'; messages = entries.map(e => e.message); meta = entries.map((e, i) => ({ id: 'row-' + i, sequence: i + 1, created_at: 'seed', imageNames: [], compaction: !!e.compaction, usage: e.usage })); },
     navigate(id) { resetBuffer(); conversationId = id; messages = [{ role: 'user', content: 'Other chat' }]; meta = [{ sequence: 1, created_at: 'other', imageNames: [] }]; },
     snapshot() { return { streaming, messages, meta, conversationId, creates, appends, streams, tools, toasts, routes, queuedMessages, userInput }; },
   };
@@ -338,6 +352,19 @@ test('tool follow-ups retain the turn trace and malformed arguments execute no t
   }
 });
 
+test('an empty answer is asked again once, then accepted', async () => {
+  const chat = fixture();
+  chat.setStream(async (callbacks, _, count) => { if (count === 2) callbacks.onDelta('Final answer'); });
+  await chat.sendMessage();
+  assert.equal(chat.snapshot().streams.length, 2);
+  assert.deepEqual(chat.snapshot().messages.map(m => m.content), ['Hello', 'Final answer']);
+
+  const silent = fixture();
+  silent.setStream(async () => {});
+  await silent.sendMessage();
+  assert.equal(silent.snapshot().streams.length, 2);
+});
+
 test('a local model goes to the browser-called provider with history inline, never by reference', async () => {
   const chat = fixture();
   chat.navigate('saved');
@@ -397,18 +424,18 @@ test('a context-window overflow compacts the conversation once and continues the
   const chat = fixture();
   chat.setStream(async (callbacks, _signal, count) => {
     if (count === 1) throw new Error('anthropic: 400 prompt is too long: 210000 tokens > 200000 maximum');
-    if (count === 2) { callbacks.onDelta('Goal: say hello.'); return; }
+    if (count === 2) { callbacks.onDelta('## Objective\n- say hello.'); return; }
     callbacks.onDelta('Continued answer');
   });
   await chat.sendMessage();
   const s = chat.snapshot();
   assert.equal(s.streams.length, 3);
-  // The summary request carries the clipped transcript and no tools.
-  assert.equal(s.streams[1].body.tool_choice, 'none');
-  assert.match(s.streams[1].body.messages.at(-1).content, /Conversation so far:[\s\S]*\[user\] Hello/);
+  // The summary request carries the conversation as text and no tools.
+  assert.equal(s.streams[1].body.tools, undefined);
+  assert.match(s.streams[1].body.messages.at(-1).content, /\[User\]: Hello[\s\S]*## Work State/);
   assert.deepEqual(s.messages.map(m => m.role), ['user', 'assistant', 'user', 'assistant']);
   assert.equal(s.meta[1].compaction, true);
-  assert.match(s.messages[1].content, /Goal: say hello\./);
+  assert.match(s.messages[1].content, /<summary>\n## Objective\n- say hello\./);
   assert.equal(s.messages[3].content, 'Continued answer');
   // The continuation starts at the summary, not at the overflowing history.
   assert.equal(s.streams[2].body.messages.some(m => m.content === 'Hello'), false);
@@ -418,7 +445,7 @@ test('a context-window overflow compacts the conversation once and continues the
 test('a second overflow in the same turn is reported, not retried', async () => {
   const chat = fixture();
   chat.setStream(async (callbacks, _signal, count) => {
-    if (count === 2) { callbacks.onDelta('summary'); return; }
+    if (count === 2) { callbacks.onDelta('## Objective\n- x'); return; }
     throw new Error('context_length_exceeded');
   });
   await chat.sendMessage();
@@ -458,4 +485,104 @@ test('a background subagent does not hold the turn open', () => {
   assert.doesNotMatch(source, /awaitSubagentReport|turnSubagents/);
   assert.match(source, /if \(background\) return backgroundStartedResult\(run\);/);
   assert.match(source, /claimChatSubagentReports\(/);
+});
+
+const call = (id, name = 'test', args = '{}') => [{ id, type: 'function', function: { name, arguments: args } }];
+
+test('every tool step is saved before the next model call', async () => {
+  const chat = fixture();
+  let savedAtSecondCall = 0;
+  chat.setStream(async (callbacks, _, count) => {
+    if (count === 1) { callbacks.onToolCalls(call('c1')); return; }
+    savedAtSecondCall = chat.snapshot().appends.flatMap(([, inputs]) => inputs).length;
+    callbacks.onDelta('Done');
+  });
+  await chat.sendMessage();
+  assert.equal(savedAtSecondCall, 3, 'question, tool call and result');
+  assert.equal(chat.snapshot().streams[1].body.messages.filter(m => m.at_message_id).length, 3);
+});
+
+test('a failed save is reported once and retried without the reader', async () => {
+  const chat = fixture();
+  let down = true;
+  chat.setAppend(async () => { if (down) throw new Error('offline'); });
+  await chat.sendMessage();
+  assert.equal(chat.snapshot().toasts.filter(t => /saving is retried/.test(t)).length, 1);
+  down = false;
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.ok(chat.snapshot().meta.every(m => m.sequence !== null));
+});
+
+test('automatic compaction reads older messages this page has not loaded', async () => {
+  const chat = fixture();
+  chat.seed([{ message: { role: 'user', content: 'Recent' } }]);
+  chat.truncateHistory();
+  chat.older({ data: [{ id: 'o', role: 'user', data: { content: 'Oldest requirement' } }], meta: {} });
+  chat.setStream(async (callbacks, _, count) => {
+    if (count === 1) throw new Error('Saved history exceeds the 64 MiB completion limit. Run /compact to continue.');
+    callbacks.onDelta(count === 2 ? '## Objective\n- x' : 'Answer');
+  });
+  await chat.sendMessage();
+  assert.match(chat.snapshot().streams[1].body.messages.at(-1).content, /Oldest requirement/);
+  assert.match(chat.snapshot().messages.find(m => m.content.startsWith('<conversation-checkpoint>')).content, /<recent-context>\n\[User\]: Recent/);
+  assert.equal(chat.snapshot().messages.at(-1).content, 'Answer');
+});
+
+test('a goal keeps the turn going until the model completes it', async () => {
+  const chat = fixture();
+  chat.setGoal({ text: 'Ship it', status: 'active' });
+  chat.setStream(async (callbacks, _, count) => {
+    if (count === 2) callbacks.onToolCalls(call('g', 'goal_update', '{"status":"complete","summary":"tests pass"}'));
+    else callbacks.onDelta(count === 1 ? 'Half way' : 'All done');
+  });
+  await chat.sendMessage();
+  const s = chat.snapshot();
+  assert.equal(s.streams.length, 3);
+  assert.match(s.streams[0].body.messages[0].content, /<goal>\nShip it/);
+  assert.ok(s.streams[0].body.tools.some(t => t.function.name === 'goal_update'));
+  assert.match(s.messages[2].content, /^<goal-reminder>/);
+  assert.deepEqual(chat.goal(), { text: 'Ship it', status: 'complete', note: 'tests pass' });
+});
+
+test('a goal pauses when the model makes no progress, and on Stop', async () => {
+  const chat = fixture();
+  chat.setGoal({ text: 'Ship it', status: 'active' });
+  await chat.sendMessage();
+  assert.equal(chat.snapshot().streams.length, 4);
+  assert.equal(chat.goal().status, 'paused');
+
+  const stopped = fixture();
+  stopped.setGoal({ text: 'Ship it', status: 'active' });
+  stopped.setStream(async (_, signal) => { stopped.stopStreaming(); signal.throwIfAborted(); });
+  await stopped.sendMessage();
+  assert.equal(stopped.snapshot().streams.length, 1);
+  assert.equal(stopped.goal().status, 'paused');
+});
+
+test('compaction follows the context window, not the number of messages', async () => {
+  const entries = [
+    { message: { role: 'user', content: 'Start' } },
+    { message: { role: 'assistant', content: 'word '.repeat(40_000) }, usage: { prompt: 175_000, completion: 500 } },
+  ];
+  const run = async (window, seeded) => {
+    const chat = fixture();
+    chat.seed(seeded);
+    chat.setWindow(window);
+    chat.setStream(async (callbacks) => { callbacks.onDelta('## Objective\n- x'); });
+    chat.type('The exact question');
+    await chat.sendMessage();
+    return chat.snapshot();
+  };
+  const full = await run(200_000, entries);
+  assert.equal(full.streams.length, 2);
+  // Written from the whole context by reference, not from a clipped copy.
+  assert.ok(full.streams[0].body.messages.some(m => m.at_message_id === 'row-1'));
+  assert.ok(full.meta.some(m => m.compaction));
+  assert.match(full.messages.findLast(m => m.role === 'user').content, /The exact question/);
+  assert.equal(full.streams[1].body.messages.length, 3, 'system prompt, summary, request');
+
+  assert.equal((await run(1_000_000, entries)).streams.length, 1);
+  assert.equal((await run(0, entries)).streams.length, 1);
+  const many = Array.from({ length: 5000 }, (_, i) => ({ message: { role: i % 2 ? 'assistant' : 'user', content: 'ok' } }));
+  assert.equal((await run(200_000, many)).streams.length, 1);
 });

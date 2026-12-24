@@ -39,8 +39,8 @@ func (s *Server) resolveChatReferences(w http.ResponseWriter, r *http.Request, b
 	if len(ids) == 0 && input.HistoryBefore == "" {
 		return true
 	}
-	if input.ConversationID == "" || len(ids) > 2000 || len(input.Messages) > 4096 {
-		httpResponseJSON(w, map[string]any{"error": map[string]string{"message": "saved message references require a conversation and at most 2000 saved messages"}}, http.StatusBadRequest)
+	if input.ConversationID == "" {
+		httpResponseJSON(w, map[string]any{"error": map[string]string{"message": "saved message references require a conversation"}}, http.StatusBadRequest)
 		return false
 	}
 	store, owner := s.playgroundAccess(w, r)
@@ -59,18 +59,12 @@ func (s *Server) resolveChatReferences(w http.ResponseWriter, r *http.Request, b
 			nativeError(w, http.StatusBadRequest, "history prefix must anchor the first saved message")
 			return false
 		}
+		// Starts at the latest compaction summary, which replaces everything
+		// before it.
 		prefix, err := refs.GetPlaygroundMessagePrefix(r.Context(), owner, input.ConversationID, input.HistoryBefore)
 		if err != nil {
 			playgroundError(w, err)
 			return false
-		}
-		// A compaction summary replaces everything before it, so the unloaded
-		// prefix starts at the latest one rather than at the first message.
-		for i := len(prefix) - 1; i >= 0; i-- {
-			if compacted, _ := prefix[i].Data["compaction"].(bool); compacted {
-				prefix = prefix[i:]
-				break
-			}
 		}
 		position := 0
 		for position < len(req.Messages) && req.Messages[position].Role == "system" {
@@ -80,8 +74,8 @@ func (s *Server) resolveChatReferences(w http.ResponseWriter, r *http.Request, b
 		var expanded []any
 		for i, message := range req.Messages {
 			if i == position {
-				for _, m := range prefix {
-					expanded = append(expanded, map[string]string{"at_message_id": m.ID})
+				for _, id := range prefix {
+					expanded = append(expanded, map[string]string{"at_message_id": id})
 				}
 			}
 			if input.Messages[i].ID != "" {
@@ -107,6 +101,10 @@ func (s *Server) resolveChatReferences(w http.ResponseWriter, r *http.Request, b
 		return true
 	}
 	stored, err := refs.GetPlaygroundMessageReferences(r.Context(), owner, input.ConversationID, ids)
+	if errors.Is(err, service.ErrPlaygroundTooLarge) {
+		storedHistoryTooLarge(w)
+		return false
+	}
 	if err != nil {
 		playgroundError(w, err)
 		return false
@@ -117,13 +115,16 @@ func (s *Server) resolveChatReferences(w http.ResponseWriter, r *http.Request, b
 	}
 	// Resolve each media object once per request, without a browser round trip.
 	resolver := newStoredMessageResolver(s, owner)
-	index := 0
-	for i, ref := range input.Messages {
+	resolver.plan(stored)
+	// Newest first: if the real sizes still exceed the budget, the oldest go.
+	index := len(stored) - 1
+	for i := len(input.Messages) - 1; i >= 0; i-- {
+		ref := input.Messages[i]
 		if ref.ID == "" {
 			continue
 		}
 		m := stored[index]
-		index++
+		index--
 		if m.ID != ref.ID {
 			nativeError(w, http.StatusConflict, "saved message history changed; reload the conversation")
 			return false
@@ -134,7 +135,7 @@ func (s *Server) resolveChatReferences(w http.ResponseWriter, r *http.Request, b
 			httpResponseJSON(w, map[string]any{"error": map[string]string{"message": "Could not load a saved attachment. Retry when storage is available, or remove the attachment."}}, http.StatusConflict)
 			return false
 		case errors.Is(err, errStoredHistoryTooLarge):
-			httpResponseJSON(w, map[string]any{"error": map[string]string{"message": "Saved history exceeds the 64 MiB completion limit. Start a smaller conversation."}}, http.StatusRequestEntityTooLarge)
+			storedHistoryTooLarge(w)
 			return false
 		case err != nil:
 			nativeError(w, http.StatusConflict, "invalid saved message")
@@ -145,7 +146,19 @@ func (s *Server) resolveChatReferences(w http.ResponseWriter, r *http.Request, b
 	return true
 }
 
+// storedHistoryTooLarge refuses a history over the server's memory bound.
+// Message counts are not limited: the model's context decides. The page
+// recognises the wording (isContextOverflowMessage) and compacts by itself.
+func storedHistoryTooLarge(w http.ResponseWriter) {
+	httpResponseJSON(w, map[string]any{"error": map[string]string{"message": "Saved history exceeds the 64 MiB completion limit. Run /compact to continue."}}, http.StatusRequestEntityTooLarge)
+}
+
+// chatStoredMediaBudget bounds the attachments one request inlines; as
+// base64 they stay below the 64 MiB limit with room for text.
+const chatStoredMediaBudget = 40 << 20
+
 var (
+	errStoredMediaBudget      = errors.New("saved attachments exceed the request limit")
 	errStoredMediaUnavailable = errors.New("saved attachment unavailable")
 	errStoredHistoryTooLarge  = errors.New("saved history exceeds the 64 MiB completion limit")
 )
@@ -159,10 +172,12 @@ type storedMessageResolver struct {
 	media     map[string]string
 	remaining int64
 	expanded  int
+	// dropped names the attachments left out (plan).
+	dropped map[string]bool
 }
 
 func newStoredMessageResolver(s *Server, owner string) *storedMessageResolver {
-	return &storedMessageResolver{server: s, owner: owner, media: map[string]string{}, remaining: 64 << 20}
+	return &storedMessageResolver{server: s, owner: owner, media: map[string]string{}, remaining: chatStoredMediaBudget}
 }
 
 func (sr *storedMessageResolver) message(ctx context.Context, m service.PlaygroundMessage) (wire.OpenAIMessage, error) {
@@ -171,9 +186,13 @@ func (sr *storedMessageResolver) message(ctx context.Context, m service.Playgrou
 		data[k] = v
 	}
 	data["role"] = m.Role
+	if compacted, _ := m.Data["compaction"].(bool); compacted {
+		// A checkpoint is context for the model, not something it said.
+		data["role"] = "user"
+	}
 	if parts, ok := data["content"].([]any); ok {
 		resolved := make([]any, 0, len(parts))
-		for _, value := range parts {
+		for i, value := range parts {
 			part, ok := value.(map[string]any)
 			if !ok {
 				resolved = append(resolved, value)
@@ -196,10 +215,18 @@ func (sr *storedMessageResolver) message(ctx context.Context, m service.Playgrou
 				resolved = append(resolved, map[string]any{"type": "text", "text": fmt.Sprintf("[%s %q was not saved to history]", kind, name)})
 				continue
 			}
+			if sr.dropped[storedPartKey(m.ID, i)] {
+				resolved = append(resolved, map[string]any{"type": "text", "text": chatMediaRemoved(storedMediaKind(part), name, id)})
+				continue
+			}
 			url, cached := sr.media[id]
 			if !cached {
 				var err error
 				url, err = sr.server.chatMediaDataURL(ctx, sr.owner, id, &sr.remaining)
+				if errors.Is(err, errStoredMediaBudget) {
+					resolved = append(resolved, map[string]any{"type": "text", "text": chatMediaRemoved(storedMediaKind(part), name, id)})
+					continue
+				}
 				if err != nil {
 					return wire.OpenAIMessage{}, fmt.Errorf("%w: %w", errStoredMediaUnavailable, err)
 				}
@@ -270,8 +297,11 @@ func (s *Server) chatMediaDataURL(ctx context.Context, owner, id string, remaini
 	if err != nil {
 		return "", err
 	}
-	if object == nil || object.SizeBytes > *remaining {
-		return "", fmt.Errorf("saved attachments exceed the request limit or are unavailable")
+	if object == nil {
+		return "", fmt.Errorf("saved attachment is unavailable")
+	}
+	if object.SizeBytes > *remaining {
+		return "", errStoredMediaBudget
 	}
 	settings, err := store.GetMediaSettings(ctx)
 	if err != nil {
@@ -294,7 +324,7 @@ func (s *Server) chatMediaDataURL(ctx context.Context, owner, id string, remaini
 		return "", err
 	}
 	if int64(len(data)) > *remaining {
-		return "", fmt.Errorf("saved attachments exceed the request limit")
+		return "", errStoredMediaBudget
 	}
 	*remaining -= int64(len(data))
 	return "data:" + object.ContentType + ";base64," + base64.StdEncoding.EncodeToString(data), nil

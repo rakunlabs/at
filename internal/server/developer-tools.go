@@ -49,6 +49,11 @@ const developerBashDescription = "Run a shell command with `bash -c` (falls back
 // Directories that do not exist are harmless in PATH.
 const developerShellPath = `h="${HOME:-/root}"; export PATH="$h/.local/bin:$h/go/bin:/usr/local/go/bin:$h/.cargo/bin:${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"; unset h` + "\n"
 
+// developerShellQuiet keeps a command from waiting for a person who is not
+// there: no pager, editor, credential prompt or package question, and no
+// colour codes in the output. A command or its terminal can set its own values.
+const developerShellQuiet = `export TERM=dumb NO_COLOR=1 PAGER=cat GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 GIT_EDITOR=false GIT_SEQUENCE_EDITOR=false DEBIAN_FRONTEND=noninteractive` + "\n"
+
 // developerShellSessionDir holds the state of dev_bash terminals in the
 // container, one folder per conversation (developerShellScope):
 // <name>.cwd (working directory) and <name>.env (exported variables, as
@@ -343,7 +348,7 @@ func (s *Server) runDeveloperBash(ctx context.Context, h *developerRuntimeHandle
 	seconds := max(1, int(timeout/time.Second))
 	// `exec 2>&1` interleaves stderr with stdout in the order it was written.
 	// timeout(1) is coreutils/busybox; without it the outer deadline applies.
-	script := developerShellPath + `if command -v bash >/dev/null 2>&1; then sh=bash; else sh=sh; fi
+	script := developerShellPath + developerShellQuiet + `if command -v bash >/dev/null 2>&1; then sh=bash; else sh=sh; fi
 exec 2>&1
 if command -v timeout >/dev/null 2>&1; then exec timeout -s KILL "$AT_TIMEOUT" "$sh" -c "$AT_COMMAND"; fi
 exec "$sh" -c "$AT_COMMAND"`

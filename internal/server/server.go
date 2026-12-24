@@ -278,6 +278,9 @@ type Server struct {
 	channelLocks channelAgentLocks
 	// channelJudgeOverride replaces the configured judge (tests).
 	channelJudgeOverride channelJudge
+	// chatMedia is what providers' attachment rejections taught.
+	chatMedia chatMediaLimits
+
 	// channelDeveloperExec replaces executeDeveloperTool in channel runs and
 	// Chats background runs
 	// (tests, which have no container runtime).

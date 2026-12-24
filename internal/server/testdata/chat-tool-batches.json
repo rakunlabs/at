@@ -1,0 +1,44 @@
+[
+  {"name": "reads run together", "calls": [
+    {"kind": "developer", "name": "dev_read_file", "args": {"path": "a"}},
+    {"kind": "developer", "name": "dev_search", "args": {}},
+    {"kind": "builtin", "name": "url_fetch", "args": {}},
+    {"kind": "builtin", "name": "agent_list", "args": {}}], "batches": [4]},
+  {"name": "a write separates reads", "calls": [
+    {"kind": "developer", "name": "dev_read_file", "args": {}},
+    {"kind": "developer", "name": "dev_edit_file", "args": {}},
+    {"kind": "developer", "name": "dev_read_file", "args": {}},
+    {"kind": "developer", "name": "dev_read_file", "args": {}}], "batches": [1, 1, 2]},
+  {"name": "commands need their own sessions", "calls": [
+    {"kind": "developer", "name": "dev_bash", "args": {"command": "a"}},
+    {"kind": "developer", "name": "dev_bash", "args": {"command": "b"}},
+    {"kind": "developer", "name": "dev_bash", "args": {"command": "c", "session": "api"}},
+    {"kind": "developer", "name": "dev_bash", "args": {"command": "d", "session": "ui"}},
+    {"kind": "developer", "name": "dev_bash", "args": {"command": "e", "session": "ui"}}], "batches": [1, 1, 2, 1]},
+  {"name": "a read does not overtake a command", "calls": [
+    {"kind": "developer", "name": "dev_bash", "args": {"command": "make", "session": "api"}},
+    {"kind": "developer", "name": "dev_read_file", "args": {}}], "batches": [1, 1]},
+  {"name": "subagents run together, one conversation does not overlap itself", "calls": [
+    {"kind": "subagent", "name": "subagent", "args": {"prompt": "a"}},
+    {"kind": "subagent", "name": "subagent", "args": {"prompt": "b"}},
+    {"kind": "skill", "name": "load_skill", "args": {}},
+    {"kind": "subagent", "name": "subagent", "args": {"session_id": "s"}},
+    {"kind": "subagent", "name": "subagent", "args": {"session_id": "s"}}], "batches": [4, 1]},
+  {"name": "MCP tools only when declared read-only", "calls": [
+    {"kind": "mcp", "name": "search_issues", "read_only": true, "args": {}},
+    {"kind": "mcp", "name": "read_mcp_resource", "args": {}},
+    {"kind": "mcp", "name": "create_issue", "args": {}},
+    {"kind": "mcp", "name": "create_issue", "args": {}}], "batches": [2, 1, 1]},
+  {"name": "http_request by method", "calls": [
+    {"kind": "builtin", "name": "http_request", "args": {"method": "get"}},
+    {"kind": "builtin", "name": "http_request", "args": {}},
+    {"kind": "builtin", "name": "http_request", "args": {"method": "POST"}},
+    {"kind": "builtin", "name": "files_get", "args": {}},
+    {"kind": "builtin", "name": "file_read", "args": {}}], "batches": [2, 1, 1, 1]},
+  {"name": "at most eight", "calls": [
+    {"kind": "builtin", "name": "whoami", "args": {}}, {"kind": "builtin", "name": "whoami", "args": {}},
+    {"kind": "builtin", "name": "whoami", "args": {}}, {"kind": "builtin", "name": "whoami", "args": {}},
+    {"kind": "builtin", "name": "whoami", "args": {}}, {"kind": "builtin", "name": "whoami", "args": {}},
+    {"kind": "builtin", "name": "whoami", "args": {}}, {"kind": "builtin", "name": "whoami", "args": {}},
+    {"kind": "builtin", "name": "whoami", "args": {}}], "batches": [8, 1]}
+]

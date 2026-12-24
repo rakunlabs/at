@@ -38,3 +38,11 @@ test('built-in calls carry the active turn session as a per-request header', asy
   assert.match(chat, /callBuiltinTool\(tc\.function\.name, args, '', turn\.traceId, turn\.sessionId, turn\.controller\.signal, codeMode\)/);
   assert.match(api, /headers: \{ 'X-Session-ID': sessionId \}/);
 });
+
+test('clearing the selections goes back to the default tools', async () => {
+  const chat = await readFile(new URL('../src/pages/Chat.svelte', import.meta.url), 'utf8');
+  const body = chat.slice(chat.indexOf('function clearAllToolSelections()'), chat.indexOf('function toggleSkill('));
+  assert.match(body, /initialWorkbenchSetup\(FRONTEND_TOOL_NAMES\)/);
+  assert.match(body, /enabledBuiltinTools = \[\.\.\.initial\.builtin_tools\]/);
+  assert.match(body, /enabledFrontendTools = \[\.\.\.initial\.frontend_tools\]/);
+});

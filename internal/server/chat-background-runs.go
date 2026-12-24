@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -18,6 +19,7 @@ import (
 	"github.com/rakunlabs/at/internal/gateway/wire"
 	"github.com/rakunlabs/at/internal/service"
 	"github.com/rakunlabs/at/internal/service/agentloop"
+	"github.com/rakunlabs/at/internal/service/loopgov"
 	"github.com/rakunlabs/at/internal/service/workflow"
 )
 
@@ -35,15 +37,12 @@ const (
 	chatRunToolTimeout = 5 * time.Minute
 	// chatRunResultMaxBytes keeps a stored tool result under the 1 MiB row cap.
 	chatRunResultMaxBytes = 512 << 10
-	// chatRunHistoryMax bounds the rows one run loads. A longer conversation
-	// must be compacted first, exactly like a browser completion.
-	chatRunHistoryMax = 2000
-	chatRunLoadSkill  = "load_skill"
-	chatRunStatus     = "agent_run_status"
-	chatRunTodoWrite  = "todo_write"
-	chatRunTodoRead   = "todo_read"
-	chatRunQuestion   = "question"
-	chatRunSubagent   = "subagent"
+	chatRunLoadSkill      = "load_skill"
+	chatRunStatus         = "agent_run_status"
+	chatRunTodoWrite      = "todo_write"
+	chatRunTodoRead       = "todo_read"
+	chatRunQuestion       = "question"
+	chatRunSubagent       = "subagent"
 )
 
 // chatRunSetup is the part of a conversation's opaque config a run reads.
@@ -68,6 +67,8 @@ type chatRunSetup struct {
 	DeveloperApprovals []string `json:"developer_approvals"`
 	// MaxIterations is the conversation's step budget (same as the browser loop).
 	MaxIterations int `json:"max_iterations"`
+	// Goal keeps the run going until the model marks it done (chat-goal.go).
+	Goal *chatGoal `json:"goal"`
 }
 
 func chatRunSetupFromConfig(config map[string]any) chatRunSetup {
@@ -320,6 +321,9 @@ func chatRunWaitsForReader(history []wire.OpenAIMessage) bool {
 type chatRunTool struct {
 	kind    string // mcp, builtin, skill, todo, question, developer
 	setName string
+	// readOnly is the MCP server\'s own hint; it only allows running the
+	// call beside others.
+	readOnly bool
 }
 
 // chatRun is one server-side answer to a conversation.
@@ -363,6 +367,16 @@ type chatRun struct {
 	answered bool
 	answer   string
 	waits    []chatRunWait
+	// mu guards artifacts, backgroundRuns and reportedRuns while calls of one
+	// step run at the same time.
+	mu sync.Mutex
+	// goalIdle counts goal reminders since the last tool call.
+	goalIdle int
+	// window is the model's context length (0 = unknown). reported is the
+	// context size the last call reported, covering history[:reportedAt].
+	// overflow asks for a compaction before the next model call.
+	window, reported, reportedAt int
+	overflow                     bool
 }
 
 func (c *chatRun) execute(ctx context.Context) error {
@@ -399,13 +413,27 @@ func (c *chatRun) execute(ctx context.Context) error {
 		return err
 	}
 	resolver := newStoredMessageResolver(s, c.owner)
-	for _, m := range stored {
-		msg, err := resolver.message(ctx, m)
+	resolver.plan(stored)
+	// Newest first: when attachments exceed the budget, the oldest are left out.
+	c.history = make([]wire.OpenAIMessage, len(stored))
+	for i := len(stored) - 1; i >= 0; i-- {
+		msg, err := resolver.message(ctx, stored[i])
+		if errors.Is(err, errStoredHistoryTooLarge) {
+			c.overflow = true
+			c.history = c.history[i+1:]
+			c.reportedAt = max(0, c.reportedAt-i-1)
+			break
+		}
 		if err != nil {
 			return fmt.Errorf("load saved message: %w", err)
 		}
-		c.history = append(c.history, msg)
+		c.history[i] = msg
+		if tokens := storedContextTokens(stored[i]); c.reported == 0 && tokens > 0 {
+			c.reported, c.reportedAt = tokens, i+1
+		}
 	}
+	mediaKey := c.conversationID + "|" + c.providerKey + "/" + c.model
+	c.history, _ = boundWireMedia(c.history, s.chatMedia.get(mediaKey))
 	// A report run never answers a question or command approval the reader
 	// still has to decide on; the run their answer starts reports instead.
 	// A resumed run is different: a run that stopped to wait for the reader
@@ -421,6 +449,9 @@ func (c *chatRun) execute(ctx context.Context) error {
 	c.mcp = s.newAgentMCPTools("chats background run", nil)
 	defer c.mcp.Close()
 	skillPrompts := c.discoverTools(ctx, setup)
+	if setup.Goal.active() {
+		skillPrompts = append(skillPrompts, chatGoalPrompt(setup.Goal))
+	}
 	systemPrompt := strings.Join(slices.DeleteFunc(append([]string{strings.TrimSpace(conversation.SystemPrompt)}, skillPrompts...), func(v string) bool { return v == "" }), "\n\n")
 	if err := c.resolveOpenApprovals(ctx); err != nil {
 		return err
@@ -468,6 +499,11 @@ func (c *chatRun) execute(ctx context.Context) error {
 	}
 
 	maxIterations := service.EffectiveChatMaxIterations(setup.MaxIterations)
+	if setup.Goal.active() && setup.MaxIterations == 0 {
+		maxIterations = chatGoalDefaultSteps
+	}
+	emptyRetried, compacted, aheadFailed := false, false, false
+	mediaRetries := 0
 	// 0 is "no step limit": the run goes on until the model answers, Stop,
 	// lost ownership or shutdown.
 	for iteration := 0; maxIterations == 0 || iteration < maxIterations; iteration++ {
@@ -492,6 +528,20 @@ func (c *chatRun) execute(ctx context.Context) error {
 		if err != nil {
 			runErr = err
 			return err
+		}
+		ahead := !c.overflow && !compacted && !aheadFailed && c.shouldCompact()
+		if c.overflow || ahead {
+			switch err := c.compact(ctx, systemPrompt); {
+			case err == nil:
+				c.overflow, compacted = false, true
+			case ahead && ctx.Err() == nil:
+				// The request may still fit; the provider decides.
+				aheadFailed = true
+				slog.Warn("chats background run: compaction ahead of the limit failed", "conversation", c.conversationID, "error", err)
+			default:
+				runErr = err
+				return fmt.Errorf("compact the conversation: %w", err)
+			}
 		}
 		request := c.history
 		if systemPrompt != "" {
@@ -530,6 +580,18 @@ func (c *chatRun) execute(ctx context.Context) error {
 				Started: time.Now().Add(-time.Duration(latency) * time.Millisecond),
 			}))
 		}
+		// Fewer attachments first; compaction only when that is not enough.
+		if err != nil && ctx.Err() == nil && mediaRetries < chatMediaRetries {
+			if trimmed, ok := s.recoverChatMedia(mediaKey, c.history, err); ok {
+				c.history = trimmed
+				mediaRetries++
+				continue
+			}
+		}
+		if err != nil && ctx.Err() == nil && !compacted && (loopgov.IsContextOverflowError(err) || chatPayloadPattern.MatchString(err.Error())) {
+			c.overflow = true
+			continue
+		}
 		if err != nil {
 			if text := partial.String(); text != "" {
 				_ = c.appendAssistant(context.WithoutCancel(ctx), map[string]any{"content": text}, nil)
@@ -539,6 +601,13 @@ func (c *chatRun) execute(ctx context.Context) error {
 				return ctx.Err()
 			}
 			return fmt.Errorf("model call failed: %w", err)
+		}
+		// A long run may fill the context more than once.
+		compacted = false
+		mediaRetries = 0
+		// The answer is appended next, so the report covers it too.
+		if prompt := resp.Usage.TotalInputTokens(); prompt > 0 {
+			c.reported, c.reportedAt = prompt+resp.Usage.CompletionTokens, len(c.history)+1
 		}
 		s.cacheThoughtSignatures(resp.ToolCalls)
 		content := resp.Content
@@ -557,6 +626,7 @@ func (c *chatRun) execute(ctx context.Context) error {
 		}
 
 		if len(resp.ToolCalls) > 0 {
+			c.goalIdle = 0
 			if err := c.appendAssistant(ctx, map[string]any{"content": content, "tool_calls": wireToolCalls(resp.ToolCalls)}, usage); err != nil {
 				runErr = err
 				return err
@@ -572,6 +642,13 @@ func (c *chatRun) execute(ctx context.Context) error {
 				runErr = err
 				return err
 			}
+			continue
+		}
+
+		// Some models stop with nothing at all, mostly right after tool
+		// results. Ask once more instead of ending without an answer.
+		if strings.TrimSpace(content) == "" && !emptyRetried {
+			emptyRetried = true
 			continue
 		}
 
@@ -630,9 +707,18 @@ func (c *chatRun) execute(ctx context.Context) error {
 		} else if queued {
 			continue
 		}
+		if more, err := c.continueGoal(ctx); err != nil {
+			runErr = err
+			return err
+		} else if more {
+			continue
+		}
 		runOutput = content
 		c.answered, c.answer = true, content
 		return nil
+	}
+	if c.refreshGoal(ctx); c.setup.Goal.active() {
+		c.setGoal(ctx, chatGoalPaused, fmt.Sprintf("Paused after %d steps.", maxIterations))
 	}
 	notice := fmt.Sprintf("Stopped after %d tool call iterations to prevent infinite loops. Raise \"Max tool steps\" in the chat workbench to allow more.", maxIterations)
 	runOutput = notice
@@ -656,6 +742,7 @@ func (c *chatRun) resolveProvider(ctx context.Context) (service.LLMProvider, str
 	if len(info.models) > 0 && !info.hasModel(c.model) {
 		return nil, "", fmt.Errorf("model %q is not available for provider %q", c.model, c.providerKey)
 	}
+	c.window = info.modelLimits[c.model].Context
 	if streamer, ok := info.provider.(service.LLMStreamProvider); ok {
 		return &chatRunStreamProvider{LLMProvider: info.provider, streamer: streamer}, info.providerType, nil
 	}
@@ -691,7 +778,7 @@ func (p *chatRunStreamProvider) ValidateReasoningEffort(effort string) error {
 // which is what a browser completion sends.
 func (c *chatRun) loadHistory(ctx context.Context) ([]service.PlaygroundMessage, error) {
 	var rows []service.PlaygroundMessage
-	before := ""
+	before, bytes := "", 0
 	for {
 		page, err := c.store.ListPlaygroundMessages(ctx, c.owner, c.conversationID, before, playgroundLimitMax)
 		if err != nil {
@@ -703,8 +790,14 @@ func (c *chatRun) loadHistory(ctx context.Context) ([]service.PlaygroundMessage,
 				return rows[i:], nil
 			}
 		}
-		if len(rows) > chatRunHistoryMax {
-			return nil, fmt.Errorf("conversation exceeds %d messages; run /compact first", chatRunHistoryMax)
+		for _, m := range page {
+			size, _ := playgroundPayloadSize(m.Data)
+			bytes += size
+		}
+		if bytes > service.PlaygroundHistoryMaxBytes/2 {
+			// More than one request holds: summarize the newest part.
+			c.overflow = true
+			return rows, nil
 		}
 		if len(page) < playgroundLimitMax {
 			return rows, nil
@@ -932,11 +1025,22 @@ func wireToolCalls(calls []service.ToolCall) []map[string]any {
 }
 
 func (c *chatRun) save(ctx context.Context, role string, data map[string]any) error {
-	encoded, err := json.Marshal(data)
+	size, err := playgroundPayloadSize(data)
 	if err != nil {
 		return err
 	}
-	if len(encoded) > playgroundPayloadMaxBytes {
+	// Escaping can more than double a result that was cut by its raw length.
+	for role == "tool" && size > playgroundPayloadMaxBytes {
+		text, _ := data["content"].(string)
+		if len(text) < 1024 {
+			break
+		}
+		data["content"] = strings.ToValidUTF8(text[:len(text)/2], "") + "\n… [result truncated; ask for a narrower result]"
+		if size, err = playgroundPayloadSize(data); err != nil {
+			return err
+		}
+	}
+	if size > playgroundPayloadMaxBytes {
 		return fmt.Errorf("a %s message exceeds the 1 MiB history limit", role)
 	}
 	stored, err := c.store.AppendPlaygroundMessages(ctx, c.owner, c.conversationID, []service.PlaygroundMessage{{
@@ -1031,12 +1135,12 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 		add(tool, chatRunTool{kind: "builtin"})
 		for _, tool := range direct {
 			setName, _ := c.mcp.SetName(tool.Name)
-			add(tool, chatRunTool{kind: "mcp", setName: setName})
+			add(tool, chatRunTool{kind: "mcp", setName: setName, readOnly: tool.ReadOnlyHint()})
 		}
 	} else {
 		for _, tool := range c.mcp.Tools() {
 			setName, _ := c.mcp.SetName(tool.Name)
-			add(tool, chatRunTool{kind: "mcp", setName: setName})
+			add(tool, chatRunTool{kind: "mcp", setName: setName, readOnly: tool.ReadOnlyHint()})
 		}
 	}
 
@@ -1197,7 +1301,13 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 			}
 		}
 	}
+	if setup.Goal.active() {
+		add(chatGoalToolDefinition(), chatRunTool{kind: "goal"})
+	}
 	c.todos = c.latestTodos()
+	if prompt := parallelToolsPrompt(c.tools); prompt != "" {
+		prompts = append(prompts, prompt)
+	}
 	return prompts
 }
 
@@ -1221,73 +1331,149 @@ func (c *chatRun) latestTodos() any {
 	return []any{}
 }
 
+// runTools executes one step's calls. Neighbouring independent calls run at
+// the same time (chatToolBatchSize); results are saved in call order.
 func (c *chatRun) runTools(ctx context.Context, calls []service.ToolCall, observation agentloop.ObservationContext, genID string, iteration int) error {
-	recordObservation := c.server.recordObservationFunc()
 	waiting := false
-	for i, call := range calls {
+	for i := 0; i < len(calls); {
+		call := calls[i]
 		// A question stays an unanswered call in the transcript; the rest of
 		// the step still runs, so the answer is the only thing left to add.
-		if c.sources[call.Name].kind == "question" {
-			c.events.send(map[string]any{"type": "question", "tool_call_id": call.ID})
-			c.waits = append(c.waits, chatRunWaitFor(call, true))
-			waiting = true
-			continue
-		}
 		// A shell command the conversation's mode does not allow on its own
 		// waits the same way: the reader decides, and the next run executes
 		// or refuses it (resolveOpenApprovals).
-		if c.sources[call.Name].kind == "developer" && developerCallNeedsApproval(call.Name, call.Arguments, c.developerApprovals, c.developerMode) {
-			c.events.send(map[string]any{"type": "approval", "tool_call_id": call.ID, "name": call.Name})
-			c.waits = append(c.waits, chatRunWaitFor(call, false))
+		if c.waitsForReader(call) {
+			question := c.sources[call.Name].kind == "question"
+			if question {
+				c.events.send(map[string]any{"type": "question", "tool_call_id": call.ID})
+			} else {
+				c.events.send(map[string]any{"type": "approval", "tool_call_id": call.ID, "name": call.Name})
+			}
+			c.waits = append(c.waits, chatRunWaitFor(call, question))
 			waiting = true
+			i++
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			// Close the calls this step will never answer, so the transcript
-			// stays valid for the next turn.
-			for _, rest := range calls[i:] {
-				_ = c.appendTool(context.WithoutCancel(ctx), rest.ID, chatRunInterruptedResult)
-			}
+			c.closeCalls(ctx, calls[i:])
 			return err
 		}
-		c.events.send(map[string]any{"type": "tool_start", "tool_call_id": call.ID, "name": call.Name})
-		started := time.Now()
-		toolObsID := ulid.Make().String()
-		toolCtx, _ := service.WithTraceParent(ctx, observation.TraceID, toolObsID, observation.SessionID)
-		toolCtx = contextWithSubagentProgress(toolCtx, func(agentName, summary string) {
-			c.events.send(map[string]any{"type": "tool_progress", "tool_call_id": call.ID, "content": agentName + ": " + summary})
-		})
-		result, err := c.callTool(toolCtx, call)
-		if err != nil {
+		size := chatToolBatchSize(calls[i:], c.sources, c.waitsForReader)
+		if err := c.runToolBatch(ctx, calls[i:i+size], observation, genID, iteration); err != nil {
 			if ctx.Err() != nil {
-				for _, rest := range calls[i:] {
-					_ = c.appendTool(context.WithoutCancel(ctx), rest.ID, chatRunInterruptedResult)
-				}
+				c.closeCalls(ctx, calls[i+size:])
 				return ctx.Err()
 			}
-			result = "Error: " + err.Error()
-		}
-		c.noteArtifacts(result)
-		if recordObservation != nil {
-			obs := agentloop.NewToolObservation(agentloop.ToolObservationParams{
-				Context: observation, ParentObservationID: genID, Tool: call, Output: result,
-				LatencyMs: time.Since(started).Milliseconds(), Iteration: iteration, Err: err,
-				Metadata: agentRunToolMetadata(call.Name, result), Started: started,
-			})
-			obs.ID = toolObsID
-			recordObservation(ctx, obs)
-		}
-		if result == "" {
-			result = "Tool executed successfully (no output)"
-		}
-		if err := c.appendTool(ctx, call.ID, result); err != nil {
 			return err
 		}
+		i += size
 	}
 	if waiting {
 		return errChatRunWaiting
 	}
 	return nil
+}
+
+func (c *chatRun) waitsForReader(call service.ToolCall) bool {
+	switch c.sources[call.Name].kind {
+	case "question":
+		return true
+	case "developer":
+		return developerCallNeedsApproval(call.Name, call.Arguments, c.developerApprovals, c.developerMode)
+	}
+	return false
+}
+
+// closeCalls answers calls an interrupted step will never run, so the
+// transcript stays valid for the next turn.
+func (c *chatRun) closeCalls(ctx context.Context, calls []service.ToolCall) {
+	for _, call := range calls {
+		_ = c.appendTool(context.WithoutCancel(ctx), call.ID, chatRunInterruptedResult)
+	}
+}
+
+// runToolBatch runs the calls at the same time and saves each result as soon
+// as the ones before it are saved. When the run is stopped, finished results
+// are kept and the others are closed as interrupted. It returns only after
+// every call has ended.
+func (c *chatRun) runToolBatch(ctx context.Context, calls []service.ToolCall, observation agentloop.ObservationContext, genID string, iteration int) error {
+	type outcome struct {
+		result      string
+		interrupted bool
+	}
+	batchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make([]chan outcome, len(calls))
+	for i, call := range calls {
+		results[i] = make(chan outcome, 1)
+		go func() {
+			// A panicking tool must not take the server down.
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("chats background run: tool panicked", "tool", call.Name, "panic", r)
+					results[i] <- outcome{result: "Error: the tool failed unexpectedly"}
+				}
+			}()
+			result, err := c.runTool(batchCtx, call, observation, genID, iteration)
+			results[i] <- outcome{result: result, interrupted: err != nil}
+		}()
+	}
+	var saveErr error
+	for i, call := range calls {
+		out := <-results[i]
+		if saveErr != nil {
+			continue
+		}
+		if out.interrupted {
+			out.result = chatRunInterruptedResult
+		} else {
+			c.noteArtifacts(out.result)
+		}
+		saveCtx := ctx
+		if ctx.Err() != nil {
+			saveCtx = context.WithoutCancel(ctx)
+		}
+		if err := c.appendTool(saveCtx, call.ID, out.result); err != nil {
+			saveErr = err
+			cancel()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return saveErr
+}
+
+// runTool runs one call and records it. A tool failure is a result the model
+// reads; the error is set only when the run was stopped.
+func (c *chatRun) runTool(ctx context.Context, call service.ToolCall, observation agentloop.ObservationContext, genID string, iteration int) (string, error) {
+	c.events.send(map[string]any{"type": "tool_start", "tool_call_id": call.ID, "name": call.Name})
+	started := time.Now()
+	toolObsID := ulid.Make().String()
+	toolCtx, _ := service.WithTraceParent(ctx, observation.TraceID, toolObsID, observation.SessionID)
+	toolCtx = contextWithSubagentProgress(toolCtx, func(agentName, summary string) {
+		c.events.send(map[string]any{"type": "tool_progress", "tool_call_id": call.ID, "content": agentName + ": " + summary})
+	})
+	result, err := c.callTool(toolCtx, call)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		result = "Error: " + err.Error()
+	}
+	if recordObservation := c.server.recordObservationFunc(); recordObservation != nil {
+		obs := agentloop.NewToolObservation(agentloop.ToolObservationParams{
+			Context: observation, ParentObservationID: genID, Tool: call, Output: result,
+			LatencyMs: time.Since(started).Milliseconds(), Iteration: iteration, Err: err,
+			Metadata: agentRunToolMetadata(call.Name, result), Started: started,
+		})
+		obs.ID = toolObsID
+		recordObservation(ctx, obs)
+	}
+	if result == "" {
+		result = "Tool executed successfully (no output)"
+	}
+	return result, nil
 }
 
 func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, error) {
@@ -1352,7 +1538,9 @@ func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, 
 				RunID string `json:"run_id"`
 			}
 			if json.Unmarshal([]byte(resp.Result), &started) == nil && started.RunID != "" {
+				c.mu.Lock()
 				c.backgroundRuns = append(c.backgroundRuns, started.RunID)
+				c.mu.Unlock()
 			}
 		}
 		return resp.Result, nil
@@ -1371,6 +1559,8 @@ func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, 
 			c.saveDeveloperProject(ctx)
 		}
 		return developerResultStoredText(result), nil
+	case "goal":
+		return c.updateGoal(ctx, args)
 	case "artifact":
 		return c.canvas.apply(call.Name, args), nil
 	case "agent":
@@ -1422,6 +1612,12 @@ func (c *chatRun) pendingArtifactsFromHistory() []chatArtifact {
 	return found
 }
 
+func (c *chatRun) addArtifacts(artifacts ...chatArtifact) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.artifacts = append(c.artifacts, artifacts...)
+}
+
 func (c *chatRun) noteArtifacts(result string) {
 	var parsed struct {
 		Artifacts []chatArtifact `json:"artifacts"`
@@ -1431,7 +1627,7 @@ func (c *chatRun) noteArtifacts(result string) {
 	}
 	for _, a := range parsed.Artifacts {
 		if a.MediaID != "" && a.ContentType != "" {
-			c.artifacts = append(c.artifacts, a)
+			c.addArtifacts(a)
 		}
 	}
 }
@@ -1449,9 +1645,6 @@ func (c *chatRun) unreportedRuns() []string {
 // collectSkillRuns waits for background skill runs and renders their results
 // in the browser loop's format.
 func (c *chatRun) collectSkillRuns(ctx context.Context, ids []string) (string, error) {
-	if c.reportedRuns == nil {
-		c.reportedRuns = map[string]bool{}
-	}
 	var out []string
 	for _, id := range ids {
 		run, err := c.server.backgroundSubagentForContext(ctx, id)
@@ -1463,9 +1656,14 @@ func (c *chatRun) collectSkillRuns(ctx context.Context, ids []string) (string, e
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
+		c.mu.Lock()
+		if c.reportedRuns == nil {
+			c.reportedRuns = map[string]bool{}
+		}
 		c.reportedRuns[id] = true
+		c.mu.Unlock()
 		run.mu.Lock()
-		c.artifacts = append(c.artifacts, run.Artifacts...)
+		c.addArtifacts(run.Artifacts...)
 		text := run.Result
 		if run.Error != "" {
 			text = "Error: " + run.Error

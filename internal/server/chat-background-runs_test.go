@@ -649,7 +649,7 @@ func TestChatBackgroundRunTrailingQuestionsAndHistoryLimit(t *testing.T) {
 		t.Fatalf("second question closed with the wrong result: %s", encoded)
 	}
 
-	// 2001 uncompacted rows are refused, as browser completions refuse them.
+	// The number of messages does not matter: all 2001 short ones are sent.
 	big := service.PlaygroundConversation{}
 	w := playgroundRequest(s, tokens[0], "POST", "", `{"title":"Big","provider_key":"runprov","model":"model","config":{"background":true}}`)
 	if err := json.Unmarshal(w.Body.Bytes(), &big); err != nil {
@@ -669,8 +669,11 @@ func TestChatBackgroundRunTrailingQuestionsAndHistoryLimit(t *testing.T) {
 		t.Fatalf("seed: %d", w.Code)
 	}
 	w = chatRunRequest(s, tokens[0], "POST", "/"+big.ID+"/run", `{}`, map[string]string{"X-AT-Stream-ID": "chat-run-stream-0010"})
-	if !strings.Contains(w.Body.String(), "run /compact first") {
-		t.Fatalf("2001 rows were not refused: %s", w.Body)
+	if strings.Contains(w.Body.String(), `"compaction":true`) || !strings.Contains(w.Body.String(), `"type":"done"`) {
+		t.Fatalf("2001 rows: %s", w.Body)
+	}
+	if last := p.requests[len(p.requests)-1]; len(last) < 2001 {
+		t.Fatalf("%d messages sent", len(last))
 	}
 }
 

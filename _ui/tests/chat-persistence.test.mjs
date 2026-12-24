@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { moduleURL } from './typescript-module.mjs';
 
-const { createTranscriptWriter } = await import(await moduleURL(new URL('../src/lib/helper/chat-persistence.ts', import.meta.url)));
+const { createTranscriptWriter, fitTranscriptData, jsonBytes } = await import(await moduleURL(new URL('../src/lib/helper/chat-persistence.ts', import.meta.url)));
 const { createSerialQueue } = await import(await moduleURL(new URL('../src/lib/helper/serial-queue.ts', import.meta.url)));
 const deferred = () => {
   let resolve, reject;
@@ -92,4 +92,23 @@ test('serial writes cannot finish out of order; failures do not poison the queue
   assert.deepEqual(writes, ['old-start', 'old-end', 'new']);
   await assert.rejects(queue.run(async () => { throw new Error('failed'); }), /failed/);
   assert.equal(await queue.run(async () => 'recovered'), 'recovered');
+});
+
+test('appends stay within the byte limit; a large message goes alone', async () => {
+  const chat = fixture({ batchBytes: 100 });
+  chat.rows[0].text = 'a'.repeat(300);
+  for (const id of ['b', 'c', 'd']) chat.rows.push({ id, text: id.repeat(30), sequence: null });
+  await chat.writer.write(0);
+  assert.deepEqual(chat.appends.map(([, inputs]) => inputs.length), [1, 2, 1]);
+  assert.ok(chat.rows.every(r => r.sequence !== null));
+});
+
+test('an oversized message is shortened to fit and keeps valid tool arguments', () => {
+  const small = { content: 'ok' };
+  assert.equal(fitTranscriptData(small), small);
+  const big = fitTranscriptData({ content: '"\u0001'.repeat(400_000), tool_call_id: 'x' });
+  assert.ok(jsonBytes(big) <= 800_000);
+  assert.equal(big.tool_call_id, 'x');
+  const call = fitTranscriptData({ content: '', tool_calls: [{ id: '1', function: { name: 'write', arguments: JSON.stringify({ text: 'x'.repeat(900_000) }) } }] });
+  assert.ok(JSON.parse(call.tool_calls[0].function.arguments).omitted);
 });

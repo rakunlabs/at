@@ -77,9 +77,20 @@ type Tool struct {
 	// OutputSchema describes the tool's structuredContent (MCP 2025-06-18).
 	// It is not sent to model providers; code_execute's searchTools shows it.
 	OutputSchema map[string]any `json:"outputSchema,omitempty"`
-	Strict       *bool          `json:"strict,omitempty"`
-	Handler      string         `json:"handler,omitempty"`      // function body for legacy imports or inline tools
-	HandlerType  string         `json:"handler_type,omitempty"` // "js" (default) or "bash"
+	// Annotations are the MCP server's hints (readOnlyHint, …). They are
+	// untrusted: use them for scheduling, never for authorization. Any type,
+	// so a malformed value cannot fail the whole tool list.
+	Annotations any    `json:"annotations,omitempty"`
+	Strict      *bool  `json:"strict,omitempty"`
+	Handler     string `json:"handler,omitempty"`      // function body for legacy imports or inline tools
+	HandlerType string `json:"handler_type,omitempty"` // "js" (default) or "bash"
+}
+
+// ReadOnlyHint reports whether the MCP server declared the tool read-only.
+func (t Tool) ReadOnlyHint() bool {
+	hints, _ := t.Annotations.(map[string]any)
+	readOnly, _ := hints["readOnlyHint"].(bool)
+	return readOnly
 }
 
 type CallToolParams struct {

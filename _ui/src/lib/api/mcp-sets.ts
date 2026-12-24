@@ -100,6 +100,8 @@ export interface MCPSetTool {
   name: string;
   description: string;
   inputSchema: Record<string, any>;
+  /** The server's hints, e.g. readOnlyHint. */
+  annotations?: Record<string, any>;
 }
 
 export interface MCPSetToolsResult {

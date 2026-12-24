@@ -59,7 +59,7 @@ var chatCommandName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 // not shadow one: `/compact` must always mean compaction.
 var ReservedChatCommands = []string{
 	"compact", "new", "clear", "share", "model", "models", "preset", "presets",
-	"effort", "tools", "workbench", "commands", "help",
+	"effort", "tools", "workbench", "commands", "help", "goal", "export", "btw", "shell",
 }
 
 // NormalizeChatCommands validates a submitted list, naming the first problem.

@@ -126,6 +126,16 @@ func (s *Server) AdminChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// Translate messages based on provider type. buildProviderMessages is
 	// the single source of truth (it also covers bedrock, which needs the
 	// Anthropic-style content-block shape so system prompts survive).
+	mediaKey := ""
+	if source == "chats" {
+		var conv struct {
+			ID string `json:"at_conversation_id"`
+		}
+		if json.Unmarshal(rawBody, &conv) == nil && conv.ID != "" {
+			mediaKey = conv.ID + "|" + req.Model
+			req.Messages, _ = boundWireMedia(req.Messages, s.chatMedia.get(mediaKey))
+		}
+	}
 	messages, _ := s.buildProviderMessages(providerType, req.Messages, nil)
 
 	// Build per-request generation options from the client request.
@@ -138,6 +148,17 @@ func (s *Server) AdminChatCompletions(w http.ResponseWriter, r *http.Request) {
 			requestBody: rawBody, requestedModel: req.Model,
 		}
 		committed, err := s.handleStreamingChat(w, r, nil, info.provider, info.RetryAfterCap(), providerKey, actualModel, req.Model, messages, tools, req.StreamOptions, opts, audit)
+		// Rejected for its attachments: send fewer of them.
+		for retry := 0; source == "chats" && err != nil && !committed && retry < chatMediaRetries && r.Context().Err() == nil; retry++ {
+			trimmed, ok := s.recoverChatMedia(mediaKey, req.Messages, err)
+			if !ok {
+				break
+			}
+			clearStreamHeaders(w)
+			req.Messages = trimmed
+			messages, _ = s.buildProviderMessages(providerType, req.Messages, nil)
+			committed, err = s.handleStreamingChat(w, r, nil, info.provider, info.RetryAfterCap(), providerKey, actualModel, req.Model, messages, tools, req.StreamOptions, opts, audit)
+		}
 		if err != nil && !committed {
 			clearStreamHeaders(w)
 			httpResponseJSON(w, map[string]any{"error": map[string]any{"message": err.Error(), "type": "server_error"}}, http.StatusBadGateway)

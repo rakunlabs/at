@@ -1965,7 +1965,7 @@ the question and calls `POST /api/v1/chats/conversations/{id}/run`
 server through the replay transport (`replayChatRun` kind), so closing the tab
 detaches without cancelling. The run reads model, prompt and setup from the
 stored conversation, resolves providers like `/chats/completions`, loads
-history from the latest compaction summary (refuses >2000 rows), and offers
+history from the latest compaction summary (any number of rows), and offers
 MCP sets, built-ins, agent-bound skills, a server-side `todo_write`/
 `todo_read` and `question`; local MCP, local providers and extensions do not
 exist there and the workbench names what is lost. Each step is appended as it
@@ -2071,6 +2071,63 @@ while the receipt is still live, it keeps the run shown as running and polls
 saved steps (`runStillLive`, `waitForRunToEnd`) instead of looking stopped.
 Regressions: `TestChatBackgroundRunCeiling`, `TestChatBackgroundRunServerShutdown`,
 `TestChatBackgroundRunQueuedMessages`, `TestChatQueuedMessages`.
+
+**Parallel tool calls.** Neighbouring independent calls of one model step run
+at the same time, at most 8 (`helper/chat-tool-batch.ts` in the page,
+`chat-tool-batch.go` in background runs, shared vectors in
+`internal/server/testdata/chat-tool-batches.json`; change both together).
+Classes never mix, so a read cannot overtake an earlier write: reads (listed
+built-ins, `*_list`/`*_get`, GET `http_request`, read-only `dev_*`, MCP tools
+whose server sets `annotations.readOnlyHint`), `dev_bash` with distinct
+`session` names (without one, commands share a terminal and run in order), and
+subagents/skills. Calls waiting for the reader run alone, as does everything
+else. Results are stored in call order; Stop keeps finished ones.
+`readOnlyHint` is untrusted and only schedules. An empty answer is asked again
+once per turn. `/export [md|json]` downloads the whole chat
+(`helper/chat-export.ts`, loads older pages). *Clear my selections* restores
+`initialWorkbenchSetup`, not an empty tool list. dev_bash runs with
+non-interactive defaults (`developerShellQuiet`). Regressions:
+`chat-tool-batch_test.go`, `_ui/tests/chat-tool-batch.test.mjs`,
+`_ui/tests/chat-export.test.mjs`.
+
+**Goals.** `/goal <text>` stores `config.goal` (`{text, status, note}`; per
+conversation, never in presets) and sends the text. While it is `active` every
+turn gets the goal in its system prompt and the `goal_update` tool, and an
+answer that leaves it open is followed by a `<goal-reminder>` user message
+instead of ending the turn. It ends on `complete` / `blocked`; it pauses on
+Stop, after 3 reminders without a tool call, or at the step budget (500 when
+the chat sets none). Mirrored in `helper/chat-goal.ts` and `chat-goal.go`;
+with background runs on it goes on with the page closed and after restarts.
+
+**Long conversations.** The page saves after every tool step, in batches of
+≤900 KB (`TRANSCRIPT_BATCH_BYTES`, below usual proxy limits). A message over
+800 KB is shortened rather than refused, since a refusal blocks every later
+one. A failed save is retried automatically (never while an answer is being
+written) and leaving the page asks first. Payload size is counted without HTML
+escaping and NUL characters are dropped (JSONB refuses them). Compaction
+follows the model's context, never the number of messages: when less than
+15% (at least 16k tokens) of the window in the provider's `model_limits` is free
+(`helper/chat-context.ts`,
+`chat-context.go`; last reported usage plus an estimate of what was added),
+or, when the window is unknown, once the provider refuses the request. The
+pending request is kept word for word after the summary. It works like
+OpenCode's (`helper/chat-compaction.ts`, `chat-compaction.go`, shared vectors
+`testdata/chat-compaction.json`, prompts `chat-compaction-prompts.json`): a
+structured summary that updates the previous one, plus the newest ≤15k tokens
+as text, stored as one `<conversation-checkpoint>` row (role assistant, sent as
+user). The request reuses the conversation's prefix and tools for the prompt
+cache; when it does not fit, a transcript is shortened oldest first. A reply
+without the template's headings gets one reminder, then fails. One request loads at
+most 64 MiB of saved text (server memory). The unloaded prefix is read from
+the latest summary on. Attachments
+follow OpenCode (`chat-media-budget.go`): when images pass 25 MiB (base64),
+audio/video pass 4 items or everything passes 48 MiB, the oldest are replaced
+by a note down to 15 MiB / 2 / 24 MiB at once, so the prompt cache survives
+until the next cut; the newest is always kept. A provider refusing the count
+or the request size gets fewer attachments (≤4 retries, remembered per
+conversation and model on the replica) before compaction is tried. Regressions: `chat-goal_test.go`,
+`chat-long-history_test.go`, `playground-prefix_test.go`,
+`_ui/tests/chat-persistence.test.mjs`, `_ui/tests/chat-runtime.test.mjs`.
 
 **Agent-bound skills in Chats.** A selected skill with `context: fork` is not
 pasted into the prompt: Chats exposes the same `load_skill` (`skill_name`,

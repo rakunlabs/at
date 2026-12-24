@@ -135,7 +135,7 @@ var developerJobIDPattern = regexp.MustCompile(`^[0-9a-z]{26}$`)
 
 func (s *Server) startDeveloperBackgroundJob(ctx context.Context, h *developerRuntimeHandle, project, command string, extraEnv map[string]string) (string, error) {
 	id := strings.ToLower(ulid.Make().String())
-	script := developerShellPath + `set -e
+	script := developerShellPath + developerShellQuiet + `set -e
 mkdir -p "$AT_JOB_DIR"
 if command -v bash >/dev/null 2>&1; then sh=bash; else sh=sh; fi
 log="$AT_JOB_DIR/$AT_JOB_ID.log"

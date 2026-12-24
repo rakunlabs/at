@@ -61,26 +61,6 @@ export function expandCommandTemplate(template: string, args: string): string {
 /** Marker stored on a compaction summary's message data. */
 export const COMPACTION_FLAG = 'compaction';
 
-export const COMPACTION_PROMPT = `Summarize the conversation so far so it can continue in a fresh context. The summary replaces the earlier messages: anything you leave out is lost.
-
-Include, in this order:
-1. The user's goal and any constraints or preferences they stated.
-2. Decisions made and the reasons for them.
-3. Work completed: files, commands, tool results and facts established, with exact names, paths, identifiers and values.
-4. Open questions, errors not yet resolved and the next steps.
-
-Write it as plain notes addressed to yourself. Do not call tools. Do not answer the conversation; only summarize it.`;
-
-/** Text a compaction summary is stored with, so the model reads it as context. */
-export function compactionMessageText(summary: string, instructions = ''): string {
-  const focus = instructions ? `\n\nThe user asked the summary to focus on: ${instructions}` : '';
-  return `[Summary of the earlier conversation, written to continue it in a fresh context.${focus}]\n\n${summary.trim()}`;
-}
-
-export function compactionRequest(instructions: string): string {
-  return instructions ? `${COMPACTION_PROMPT}\n\nFocus the summary on: ${instructions}` : COMPACTION_PROMPT;
-}
-
 /**
  * Index of the latest compaction summary, or -1. Messages before it are
  * history the reader can still scroll, but they no longer go to the model.
@@ -93,7 +73,9 @@ export function compactionStart(flags: ReadonlyArray<boolean | undefined>): numb
 /**
  * Whether a provider error means the request exceeded the model's context
  * window. Matches the same provider wordings as the server's
- * loopgov.IsContextOverflowError; HTTP body-size limits are not matched.
+ * loopgov.IsContextOverflowError, plus AT's own refusal of a saved history
+ * that is too long to send and a request body the provider finds too large
+ * (the server has already tried sending fewer attachments).
  */
 export function isContextOverflowMessage(message: string): boolean {
   const text = (message || '').toLowerCase();
@@ -105,17 +87,21 @@ export function isContextOverflowMessage(message: string): boolean {
     "exceeds the model's context",
     'context window exceeded',
     'prompt is too long',
+    'exceed context limit',
     'input is too long',
     'too many input tokens',
     'input token count',
     'maximum number of tokens',
     'reduce the length of the messages',
     'model_context_window_exceeded',
+    // Copilot's answer to a request too large to read in time.
+    'user_request_timeout',
+    'saved history exceeds',
+    'request_too_large',
+    'request entity too large',
+    'payload too large',
   ].some(needle => text.includes(needle));
 }
-
-/** Text the automatic compaction is stored with (no user focus). */
-export const AUTO_COMPACTION_NOTE = 'The conversation reached the model\'s context limit and was compacted automatically.';
 
 /**
  * Shortens long text to `limit` characters, keeping its start and end, for

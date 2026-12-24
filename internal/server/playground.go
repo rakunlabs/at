@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -122,18 +123,28 @@ func decodePlaygroundBody(w http.ResponseWriter, r *http.Request, dst any) bool 
 	return true
 }
 
+// playgroundPayloadSize is the payload's JSON size without HTML escaping,
+// which would count every <, > and & of a page or source file six times.
+func playgroundPayloadSize(v map[string]any) (int, error) {
+	var b bytes.Buffer
+	encoder := json.NewEncoder(&b)
+	encoder.SetEscapeHTML(false)
+	err := encoder.Encode(v)
+	return b.Len() - 1, err
+}
+
 // playgroundPayloadFits rejects payloads that would bloat a single row. Images
 // are not persisted, so anything this large is a client bug.
 func playgroundPayloadFits(w http.ResponseWriter, field string, v map[string]any) bool {
 	if v == nil {
 		return true
 	}
-	encoded, err := json.Marshal(v)
+	size, err := playgroundPayloadSize(v)
 	if err != nil {
 		nativeError(w, http.StatusBadRequest, "invalid playground "+field)
 		return false
 	}
-	if len(encoded) > playgroundPayloadMaxBytes {
+	if size > playgroundPayloadMaxBytes {
 		nativeError(w, http.StatusRequestEntityTooLarge, field+" exceeds the 1 MiB limit; playground history does not persist images or binary attachments")
 		return false
 	}

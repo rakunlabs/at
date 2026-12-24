@@ -27,6 +27,9 @@ var (
 // silently shortened: a partial transcript is a wrong fork, not a smaller one.
 const PlaygroundForkMaxMessages = 2000
 
+// PlaygroundHistoryMaxBytes bounds the saved text one model request loads.
+const PlaygroundHistoryMaxBytes = 64 << 20
+
 // PlaygroundConversation is a per-user private record of a Chat playground
 // session. It is owner scoped only: there is no workspace, no sharing and no
 // workspace capability governing it.
@@ -230,5 +233,5 @@ type PlaygroundRunStorer interface {
 // browser displayed, never a guessed/latest history window.
 type PlaygroundMessageReferenceStorer interface {
 	GetPlaygroundMessageReferences(ctx context.Context, owner, conversationID string, ids []string) ([]PlaygroundMessage, error)
-	GetPlaygroundMessagePrefix(ctx context.Context, owner, conversationID, beforeID string) ([]PlaygroundMessage, error)
+	GetPlaygroundMessagePrefix(ctx context.Context, owner, conversationID, beforeID string) ([]string, error)
 }

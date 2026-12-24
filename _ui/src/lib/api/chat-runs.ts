@@ -1,3 +1,4 @@
+import type { ChatGoal } from '../helper/chat-goal';
 import axios from 'axios';
 import { consumeRunEvents, followRunStream, RunEventError } from '../helper/run-events';
 import type { PlaygroundMessage } from './playground';
@@ -37,6 +38,8 @@ export type ChatRunEvent =
   | { type: 'truncated' }
   /** The run took messages the person queued while it worked. */
   | { type: 'queue'; delivered: number }
+  /** The goal changed: marked complete or blocked, or paused. */
+  | { type: 'goal'; goal: ChatGoal }
   | { type: 'done'; waiting?: boolean };
 
 /** Rejection of a run stream; `cancelled` marks a deliberate Stop. */

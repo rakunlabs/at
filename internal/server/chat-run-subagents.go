@@ -270,7 +270,7 @@ func (c *chatRun) noteSubagentArtifacts(run *service.ChatSubagentRun) {
 	}
 	for _, a := range artifacts {
 		if a.MediaID != "" && a.ContentType != "" {
-			c.artifacts = append(c.artifacts, a)
+			c.addArtifacts(a)
 		}
 	}
 }

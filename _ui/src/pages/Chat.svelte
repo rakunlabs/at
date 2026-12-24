@@ -33,12 +33,18 @@
   import { CHAT_DEFAULT_MAX_ITERATIONS, CHAT_MAX_ITERATIONS_CEILING, effectiveMaxIterations, maxIterationsFromInput, maxIterationsInput, isChatTodoTool, initialWorkbenchSetup, newWorkbenchSetup, normalizeWorkbenchSetup, ownedDeveloperSpaces, workbenchSetupsEqual, type WorkbenchSetup } from '@/lib/helper/chat-tool-selections';
   import { createDebouncedSave } from '@/lib/helper/debounced-save';
   import { createChatTurnLifecycle, runChatIterations, type ChatTurn } from '@/lib/helper/chat-turn';
+  import { GOAL_DEFAULT_STEPS, GOAL_IDLE_MAX, GOAL_REMINDER, GOAL_RESUME, GOAL_TEXT_MAX, GOAL_TOOL, GOAL_TOOL_DEFINITION, applyGoalUpdate, goalSystemPrompt, isGoalReminder, parseGoal, type ChatGoal } from '@/lib/helper/chat-goal';
+  import { COMPACTION_NUDGE, COMPACT_KEEP, checkpointMessage, checkpointParts, compactionCeiling, compactionPrompt, compactionTranscript, isCheckpoint, isStructuredSummary, recentTail, summaryRoom, type CompactionMessage } from '@/lib/helper/chat-compaction';
+  import { contextEstimate, continueAfterCompaction, shouldCompact } from '@/lib/helper/chat-context';
+  import { guardLeaving } from '@/lib/helper/leave-guard';
+  import { parallelToolsPrompt, runToolBatches } from '@/lib/helper/chat-tool-batch';
+  import { chatExportName, chatJSON, chatMarkdown, downloadText } from '@/lib/helper/chat-export';
   import { ESC_CONFIRM_MS, INTERRUPTED_TOOL_RESULT, escapeConfirms, isEmptyAssistant, queuedMessage, queuedPreview, takeQueued, unansweredToolCalls, userMessageContent, type QueuedChatMessage } from '@/lib/helper/chat-queue';
   import { CODE_EXECUTE_TOOL, MCP_FEATURE_TOOLS, codeModeClientId, codeModeSelection, dispatchChatTool, hasClientTools, mcpCodeModePrompt, mcpSetToolNames, serveClientToolCalls } from '@/lib/helper/chat-tools';
   import { CHAT_AGENTS_PROMPT, EMPTY_ACTIVITY, callChatAgentTool, chatAgentToolDefinitions, claimChatInbox, getChatActivity, listChatQueue, markChatSeen, queueChatMessage, unqueueChatMessage, type ChatActivity, type ChatQueuedMessage } from '@/lib/api/chat-agents';
   import { estimateTokens, estimateToolTokens, formatTokens } from '@/lib/helper/tool-tokens';
   import { PastedText } from '@/lib/helper/paste-collapse';
-  import { createTranscriptWriter } from '@/lib/helper/chat-persistence';
+  import { TRANSCRIPT_BATCH_BYTES, createTranscriptWriter, fitTranscriptData } from '@/lib/helper/chat-persistence';
   import { isFeatureEnabled } from '@/lib/store/features.svelte';
   import { routeAllowed } from '@/lib/helper/navigation';
   import { routeFeatureEnabled } from '@/lib/helper/feature-routes';
@@ -174,7 +180,7 @@
   import CommandPalette, { type PaletteGroup } from '@/lib/components/playground/CommandPalette.svelte';
   import ChatCommandsEditor from '@/lib/components/playground/ChatCommandsEditor.svelte';
   import { listChatCommands, listWorkspaceChatCommands, type ChatCommand } from '@/lib/api/chat-commands';
-  import { AUTO_COMPACTION_NOTE, COMPACTION_FLAG, clipForCompaction, compactionMessageText, compactionRequest, compactionStart, expandCommandTemplate, isContextOverflowMessage, mcpPromptArguments, mcpPromptCommandName, parseSlashInput, slashQuery, type MCPPromptCommand } from '@/lib/helper/chat-commands';
+  import { COMPACTION_FLAG, compactionStart, expandCommandTemplate, isContextOverflowMessage, mcpPromptArguments, mcpPromptCommandName, parseSlashInput, slashQuery, type MCPPromptCommand } from '@/lib/helper/chat-commands';
   import { createChatMediaCache } from '@/lib/helper/chat-media-cache';
 
   storeNavbar.title = 'Chats';
@@ -212,6 +218,8 @@
      */
     extensionId?: string;
     extensionToolName?: string;
+    /** The MCP server declared the tool read-only, so it may run beside others. */
+    readOnly?: boolean;
     /** Browser tools (local, extension): their definition, for code_execute scripts. */
     description?: string;
     parameters?: Record<string, any>;
@@ -231,8 +239,16 @@
     failed?: boolean;
     /** Stopped by "interrupt & send": the queue starts the next turn at once. */
     interrupted?: boolean;
+    /** The turn works toward the conversation's goal. */
+    goal?: boolean;
+    /** Goal reminders since the last tool call. */
+    goalIdle?: number;
+    /** The model already got a second chance after an empty answer. */
+    emptyRetried?: boolean;
     /** The turn already compacted after a context overflow; it does not retry again. */
     autoCompacted?: boolean;
+    /** Compacting ahead of the limit failed; wait for the provider to refuse. */
+    compactAheadFailed?: boolean;
   }
 
   const turnLifecycle = createChatTurnLifecycle();
@@ -455,7 +471,14 @@
   let userInput = $state('');
   // Large pastes appear as `[Pasted ~N lines]` and expand when sent.
   const pasted = new PastedText();
-  let activeTool = $state<{ messageIndex: number; callID: string } | null>(null);
+  /** Calls running now; `results` holds finished ones waiting for an earlier call. */
+  let activeTool = $state<{ messageIndex: number; callIDs: string[]; results: Record<string, ChatMessage> } | null>(null);
+  function toolRunning(messageIndex: number, callID: string): boolean {
+    return activeTool?.messageIndex === messageIndex && activeTool.callIDs.includes(callID);
+  }
+  function toolResultOf(messageIndex: number, callID: string): ChatMessage | undefined {
+    return toolResults.get(messageIndex)?.get(callID) ?? (activeTool?.messageIndex === messageIndex ? activeTool.results[callID] : undefined);
+  }
   /** Live status line per running agent-skill tool call, keyed by tool call ID. */
   let skillRunProgress = $state<Record<string, string>>({});
   /** Background skill runs started in the current turn. */
@@ -661,8 +684,8 @@
   function presenceStatus(): string {
     if (compacting) return 'compacting';
     if (activeTool) {
-      const call = messages[activeTool.messageIndex]?.tool_calls?.find(c => c.id === activeTool?.callID);
-      if (call) return `running ${call.function.name}`;
+      const running = messages[activeTool.messageIndex]?.tool_calls?.filter(c => activeTool?.callIDs.includes(c.id)) ?? [];
+      if (running.length > 0) return `running ${running[0].function.name}${running.length > 1 ? ` and ${running.length - 1} more` : ''}`;
     }
     const last = messages[messages.length - 1];
     return last?.role === 'assistant' && getTextContent(last.content) ? 'writing' : 'thinking';
@@ -1800,6 +1823,11 @@
     return providerReasoning[provider_key]?.capabilities?.[model]?.input_modalities as InputModality[] | undefined;
   });
   /** Configured context window of the selected model; 0 = unknown. */
+  /** The model's context length in tokens; 0 when the provider does not say. */
+  function contextWindowOf(ref: string): number {
+    const { provider_key, model } = splitModel(ref);
+    return providerReasoning[provider_key]?.contextWindows?.[model] ?? 0;
+  }
   let contextWindow = $derived.by(() => {
     const { provider_key, model } = splitModel(selectedModel);
     return providerReasoning[provider_key]?.contextWindows?.[model] ?? 0;
@@ -1833,6 +1861,66 @@
 
   // ─── Workbench config round-trip ───
 
+  /** What this conversation works toward (/goal); saved in its config. */
+  let goal = $state<ChatGoal | null>(null);
+
+  function setGoal(next: ChatGoal | null) {
+    goal = next;
+    scheduleSettingsSave();
+  }
+
+  function pauseGoal(note = '') {
+    if (goal?.status === 'active') setGoal({ text: goal.text, status: 'paused', ...(note ? { note } : {}) });
+  }
+
+  function resumeGoal() {
+    if (!goal || streaming || !selectedModel || !setupReady()) return;
+    setGoal({ text: goal.text, status: 'active' });
+    const items = [...queuedMessages, queuedMessage(GOAL_RESUME, [])];
+    queuedMessages = [];
+    void runUserTurn(items);
+  }
+
+  /** /goal <text> | pause | resume | clear */
+  function goalCommand(args: string) {
+    const text = args.trim();
+    if (!text) {
+      addToast(goal ? `Goal (${goal.status}): ${goal.text}` : 'Write what to reach: /goal <text>. The agent keeps working until it is done.', 'info');
+      return;
+    }
+    if (['pause', 'resume', 'clear'].includes(text.toLowerCase())) {
+      if (!goal) { addToast('This chat has no goal. Set one with /goal <text>.', 'warn'); return; }
+      if (text.toLowerCase() === 'pause') pauseGoal();
+      else if (text.toLowerCase() === 'clear') setGoal(null);
+      else resumeGoal();
+      return;
+    }
+    if (text.length > GOAL_TEXT_MAX) { addToast(`A goal can have at most ${GOAL_TEXT_MAX} characters.`, 'warn'); userInput = `/goal ${text}`; return; }
+    if (!setupReady()) { userInput = `/goal ${text}`; return; }
+    setGoal({ text, status: 'active' });
+    const items = [...queuedMessages, queuedMessage(text, [])];
+    queuedMessages = [];
+    void runUserTurn(items);
+  }
+
+  /** The model answered with the goal still open: remind it and go on. */
+  async function continueGoal(turn: TurnContext): Promise<boolean> {
+    if (!turn.goal || goal?.status !== 'active') return false;
+    // Running subagents report in a turn of their own, which continues.
+    if (subagents.some(r => !subagentTerminal(r.status))) return false;
+    if ((turn.goalIdle ?? 0) >= GOAL_IDLE_MAX) {
+      pauseGoal('Paused: the model stopped making progress.');
+      return false;
+    }
+    turn.goalIdle = (turn.goalIdle ?? 0) + 1;
+    const pair = splitModel(turn.model);
+    messages = [...messages, { role: 'user', content: GOAL_REMINDER }];
+    meta = [...meta, { sequence: null, provider_key: pair.provider_key, model: pair.model, created_at: new Date().toISOString(), imageNames: [] }];
+    await persistPending();
+    turnLifecycle.assert(turn);
+    return true;
+  }
+
   function currentConfig(): Record<string, unknown> {
     const { model, system_prompt, reasoning_effort, mcp_code_mode, developer_tools, developer_mode, developer_space, developer_spaces, background, max_iterations, ...setup } = currentSetup();
     return {
@@ -1855,6 +1943,7 @@
       ...(developerApprovals.length ? { developer_approvals: [...developerApprovals] } : {}),
       ...(developerMode !== 'ask' ? { developer_mode: developerMode } : {}),
       ...(warmCache ? { warm_cache: true } : {}),
+      ...(goal ? { goal: { ...goal } } : {}),
       ...(appliedPresetId ? { preset_id: appliedPresetId } : {}),
     };
   }
@@ -1865,6 +1954,7 @@
     legacyMcpUrls = names(c.mcp_urls);
     backgroundMode = isBackgroundConfig(c);
     warmCache = c.warm_cache === true;
+    goal = parseGoal(c.goal);
     developerProject = typeof c.developer_project === 'string' ? c.developer_project : '';
     developerApprovals = names(c.developer_approvals);
     appliedPresetId = typeof c.preset_id === 'string' ? c.preset_id : '';
@@ -2079,6 +2169,8 @@
     systemPrompt = '';
     pendingImages = [];
     queuedMessages = [];
+    goal = null;
+    clearSaveRetry();
     todos = [];
     pendingQuestion = null;
     pendingArtifactEdits = [];
@@ -2116,9 +2208,9 @@
   /** Rebuilds the Context numbers from the usage saved on each assistant row. */
   function restoreContextTotals() {
     let last = 0, completion = 0;
-    for (const m of meta) {
+    for (const [i, m] of meta.entries()) {
       if (!m?.usage) continue;
-      last = m.usage.prompt;
+      last = m.compaction ? Math.round(getTextContent(messages[i]?.content ?? '').length / 4) : m.usage.prompt;
       completion += m.usage.completion;
     }
     contextTokens = last;
@@ -2331,7 +2423,7 @@
       input: { client_id: meta[index].client_id ?? (meta[index].client_id = crypto.randomUUID()), role: message.role as PlaygroundRole, provider_key: meta[index].provider_key, model: meta[index].model, data: JSON.parse(JSON.stringify({ ...toMessageData(message), ...(meta[index].compaction ? { [COMPACTION_FLAG]: true } : {}), ...(meta[index].usage ? { at_usage: meta[index].usage } : {}) })) },
       imageNames: [...meta[index].imageNames],
     }] : []),
-    prepare: async entry => ({ ...entry.input, data: await persistPlaygroundImages(entry.input.data, entry.imageNames, uploadAttachment) }),
+    prepare: async entry => ({ ...entry.input, data: fitTranscriptData(await persistPlaygroundImages(entry.input.data, entry.imageNames, uploadAttachment)) }),
     append: (scope, inputs) => appendPlaygroundMessages(scope.id, inputs),
     adopt: (entry, stored) => {
       // If storage omitted an attachment, the live transcript still has its
@@ -2341,6 +2433,27 @@
     },
     busy: value => { saving = value; },
     batchSize: PLAYGROUND_MESSAGE_BATCH_MAX,
+    batchBytes: TRANSCRIPT_BATCH_BYTES,
+  });
+
+  // A failed save is retried by itself; until it succeeds, leaving the page asks first.
+  // While a turn runs its steps save themselves: a retry then would store the
+  // answer that is still being written.
+  function retrySave() {
+    if (!streaming && !compacting && saveFailures > 0) void persistPending();
+  }
+  const SAVE_RETRY_MS = [5_000, 15_000, 60_000];
+  let saveFailures = 0;
+  let saveRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  function clearSaveRetry() {
+    saveFailures = 0;
+    clearTimeout(saveRetryTimer);
+    saveRetryTimer = undefined;
+  }
+  $effect(() => {
+    window.addEventListener('online', retrySave);
+    const unguard = guardLeaving(() => saveFailures > 0 && unsavedCount > 0 ? 'Some messages of this chat are not saved yet and will be lost. Leave anyway?' : false);
+    return () => { window.removeEventListener('online', retrySave); unguard(); clearTimeout(saveRetryTimer); };
   });
 
   async function persistPending() {
@@ -2349,11 +2462,16 @@
     try {
       await transcriptWriter.write(scope);
       if (disposed || turnLifecycle.generation() !== scope.generation) return;
+      clearSaveRetry();
       const current = conversations.find(c => c.id === scope.id);
       if (current) mergeConversation({ ...current, updated_at: new Date().toISOString() });
     } catch (e) {
       if (disposed || turnLifecycle.generation() !== scope.generation) return;
-      addToast(playgroundErrorMessage(e, 'Failed to save messages. They are kept in the transcript — retry from the toolbar.'), 'alert');
+      // Every step saves, so report an ongoing failure once.
+      if (saveFailures === 0) addToast(`${playgroundErrorMessage(e, 'Failed to save messages')}. They are kept in this page and saving is retried.`, 'alert');
+      clearTimeout(saveRetryTimer);
+      saveRetryTimer = setTimeout(retrySave, SAVE_RETRY_MS[Math.min(saveFailures, SAVE_RETRY_MS.length - 1)]);
+      saveFailures++;
     }
   }
 
@@ -2369,10 +2487,13 @@
     // Retry/edit drops later todo_write calls; show the list as of what remains.
     const remainingTodos = latestTodos(messages);
     if (remainingTodos || !historyTruncated) todos = remainingTodos ?? [];
-    if (!conversationId || removed.length === 0) return;
+    // Clearing also deletes the older messages this page has not loaded.
+    const clearAll = keep === 0 && !archive;
+    if (!conversationId || (removed.length === 0 && !(clearAll && historyTruncated))) return;
     const id = conversationId;
     try {
-      await truncatePlaygroundMessages(id, Math.min(...removed), archive);
+      await truncatePlaygroundMessages(id, clearAll ? 1 : removed.reduce((a, b) => Math.min(a, b)), archive);
+      if (clearAll && conversationId === id) { historyTruncated = false; historyCursor = ''; }
       if (disposed || turnLifecycle.generation() !== generation) return;
       void loadBranches(id);
     } catch (e) {
@@ -3099,15 +3220,18 @@
     scheduleSettingsSave();
   }
 
+  /** Back to what a fresh account starts with: `whoami` and the assistant tools. */
   function clearAllToolSelections() {
+    const initial = initialWorkbenchSetup(FRONTEND_TOOL_NAMES);
     selectedMCPSetNames = [];
-    mcpCodeMode = false;
+    mcpCodeMode = initial.mcp_code_mode;
     developerTools = false;
     selectedDeveloperMCP = [];
     selectedLocalMCP = [];
     selectedSkillNames = [];
-    enabledBuiltinTools = [];
-    enabledFrontendTools = [];
+    enabledBuiltinTools = [...initial.builtin_tools];
+    enabledFrontendTools = [...initial.frontend_tools];
+    showTodoPanel = enabledFrontendTools.includes('todo_write') || enabledFrontendTools.includes('todo_read');
     refreshTools();
   }
 
@@ -3313,7 +3437,7 @@
         for (const t of tools) {
           const exposed = setToolNames.get(setName)?.get(t.name) ?? t.name;
           if (newSourceMap[exposed]) continue;
-          const source: ToolSource = { type: 'mcpset', mcpSetName: setName, ...(exposed !== t.name ? { mcpToolName: t.name } : {}) };
+          const source: ToolSource = { type: 'mcpset', mcpSetName: setName, ...(exposed !== t.name ? { mcpToolName: t.name } : {}), ...(t.annotations?.readOnlyHint === true ? { readOnly: true } : {}) };
           const def: ToolDefinition = { type: 'function', function: { name: exposed, description: t.description, parameters: t.inputSchema || { type: 'object', properties: {} } } };
           newSourceMap[exposed] = source;
           if (selections.mcp_code_mode && !MCP_FEATURE_TOOLS.has(t.name)) {
@@ -3552,6 +3676,8 @@
       if (version !== toolDiscoveryVersion) return;
       discoveredTools = newTools;
       toolSourceMap = newSourceMap;
+      const parallelPrompt = parallelToolsPrompt(newTools.map(t => t.function.name));
+      if (parallelPrompt) newSkillPrompts.push(parallelPrompt);
       skillSystemPrompts = newSkillPrompts;
       mcpPromptCommands = newPromptCommands;
       loadingTools = false;
@@ -3559,6 +3685,23 @@
   }
 
   /** Execute a tool call by dispatching to the correct backend or frontend handler. */
+  function toolCallArgs(tc: ToolCall): Record<string, unknown> {
+    try { return JSON.parse(tc.function.arguments) ?? {}; } catch { return {}; }
+  }
+
+  /** The call as chat-tool-batch classifies it. */
+  function describeToolCall(tc: ToolCall, turn: TurnContext) {
+    const source = turn.sources[tc.function.name];
+    const kind = source?.type === 'mcpset' ? 'mcp' : tc.function.name === SUBAGENT_TOOL ? 'subagent' : source?.type ?? '';
+    return { kind, name: tc.function.name, readOnly: source?.readOnly, args: toolCallArgs(tc) };
+  }
+
+  /** The page shows one prompt at a time, so such a call runs alone. */
+  function toolCallWaitsForReader(tc: ToolCall, turn: TurnContext): boolean {
+    return turn.sources[tc.function.name]?.type === 'developer'
+      && developerCallNeedsApproval(tc.function.name, toolCallArgs(tc), developerApprovals, developerMode);
+  }
+
   async function executeToolCall(tc: ToolCall, turn: TurnContext): Promise<string> {
     turnLifecycle.assert(turn);
     return dispatchChatTool(tc, turn.sources, {
@@ -4295,6 +4438,11 @@
   /** Execute a frontend-only tool (runs entirely in the browser). */
   async function executeFrontendTool(name: string, args: Record<string, any>): Promise<string> {
     switch (name) {
+      case GOAL_TOOL: {
+        const updated = applyGoalUpdate(goal, args);
+        if (updated.goal !== goal) setGoal(updated.goal);
+        return updated.result;
+      }
       case 'todo_write': {
         const items = args.todos;
         if (!Array.isArray(items)) return 'Error: todos must be an array';
@@ -4476,10 +4624,39 @@
   let compacting = $state(false);
   let canCompact = $derived(!streaming && !saving && !compacting && !!selectedModel && messages.length - Math.max(0, compactionStart(meta.map(m => m?.compaction))) > 2);
 
+  let exporting = $state(false);
+  let canExport = $derived(!streaming && !exporting && !historyLoading && messages.length > 0);
+
+  /** Downloads the whole chat, reading older pages this page has not loaded. */
+  async function exportChat(format: 'md' | 'json') {
+    if (!canExport) return;
+    exporting = true;
+    const id = conversationId;
+    const title = conversation?.title?.trim() || 'Chat';
+    const prompt = systemPrompt;
+    const loaded = messages.map((message, i) => ({ message, created_at: meta[i]?.created_at, model: joinModel(meta[i]?.provider_key ?? '', meta[i]?.model ?? ''), compaction: meta[i]?.compaction }));
+    const older: typeof loaded = [];
+    try {
+      for (let cursor = historyTruncated ? historyCursor : ''; id && cursor;) {
+        const res = await listPlaygroundMessages(id, { limit: 200, before: cursor });
+        older.unshift(...(res.data ?? []).map(m => ({ message: toChatMessage(m), created_at: m.created_at, model: joinModel(m.provider_key, m.model), compaction: m.data?.[COMPACTION_FLAG] === true })));
+        const next = res.meta?.next_before ?? '';
+        cursor = next === cursor ? '' : next;
+      }
+      const chat = { title, system_prompt: prompt, entries: [...older, ...loaded] };
+      downloadText(chatExportName(title, format), format === 'json' ? chatJSON(chat) : chatMarkdown(chat));
+    } catch (e) {
+      addToast(playgroundErrorMessage(e, 'Failed to export the chat'), 'alert');
+    } finally {
+      exporting = false;
+    }
+  }
+
   interface BuiltinCommand { name: string; description: string; args?: string; disabled?: boolean; run: (args: string) => void }
 
   let builtinCommands = $derived<BuiltinCommand[]>([
     { name: 'btw', args: '<question>', description: 'Ask a side question about this chat; the answer is not added to the conversation', disabled: !selectedModel || isLocalModelRef(selectedModel), run: args => void askSideQuestion(args) },
+    { name: 'goal', args: '<text> | pause | resume | clear', description: 'Set a goal; the agent keeps working until it is reached', disabled: !selectedModel || streaming, run: args => goalCommand(args) },
     { name: 'compact', args: '[focus]', description: 'Summarize the conversation so far and continue from the summary', disabled: !canCompact, run: args => void compactConversation(args) },
     { name: 'new', description: 'Start a new chat', run: () => newConversation() },
     { name: 'clear', description: 'Clear the transcript (asks to confirm)', disabled: streaming || saving || messages.length === 0, run: () => { showSessionPanel = true; requestClear(); } },
@@ -4489,6 +4666,7 @@
     { name: 'shell', description: 'Choose how shell commands are approved (ask, auto, allow all)', disabled: !(developerTools && developerAvailable), run: () => (palette = 'shell') },
     { name: 'tools', description: 'Open the workbench', run: () => openWorkbench('tools') },
     { name: 'share', description: 'Share a snapshot of this chat', disabled: !(sharingAvailable && conversationId && shareBoundaries.length > 0), run: () => (showShareDialog = true) },
+    { name: 'export', args: '[md|json]', description: 'Download the whole chat as Markdown or JSON', disabled: !canExport, run: args => void exportChat(/^json$/i.test(args.trim()) ? 'json' : 'md') },
     { name: 'commands', description: 'Create and edit your own commands', run: () => openWorkbench('commands') },
   ]);
 
@@ -4662,18 +4840,12 @@
     const turn = beginTurn();
     if (!turn) return;
     compacting = true;
-    const localTarget = isLocalModelRef(turn.model) ? localProviderFor(turn.model) : null;
     try {
       repairInterruptedTail(turn.model);
-      if (localTarget && historyTruncated && !meta.some(m => m.compaction)) {
-        throw new Error('Load older messages first: a local provider needs the whole conversation in this page.');
-      }
       await persistPending();
       turnLifecycle.assert(turn);
-      const { reqMessages, needsPrefix } = await buildRequestMessages(turn, messages.slice(), !!localTarget);
-      reqMessages.push({ role: 'user', content: compactionRequest(instructions) });
       const before = contextTokens;
-      const after = await storeCompaction(turn, reqMessages, needsPrefix, instructions);
+      const after = await storeCompaction(turn, 'manual', instructions);
       await persistPending();
       addToast(before > 0 ? `Compacted ${before.toLocaleString('en-US')} tokens of context into a ${after.toLocaleString('en-US')}-token summary.` : 'Conversation compacted.', 'info');
     } catch (e) {
@@ -4689,49 +4861,143 @@
   }
 
   /**
-   * Ask the turn's model for a compaction summary of reqMessages and append it
-   * as a compaction message. Returns the summary's size in tokens. withPrefix
-   * lets the server add unloaded history (the /compact path); the automatic
-   * path sends its own clipped transcript instead.
+   * Replace what the model sees with a checkpoint: a structured summary and
+   * the newest messages as text (chat-compaction.ts). The conversation is sent
+   * unchanged where it fits, which reuses the prompt cache, else as a text
+   * transcript that is shortened until the provider takes it. Returns the
+   * checkpoint's size in tokens.
    */
-  async function storeCompaction(turn: TurnContext, reqMessages: RequestMessage[], withPrefix: boolean, instructions: string): Promise<number> {
-    const pair = splitModel(turn.model);
-    const localTarget = isLocalModelRef(turn.model) ? localProviderFor(turn.model) : null;
+  async function storeCompaction(turn: TurnContext, reason: 'manual' | 'auto' | 'overflow', focus = ''): Promise<number> {
+    const boundary = compactionStart(meta.map(m => m?.compaction));
+    const active = messages.slice(Math.max(0, boundary));
+    const more = historyTruncated && boundary < 0;
+    const local = isLocalModelRef(turn.model);
+    const list = active.map(compactionEntry);
+    const window = contextWindowOf(turn.model);
+    const ceiling = compactionCeiling(window || 200_000);
+    const tail = recentTail(list, Math.min(COMPACT_KEEP, Math.floor(ceiling / 4)), more);
+    const prompt = compactionPrompt(!!list[0] && isCheckpoint(list[0].text), focus);
+    const used = activeContext().tokens;
+    const spent: ChatUsage[] = [];
+
     let summary = '';
-    let usage: ChatUsage | null = null;
-    const callbacks: StreamCallbacks = {
-      requireComplete: true,
-      onDelta: delta => { summary = mergeDeltaContent(summary, delta) as string; },
-      onToolCalls: () => {},
-      onError: error => addToast(error, 'alert'),
-      onUsage: u => { usage = u; },
-    };
-    if (localTarget) {
-      await runLocalProviderCompletion({ ...turn, tools: [] }, localTarget, reqMessages, callbacks);
-    } else {
-      await streamChatCompletion('api/v1/chats/completions', {
-        messages: reqMessages,
-        tool_choice: 'none',
-        reasoning_effort: turn.reasoning || undefined,
-        stream: true,
-        stream_options: { include_usage: true },
-        model: turn.model,
-        at_conversation_id: conversationId || undefined,
-        at_history_before: withPrefix && historyTruncated ? (meta[0]?.id || historyCursor) : undefined,
-        metadata: { session_id: turn.sessionId },
-      }, callbacks, turn.controller.signal, { 'x-at-trace-id': turn.traceId, 'x-at-trace-name': 'chats compaction' });
+    let target = ceiling;
+    let asText = reason === 'overflow' || (local && more) || (window > 0 && used > summaryRoom(window));
+    if (reason === 'overflow') target = Math.min(ceiling, Math.floor(Math.max(used, more ? ceiling : 0) * 0.85));
+    if (!asText) {
+      const { reqMessages, needsPrefix } = await buildRequestMessages(turn, messages.slice(), local);
+      try {
+        summary = await writeSummary(turn, [...reqMessages, { role: 'user', content: prompt }], needsPrefix, true, spent);
+      } catch (e) {
+        if (!turnLifecycle.current(turn) || !isContextOverflowMessage((e as Error).message || '')) throw e;
+        asText = true;
+      }
     }
-    turnLifecycle.assert(turn);
-    const text = getTextContent(summary).trim();
-    if (!text) throw new Error('The model returned an empty summary; nothing was compacted.');
-    messages = [...messages, { role: 'assistant', content: compactionMessageText(text, instructions) }];
-    meta = [...meta, { sequence: null, provider_key: pair.provider_key, model: pair.model, created_at: new Date().toISOString(), imageNames: [], compaction: true, ...(usage ? { usage: callUsage(usage) } : {}) }];
-    const after = (usage as ChatUsage | null)?.completion_tokens ?? 0;
+    if (asText) {
+      const older = more ? await olderForSummary(turn, target * 8) : { list: [], more: false };
+      const source = [...older.list, ...list.slice(0, tail.start)];
+      for (let attempt = 0; ; attempt++) {
+        const reqMessages: RequestMessage[] = turn.systemPrompt ? [{ role: 'system', content: turn.systemPrompt }] : [];
+        reqMessages.push({ role: 'user', content: `${compactionTranscript(source, target, older.more)}\n\n${prompt}` });
+        try {
+          summary = await writeSummary(turn, reqMessages, false, false, spent);
+          break;
+        } catch (e) {
+          if (attempt >= 4 || !turnLifecycle.current(turn) || !isContextOverflowMessage((e as Error).message || '')) throw e;
+          target = Math.floor(target * 0.7);
+        }
+      }
+    }
+    const content = checkpointMessage(summary, tail.text);
+    const pair = splitModel(turn.model);
+    const calls = spent.map(callUsage);
+    const usage = calls.length === 0 ? undefined : calls.reduce((a, b) => ({
+      prompt: a.prompt + b.prompt, completion: a.completion + b.completion,
+      ...(a.cost_cents !== undefined || b.cost_cents !== undefined ? { cost_cents: (a.cost_cents ?? 0) + (b.cost_cents ?? 0) } : {}),
+    }));
+    messages = [...messages, { role: 'assistant', content }];
+    meta = [...meta, { sequence: null, provider_key: pair.provider_key, model: pair.model, created_at: new Date().toISOString(), imageNames: [], compaction: true, ...(usage ? { usage } : {}) }];
+    const after = Math.round(content.length / 4);
     contextTokens = after;
     completionTokens = 0;
     totalTokens = after;
     scrollToBottom();
     return after;
+  }
+
+  function compactionEntry(m: ChatMessage): CompactionMessage {
+    const attached = Array.isArray(m.content) ? m.content.filter(p => p.type !== 'text').map(p => `[Attached ${p.name || p.file?.filename || p.type}]`) : [];
+    return {
+      role: m.role,
+      text: [getTextContent(m.content), ...attached].filter(Boolean).join('\n'),
+      calls: m.tool_calls?.map(c => ({ name: c.function.name, args: c.function.arguments })),
+    };
+  }
+
+  /** Messages this page has not loaded, newest pages first until `limit` characters. */
+  async function olderForSummary(turn: TurnContext, limit: number): Promise<{ list: CompactionMessage[]; more: boolean }> {
+    let list: CompactionMessage[] = [];
+    let cursor = historyCursor;
+    let size = 0;
+    while (conversationId && cursor && size < limit) {
+      const res = await listPlaygroundMessages(conversationId, { limit: 200, before: cursor });
+      turnLifecycle.assert(turn);
+      const rows = res.data ?? [];
+      const summary = compactionStart(rows.map(m => m.data?.[COMPACTION_FLAG] === true));
+      const page = rows.slice(Math.max(0, summary)).map(m => compactionEntry(toChatMessage(m)));
+      size += page.reduce((n, m) => n + m.text.length, 0);
+      list = [...page, ...list];
+      const next = res.meta?.next_before ?? '';
+      cursor = summary >= 0 || next === cursor ? '' : next;
+    }
+    return { list, more: !!cursor };
+  }
+
+  /** One summary; a reply that ignores the template gets one reminder. */
+  async function writeSummary(turn: TurnContext, reqMessages: RequestMessage[], withPrefix: boolean, withTools: boolean, spent: ChatUsage[]): Promise<string> {
+    const localTarget = isLocalModelRef(turn.model) ? localProviderFor(turn.model) : null;
+    const tools = withTools ? turn.tools : [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let reply = '';
+      const callbacks: StreamCallbacks = {
+        requireComplete: true,
+        mintMissingToolCallIds: !!localTarget,
+        onDelta: delta => { reply = mergeDeltaContent(reply, delta) as string; },
+        onToolCalls: () => {},
+        onError: error => addToast(error, 'alert'),
+        onUsage: u => { spent.push(u); },
+      };
+      const request: RequestMessage[] = attempt === 0 ? reqMessages : [...reqMessages, { role: 'user', content: COMPACTION_NUDGE }];
+      if (localTarget) {
+        await runLocalProviderCompletion({ ...turn, tools }, localTarget, request, callbacks);
+      } else {
+        await streamChatCompletion('api/v1/chats/completions', {
+          messages: request,
+          tools: tools.length > 0 ? tools : undefined,
+          reasoning_effort: turn.reasoning || undefined,
+          stream: true,
+          stream_options: { include_usage: true },
+          model: turn.model,
+          at_conversation_id: conversationId || undefined,
+          at_history_before: withPrefix && historyTruncated ? (meta[0]?.id || historyCursor) : undefined,
+          metadata: { session_id: turn.sessionId },
+        }, callbacks, turn.controller.signal, { 'x-at-trace-id': turn.traceId, 'x-at-trace-name': 'chats compaction' });
+      }
+      turnLifecycle.assert(turn);
+      const text = getTextContent(reply).trim();
+      if (isStructuredSummary(text)) return text;
+    }
+    throw new Error('The model did not write a summary in the required format; nothing was compacted.');
+  }
+
+  /** Expected size of the next request, from the latest checkpoint on. */
+  function activeContext() {
+    const start = Math.max(0, compactionStart(meta.map(m => m?.compaction)));
+    return contextEstimate(messages.slice(start).map((m, i) => ({
+      chars: getTextContent(m.content).length + (m.tool_calls ?? []).reduce((n, c) => n + c.function.arguments.length, 0),
+      usage: meta[start + i]?.usage,
+      compaction: meta[start + i]?.compaction,
+    })));
   }
 
   /**
@@ -4742,36 +5008,44 @@
    */
   async function autoCompactAfterOverflow(turn: TurnContext): Promise<void> {
     turn.autoCompacted = true;
+    const request = latestRequest();
+    const after = await storeCompaction(turn, 'overflow');
+    await continueFromSummary(turn, request, after);
+  }
+
+  /** The user's newest own message, kept word for word across a compaction. */
+  function latestRequest(): string {
+    const own = messages.findLast(m => m.role === 'user' && !isGoalReminder(getTextContent(m.content)));
+    return own ? getTextContent(own.content) : '';
+  }
+
+  /**
+   * Compact before the model's context window is full, so the summary is
+   * written from the whole context instead of a clipped one. Only when the
+   * window is known; otherwise the provider's refusal decides.
+   */
+  async function compactAhead(turn: TurnContext): Promise<void> {
+    if (turn.compactAheadFailed || turn.autoCompacted) return;
     const start = Math.max(0, compactionStart(meta.map(m => m?.compaction)));
-    // The last prompt size the provider reported, or a conservative guess,
-    // bounds the transcript: about two thirds of what overflowed.
-    const limit = Math.max(24_000, contextTokens > 0 ? contextTokens * 2 : 120_000);
-    const perMessage = Math.max(2_000, Math.floor(limit / 8));
-    const lines: string[] = [];
-    for (const m of messages.slice(start)) {
-      let text = getTextContent(m.content);
-      if (Array.isArray(m.content) && m.content.some(p => p.type !== 'text')) text += ' [attachments omitted]';
-      for (const call of m.tool_calls ?? []) text += `\n[tool call ${call.function.name} ${call.function.arguments}]`;
-      text = text.trim();
-      if (!text) continue;
-      lines.push(`[${m.role === 'tool' ? 'tool result' : m.role}] ${clipForCompaction(text, perMessage)}`);
+    if (!shouldCompact(activeContext(), contextWindowOf(turn.model), historyTruncated && start === 0)) return;
+    const request = latestRequest();
+    try {
+      const after = await storeCompaction(turn, 'auto');
+      turn.autoCompacted = true;
+      await continueFromSummary(turn, request, after);
+    } catch (e) {
+      if (!turnLifecycle.current(turn) || turn.controller.signal.aborted || (e as Error).name === 'AbortError') throw e;
+      turn.compactAheadFailed = true;
     }
-    let used = 0;
-    let first = lines.length;
-    while (first > 0 && used + lines[first - 1].length <= limit) used += lines[--first].length;
-    let transcript = lines.slice(first).join('\n\n');
-    if (first > 0) transcript = `[${first} older messages omitted]\n\n${transcript}`;
-    if (historyTruncated && start === 0) transcript = `[Earlier messages were not loaded in this page]\n\n${transcript}`;
-    const reqMessages: RequestMessage[] = [];
-    if (turn.systemPrompt) reqMessages.push({ role: 'system', content: clipForCompaction(turn.systemPrompt, perMessage) });
-    reqMessages.push({ role: 'user', content: `Conversation so far:\n\n${transcript}\n\n${compactionRequest('')}` });
-    const after = await storeCompaction(turn, reqMessages, false, AUTO_COMPACTION_NOTE);
+  }
+
+  async function continueFromSummary(turn: TurnContext, request: string, after: number): Promise<void> {
     const pair = splitModel(turn.model);
-    messages = [...messages, { role: 'user', content: 'Continue from the summary above. My latest request is still pending; finish it.' }];
+    messages = [...messages, { role: 'user', content: continueAfterCompaction(request) }];
     meta = [...meta, { sequence: null, provider_key: pair.provider_key, model: pair.model, created_at: new Date().toISOString(), imageNames: [] }];
     await persistPending();
     turnLifecycle.assert(turn);
-    addToast(`The conversation exceeded the model's context window and was compacted into a ${after.toLocaleString('en-US')}-token summary.`, 'info');
+    addToast(`The model's context was nearly full; the conversation was compacted into a ${after.toLocaleString('en-US')}-token summary.`, 'info');
   }
 
   /** Append queued entries as user messages, in the order they were written. */
@@ -4995,7 +5269,7 @@
     if (!conversationId && !scratchSessionId) {
       scratchSessionId = `chats-${Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')}`;
     }
-    const turn = Object.assign(base, {
+    const turn: TurnContext = Object.assign(base, {
       model: selectedModel,
       reasoning: effectiveReasoningEffort,
       systemPrompt: [systemPrompt.trim(), ...skillSystemPrompts].filter(Boolean).join('\n\n'),
@@ -5005,6 +5279,12 @@
       sessionId: conversationId || scratchSessionId,
       maxIterations,
     });
+    if (goal?.status === 'active') {
+      turn.goal = true;
+      turn.systemPrompt = [turn.systemPrompt, goalSystemPrompt(goal)].filter(Boolean).join('\n\n');
+      turn.tools.push(GOAL_TOOL_DEFINITION);
+      turn.sources[GOAL_TOOL] = { type: 'frontend' };
+    }
     turnTraceId = turn.traceId;
     turnSkillRuns = []; skillRunProgress = {}; turnArtifacts = [];
     streaming = true;
@@ -5057,9 +5337,10 @@
 
   async function runCompletion(turn: TurnContext) {
     try {
-      const budget = effectiveMaxIterations(turn.maxIterations);
+      const budget = turn.goal && !turn.maxIterations ? GOAL_DEFAULT_STEPS : effectiveMaxIterations(turn.maxIterations);
       const complete = await runChatIterations(budget, () => runCompletionStep(turn), () => turnLifecycle.assert(turn));
       if (!complete) {
+        pauseGoal(`Paused after ${budget} steps.`);
         const pair = splitModel(turn.model);
         messages = [...messages, { role: 'assistant', content: `Stopped after ${budget} tool call iterations to prevent infinite loops. Raise "Max tool steps" in the workbench (Assistant tools) to allow more.` }];
         meta = [...meta, { sequence: null, provider_key: pair.provider_key, model: pair.model, created_at: new Date().toISOString(), imageNames: [] }];
@@ -5158,7 +5439,8 @@
         reqMessages.push({ at_message_id: meta[index].id! });
         continue;
       }
-      const msg: any = { role: m.role, content: await outgoingContent(m.content, m.role) };
+      // A checkpoint is context for the model, not something it said.
+      const msg: any = { role: meta[index]?.compaction ? 'user' : m.role, content: await outgoingContent(m.content, m.role) };
       assertCurrent();
       if (m.tool_calls) msg.tool_calls = m.tool_calls;
       if (m.tool_call_id) msg.tool_call_id = m.tool_call_id;
@@ -5192,6 +5474,8 @@
     turnLifecycle.assert(turn);
     await deliverAgentMessages(turn);
     await deliverSubagentReportsIntoTurn(turn);
+    await compactAhead(turn);
+    turnLifecycle.assert(turn);
     const turnPair = splitModel(turn.model);
     const history = messages.slice();
     const sessionId = turn.sessionId;
@@ -5272,6 +5556,9 @@
       }
       turnLifecycle.assert(turn);
 
+      // A long turn may fill the context more than once.
+      turn.autoCompacted = false;
+
       // The response is complete — stamp it. A turn that goes on to call tools
       // stamps here too: this assistant message is finished, the tool results
       // and the follow-up are separate entries with their own times.
@@ -5284,26 +5571,49 @@
         const lastIdx = messages.length - 1;
         messages[lastIdx] = { ...messages[lastIdx], tool_calls: pendingToolCalls };
 
-        // Execute each tool call and add tool result messages
-        for (const tc of pendingToolCalls) {
-          activeTool = { messageIndex: lastIdx, callID: tc.id };
-          const result = await executeToolCall(tc, turn);
-          turnLifecycle.assert(turn);
-          messages = [
-            ...messages,
-            {
-              role: 'tool',
-              content: result,
-              tool_call_id: tc.id,
-            },
-          ];
-          meta = [...meta, { sequence: null, provider_key: turnPair.provider_key, model: turnPair.model, created_at: new Date().toISOString(), imageNames: [] }];
-        }
+        // Independent calls run at the same time; results join in call order.
+        await runToolBatches(pendingToolCalls, {
+          describe: tc => describeToolCall(tc, turn),
+          alone: tc => toolCallWaitsForReader(tc, turn),
+          run: async tc => {
+            const result = await executeToolCall(tc, turn);
+            turnLifecycle.assert(turn);
+            return result;
+          },
+          onStart: batch => { activeTool = { messageIndex: lastIdx, callIDs: batch.map(tc => tc.id), results: {} }; },
+          onSettled: (tc, result) => {
+            if (!activeTool) return;
+            activeTool = {
+              ...activeTool,
+              callIDs: activeTool.callIDs.filter(id => id !== tc.id),
+              results: { ...activeTool.results, [tc.id]: { role: 'tool', content: result, tool_call_id: tc.id } },
+            };
+          },
+          onResult: (tc, result) => {
+            if (!turnLifecycle.current(turn)) return;
+            messages = [...messages, { role: 'tool', content: result, tool_call_id: tc.id }];
+            meta = [...meta, { sequence: null, provider_key: turnPair.provider_key, model: turnPair.model, created_at: new Date().toISOString(), imageNames: [] }];
+          },
+        });
         activeTool = null;
         scrollToBottom();
-        // Messages written while the tools ran join before the next model call.
-        await drainQueue(turn);
+        turn.goalIdle = 0;
+        // Messages written while the tools ran join before the next model
+        // call. Every step is saved, so closing the page loses at most one.
+        if (!(await drainQueue(turn))) {
+          await persistPending();
+          turnLifecycle.assert(turn);
+        }
 
+        return true;
+      }
+
+      // Some models stop with nothing at all, mostly right after tool results.
+      // Ask once more instead of ending the turn without an answer.
+      if (!turn.emptyRetried && isEmptyAssistant(messages[messages.length - 1])) {
+        turn.emptyRetried = true;
+        messages = messages.slice(0, -1);
+        meta = meta.slice(0, -1);
         return true;
       }
 
@@ -5353,6 +5663,7 @@
 
       // The model answered; anything queued meanwhile continues this turn.
       if (await drainQueue(turn)) return true;
+      if (await continueGoal(turn)) return true;
     } catch (e: any) {
       if (!turnLifecycle.current(turn)) throw e;
       if (controller.signal.aborted || e.name === 'AbortError') {
@@ -5390,6 +5701,8 @@
   }
 
   function stopStreaming() {
+    // Stop means stop: a goal goes on only when the reader resumes it.
+    pauseGoal();
     if (backgroundRunActive && conversationId) { void stopBackgroundRun(); return; }
     if (abortController) {
       abortController.abort();
@@ -5633,7 +5946,7 @@
         messages = [...messages, toChatMessage(m)];
         meta = [...meta, { id: m.id, sequence: m.sequence, provider_key: m.provider_key, model: m.model, created_at: m.created_at, imageNames: [], compaction: m.data?.[COMPACTION_FLAG] === true, usage: storedUsage(m.data) }];
         const usage = storedUsage(m.data);
-        if (usage) { contextTokens = usage.prompt; completionTokens += usage.completion; totalTokens = contextTokens + completionTokens; }
+        if (usage) restoreContextTotals();
         const listed = latestTodos(messages);
         if (listed) { todos = listed; if (enabledFrontendTools.includes('todo_write')) showTodoPanel = true; }
         // A subagent the run started: list it so its row can open and follow it.
@@ -5649,6 +5962,9 @@
         scrollToBottom();
         break;
       }
+      case 'goal':
+        goal = parseGoal(event.goal);
+        break;
       case 'approval':
         backgroundProgress = 'waiting for your approval';
         break;
@@ -5780,6 +6096,8 @@
       if (typeof config.developer_project === 'string') developerProject = config.developer_project;
       if (typeof config.developer_space === 'string') developerSpace = config.developer_space;
       if (Array.isArray(config.developer_spaces)) developerExtraSpaces = config.developer_spaces.filter((g): g is string => typeof g === 'string');
+      // An unsaved change here (Stop pausing the goal) is newer than the server's copy.
+      if (!settingsTimer) goal = parseGoal(config.goal);
       if (Array.isArray(config.developer_approvals)) developerApprovals = config.developer_approvals.filter((g): g is string => typeof g === 'string');
     } catch { /* The page keeps its copy. */ }
   }
@@ -6197,12 +6515,14 @@
         items: [
           { label: 'New chat', hint: 'ctrl+alt+n', run: newConversation },
           { label: 'Share snapshot', disabled: !(sharingAvailable && conversationId && shareBoundaries.length > 0), run: () => (showShareDialog = true) },
+          { label: 'Export as Markdown', hint: '/export', disabled: !canExport, run: () => void exportChat('md') },
+          { label: 'Export as JSON', hint: '/export json', disabled: !canExport, run: () => void exportChat('json') },
           { label: 'Compact conversation', hint: '/compact', disabled: !canCompact, run: () => void compactConversation('') },
           { label: 'Copy last answer', disabled: lastAssistant < 0, run: () => copyMessage(lastAssistant) },
           { label: readingIndex >= 0 ? 'Stop reading aloud' : 'Read last answer aloud', disabled: readingIndex < 0 && (lastAssistant < 0 || !speechSource), run: () => (readingIndex >= 0 ? stopReading() : readMessage(lastAssistant)) },
           { label: 'Read aloud voice…', disabled: speechOptions.length === 0, run: () => (palette = 'voice') },
           { label: 'Fork from last message', disabled: messages.length === 0 || meta[messages.length - 1]?.sequence == null, run: () => forkFrom(messages.length - 1) },
-          { label: unsavedCount > 0 ? `Retry saving ${unsavedCount} message${unsavedCount === 1 ? '' : 's'}` : 'Retry saving', disabled: !(unsavedCount > 0 && conversationId), run: () => persistPending() },
+          { label: unsavedCount > 0 ? `Retry saving ${unsavedCount} message${unsavedCount === 1 ? '' : 's'}` : 'Retry saving', disabled: streaming || !(unsavedCount > 0 && conversationId), run: () => persistPending() },
           { label: 'Clear transcript…', disabled: streaming || saving || (messages.length === 0 && !systemPrompt && pendingImages.length === 0), run: () => { showSessionPanel = true; requestClear(); } },
         ],
       },
@@ -7457,9 +7777,9 @@
           </div>
           {#if toolCount > 0 || selectedMCPSetNames.length > 0 || selectedSkillNames.length > 0 || enabledBuiltinTools.length > 0 || enabledFrontendTools.length > 0 || developerTools || activeDeveloperMCP.length || activeLocalServers.length}
             <button
-              onclick={() => { if (confirm('Clear all selected skills, MCP sets and tools for this conversation?')) clearAllToolSelections(); }}
+              onclick={() => { if (confirm('Clear the selected skills, MCP sets and tools for this conversation? The default tools stay on.')) clearAllToolSelections(); }}
               class="shrink-0 px-2 py-1 border border-dark-border-subtle text-dark-text-muted hover:text-red-400 hover:border-red-800 focus-visible:outline-2 focus-visible:outline-accent"
-              title="Clear all selected skills and tools"
+              title="Remove your selections and go back to the default tools"
             >
               Clear my selections
             </button>
@@ -7507,7 +7827,7 @@
         <div class="flex shrink-0 items-center gap-[2ch] text-dark-text-muted">
           {#if saving}
             <span>saving…</span>
-          {:else if unsavedCount > 0 && conversationId}
+          {:else if unsavedCount > 0 && conversationId && !streaming}
             <button
               onclick={() => persistPending()}
               aria-label={`Retry saving ${unsavedCount} unsaved message${unsavedCount === 1 ? '' : 's'}`}
@@ -7565,6 +7885,8 @@
         {@const report = msg.role === 'user' ? parseBackgroundReport(messageText(msg.content)) : null}
         {#if report}
           {@render subagentReport(report)}
+        {:else if msg.role === 'user' && isGoalReminder(messageText(msg.content))}
+          <p class="my-3 px-4 text-dark-text-faint sm:px-[22px]" title={messageText(msg.content)}><span class="text-[var(--oc-violet)]" aria-hidden="true">◎</span> goal not reached yet, continuing</p>
         {:else if msg.role === 'user'}
           {@const shown = userDisplay(msg)}
           <div class="group my-5 border-l-2 border-accent bg-dark-surface px-4 py-3 sm:px-[22px] sm:py-3.5">
@@ -7643,9 +7965,9 @@
           <div class={['group relative min-w-0 px-4 sm:px-[22px]', closesTurn || !finished ? 'mb-4' : 'mb-1', meta[i]?.compaction ? 'border-l border-[var(--oc-violet)]' : '']}>
             {#if meta[i]?.compaction}
               <details class="text-dark-text-secondary">
-                <summary class="cursor-pointer text-[var(--oc-violet)] focus-visible:outline-1 focus-visible:outline-accent">summary · {messageText(msg.content).length.toLocaleString('en-US')} chars</summary>
+                <summary class="cursor-pointer text-[var(--oc-violet)] focus-visible:outline-1 focus-visible:outline-accent">summary{checkpointParts(messageText(msg.content)).recent ? ' and recent messages' : ''} · {messageText(msg.content).length.toLocaleString('en-US')} chars</summary>
                 <div class="mt-2 max-w-[110ch] text-dark-text">
-                  <MessageContent message={msg} workspace={workspaceTransport.selected} raw={!!rawMessages[i]} formatSize={formatFileSize} />
+                  <MessageContent message={rawMessages[i] ? msg : { ...msg, content: checkpointParts(messageText(msg.content)).summary }} workspace={workspaceTransport.selected} raw={!!rawMessages[i]} formatSize={formatFileSize} />
                 </div>
               </details>
             {:else if messageText(msg.content).trim() || typeof msg.content !== 'string' || !finished}
@@ -7658,21 +7980,21 @@
               <div class={['min-w-0', messageText(msg.content).trim() ? 'my-2.5' : 'my-0.5']}>
                 {#each msg.tool_calls as tc}
                   {@const source = toolSourceMap[tc.function.name]}
-                  {#if pendingQuestion && ((activeTool?.messageIndex === i && activeTool?.callID === tc.id) || storedQuestionCallId === tc.id) && tc.function.name === 'question'}
+                  {#if pendingQuestion && (toolRunning(i, tc.id) || storedQuestionCallId === tc.id) && tc.function.name === 'question'}
                     {@render questionPrompt()}
                   {:else if pendingDeveloperApproval?.callId === tc.id}
                     {@render developerApprovalPrompt(pendingDeveloperApproval)}
                   {:else if storedApprovals.length && storedApprovals[0].toolCallId === tc.id}
                     {@render developerApprovalPrompt(storedApprovalRequest(storedApprovals[0]))}
                   {:else if tc.function.name === SUBAGENT_TOOL}
-                    {@render subagentCall(tc, toolResults.get(i)?.get(tc.id), activeTool?.messageIndex === i && activeTool?.callID === tc.id)}
+                    {@render subagentCall(tc, toolResultOf(i, tc.id), toolRunning(i, tc.id))}
                   {:else}
                     <ToolActivity
                       compact
                       call={tc}
-                      result={toolResults.get(i)?.get(tc.id)}
-                      running={activeTool?.messageIndex === i && activeTool?.callID === tc.id}
-                      queued={activeTool?.messageIndex === i && activeTool?.callID !== tc.id}
+                      result={toolResultOf(i, tc.id)}
+                      running={toolRunning(i, tc.id)}
+                      queued={activeTool?.messageIndex === i && !toolRunning(i, tc.id)}
                       source={source?.type === 'developer' ? 'Developer Space' : source?.type === 'skill' ? 'Agent skill' : source?.type === 'mcpset' ? `MCP: ${source.mcpSetName}` : source?.type === 'builtin' ? 'Built-in' : source?.type === 'local' ? `This machine: ${localServers.find(s => s.id === source.localServerId)?.name ?? 'local MCP'}` : source?.type === 'extension' ? `Extension: ${extensions.find(e => e.id === source.extensionId)?.name ?? source.extensionId}` : source?.type === 'frontend' ? 'Chat' : ''}
                     />
                     {#if bindingRequestFor(toolResults.get(i)?.get(tc.id))}<BindingApproval request={bindingRequestFor(toolResults.get(i)?.get(tc.id))!} />{/if}
@@ -7696,7 +8018,7 @@
                     {#if tc.function.name.startsWith('dev_') && toolResults.get(i)?.get(tc.id)}
                       {@render developerChanges(parseDeveloperResult(messageText(toolResults.get(i)!.get(tc.id)!.content)))}
                     {/if}
-                    {#if skillRunProgress[tc.id] && activeTool?.messageIndex === i && activeTool?.callID === tc.id}
+                    {#if skillRunProgress[tc.id] && toolRunning(i, tc.id)}
                       <p role="status" class="ml-[2ch] truncate text-[var(--oc-peach)]">~ {skillRunProgress[tc.id]}</p>
                     {/if}
                   {/if}
@@ -7797,6 +8119,16 @@
 
     <!-- Questions MCP servers ask while their tool runs (elicitation) -->
     <div class="mb-0.5"><McpElicitation active={streaming} scope="chats" /></div>
+
+    {#if goal}
+      <div class="mb-0.5 flex items-baseline gap-[2ch] border-l-2 border-[var(--oc-violet)] bg-dark-surface px-4 py-1.5 sm:px-[22px]">
+        <span class={['shrink-0', goal.status === 'complete' ? 'text-[var(--oc-green)]' : goal.status === 'blocked' ? 'text-[var(--oc-red)]' : 'text-[var(--oc-violet)]']} role="status">◎ goal {goal.status === 'active' && !streaming ? 'waiting' : goal.status}</span>
+        <span class="min-w-0 flex-1 truncate text-dark-text-secondary" title={goal.note ? `${goal.text}\n\n${goal.note}` : goal.text}>{goal.text}{goal.note ? ` — ${goal.note}` : ''}</span>
+        {#if streaming && goal.status === 'active' && !backgroundRunActive}<span class="hidden shrink-0 text-dark-text-faint sm:inline" title="To let a goal go on after you close the page, turn on background runs in the workbench (Assistant tools).">keep this page open</span>{/if}
+        {#if !streaming && goal.status !== 'complete'}<button onclick={resumeGoal} disabled={!selectedModel || loadingTools} class="shrink-0 text-dark-text hover:underline underline-offset-4 disabled:opacity-40 focus-visible:outline-1 focus-visible:outline-accent">resume</button>{/if}
+        <button onclick={() => setGoal(null)} aria-label="Remove the goal" class="oc-link shrink-0 focus-visible:outline-1 focus-visible:outline-accent"><X size={12} /></button>
+      </div>
+    {/if}
 
     <!-- Messages waiting on the server for the background run -->
     {#if serverQueue.length > 0}
@@ -8062,7 +8394,7 @@
           {#if escArmedAt}
             <span role="status" class="text-[var(--oc-peach)]"><kbd class="text-dark-text">esc</kbd> again to {queuedMessages.length ? 'interrupt and send queued' : 'interrupt'}</span>
           {:else}
-            <span><kbd class="text-dark-text">esc esc</kbd> interrupt</span>
+            <span><kbd class="text-dark-text">esc</kbd> interrupt</span>
           {/if}
         {:else}
           <span><kbd class="text-dark-text">enter</kbd> send</span>
@@ -8359,6 +8691,7 @@
             {#if sharingAvailable && conversationId && shareBoundaries.length > 0}
               <button onclick={() => (showShareDialog = true)} aria-haspopup="dialog" class="oc-link focus-visible:outline-1 focus-visible:outline-accent">share snapshot</button>
             {/if}
+            <button onclick={() => void exportChat('md')} disabled={!canExport} title="Download the whole chat as Markdown (/export json for JSON)" class="oc-link focus-visible:outline-1 focus-visible:outline-accent disabled:opacity-40">export markdown</button>
             <button
               onclick={requestClear}
               onblur={() => (confirmClear = false)}
