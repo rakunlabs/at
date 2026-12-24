@@ -428,16 +428,24 @@ func TestBotStartRetriesAfterPlatformOutage(t *testing.T) {
 			defer f.s.stopBot(bot.ID)
 			f.s.startBotWithRetry(ctx, bound, dto)
 
-			deadline := time.Now().Add(5 * time.Second)
-			for !f.s.isBotRunning(bot.ID) && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Millisecond)
+			// A bot is listed as running while an attempt is still connecting,
+			// so wait for the connected client instead.
+			connected := func() bool {
+				rb := f.s.getBotRunningInfo(bot.ID)
+				return rb != nil && rb.telegram.Load() != nil
 			}
 			if tc.wantRetry {
-				if !f.s.isBotRunning(bot.ID) || getMe.Load() != 3 {
-					t.Fatalf("bot not started after the outage: running=%v getMe=%d", f.s.isBotRunning(bot.ID), getMe.Load())
+				deadline := time.Now().Add(5 * time.Second)
+				for !connected() && time.Now().Before(deadline) {
+					time.Sleep(10 * time.Millisecond)
+				}
+				if !connected() || getMe.Load() != 3 {
+					t.Fatalf("bot not started after the outage: connected=%v getMe=%d", connected(), getMe.Load())
 				}
 				return
 			}
+			// Longer than every retry wait together.
+			time.Sleep(200 * time.Millisecond)
 			if f.s.isBotRunning(bot.ID) || getMe.Load() != 1 {
 				t.Fatalf("refused token was retried: running=%v getMe=%d", f.s.isBotRunning(bot.ID), getMe.Load())
 			}
