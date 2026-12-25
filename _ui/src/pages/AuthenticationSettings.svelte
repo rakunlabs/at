@@ -62,7 +62,7 @@
     <div class="grid sm:grid-cols-2 gap-3"><label>Session lifetime<input bind:value={sessionLifetime} required spellcheck="false" placeholder="8h" aria-describedby="session-lifetime-hint" /><span id="session-lifetime-hint" class="settings-note">Between 10m and 1d. Default: 8h.</span></label><label>Remembered lifetime<input bind:value={rememberedLifetime} required spellcheck="false" placeholder="4w2d" aria-describedby="remembered-lifetime-hint" /><span id="remembered-lifetime-hint" class="settings-note">At least the session lifetime, up to 30d (4w2d).</span></label></div>
     <p class="settings-note">Combine weeks (w), days (d), hours (h), minutes (m) and seconds (s): <code>4w1d2h</code> = 29 days and 2 hours.</p>
     <label>New external-account admission<select bind:value={settings.signup_admission}><option value="invite_only">Invitation only</option><option value="approval_required">Administrator approval required</option></select></label>
-    <p class="settings-note">An authenticator that is set up is always asked for. Maximum 20 sessions per account. Lifetime changes apply to new sessions. Configuration version {settings.version}.</p>
+    <p class="settings-note">An authenticator that is set up is asked for at every sign-in except with a passkey, which already verifies you with a PIN or biometric. Maximum 20 sessions per account. Lifetime changes apply to new sessions. Configuration version {settings.version}.</p>
     <button class="settings-primary" disabled={busy}>Save sign-in policy</button>
   </form>
   {#if verifyPolicy}<RecentAuth purpose="settings.mfa" onproof={savePolicy} oncancel={() => verifyPolicy = false} />{/if}{/if}

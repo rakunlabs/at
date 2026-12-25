@@ -22,6 +22,17 @@ import (
 type nativeMFAContextKey struct{}
 type nativeMFAEvidence struct{ Challenge, Binding, Code string }
 
+// nativePasskeyVerifiedContextKey marks a sign-in whose passkey assertion was
+// just checked with user verification. Possession plus PIN or biometric is
+// already two factors, so such a sign-in is not asked for a code. Only the
+// passkey login ceremony may set it.
+type nativePasskeyVerifiedContextKey struct{}
+
+func passkeyVerified(ctx context.Context) bool {
+	verified, _ := ctx.Value(nativePasskeyVerifiedContextKey{}).(bool)
+	return verified
+}
+
 func securityToken(userID string) (string, string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -179,7 +190,7 @@ func (a *Auth) createCompletedSession(ctx context.Context, s service.AuthSession
 	}
 	var rejected bool
 	err := a.security.UpdateAuthSecurity(ctx, s.UserID, "", s.Version, func(u *service.AuthSecurityUpdate) error {
-		if u.State.Secret != "" {
+		if u.State.Secret != "" && !passkeyVerified(ctx) {
 			e, ok := ctx.Value(nativeMFAContextKey{}).(nativeMFAEvidence)
 			if !ok {
 				return service.ErrAuthConflict
@@ -237,7 +248,7 @@ func (a *Auth) finishPrimaryLogin(w http.ResponseWriter, r *http.Request, user *
 				u.Deadline = deadline
 			}
 		}
-		if u.State.Secret == "" {
+		if u.State.Secret == "" || passkeyVerified(r.Context()) {
 			return nil
 		}
 		binding, err := a.ensureSecurityBinding(w, r)

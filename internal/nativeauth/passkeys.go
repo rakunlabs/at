@@ -400,6 +400,7 @@ func (a *Auth) passkeyFinish(purpose string) http.HandlerFunc {
 				return
 			}
 			ctx := context.WithValue(r.Context(), nativeCeremonyDeadlineContextKey{}, c.Data.Expires)
+			ctx = context.WithValue(ctx, nativePasskeyVerifiedContextKey{}, result.UserVerified)
 			a.finishPrimaryLogin(w, r.WithContext(ctx), u, c.Remember, "passkey")
 			return
 		}

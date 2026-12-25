@@ -1373,6 +1373,13 @@ refresh carry `claims.mfa_setup_required`, which makes the app render
 on needs an encryption key and the administrator's own authenticator; turning it
 off needs a `settings.mfa` proof.
 
+A passkey sign-in skips the authenticator code: AT enforces user verification,
+so the assertion is already two factors. `passkeyFinish` records the verified
+result in `nativePasskeyVerifiedContextKey`, which `finishPrimaryLogin` and
+`createCompletedSession` check; nothing else may set it. Password and external
+sign-ins still ask, and `mfa_required` still makes passkey users enrol.
+Regression: `TestSecurityPasskeyRecentAuthPostgres`.
+
 Step-up (`/auth/reauth/*`): with an authenticator, password and passkey
 verification answer `mfa_required` and finish at `POST /auth/reauth/mfa`.
 `totp.*` purposes skip that, because their requests carry a code themselves.

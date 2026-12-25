@@ -160,7 +160,9 @@ on focus. Signed out returns HTTP 200 with `identity:null` and a nonsecret
 attempting refresh without a cookie. A hint never grants access: refresh still
 validates and rotates transactionally under the cross-tab credential lock.
 Protected `/auth/me` and management APIs retain their 401 contract.
-Enrolled MFA is always required and the 20-session ceiling cannot be bypassed.
+Enrolled MFA is required for every password and external sign-in; a passkey
+sign-in with user verification is already multi-factor and is not asked for a
+code. The 20-session ceiling cannot be bypassed.
 Disabling local login requires a linked, active installation administrator on an
 enabled external provider. The DB also prevents later provider/link/admin changes
 from removing that last usable external primary while local login is disabled.
@@ -530,6 +532,8 @@ This is **web-first passwordless authentication**, not a second factor added to
 password login. Ada auth's published `v0.5.1` WebAuthn engine performs all
 attestation and assertion verification. AT requests and enforces user verification
 (PIN/biometric) for enrollment and login, and requests `residentKey: preferred`.
+Because of that, a passkey sign-in does not ask for an authenticator code even
+when the account has one. Step-up verification (`/auth/reauth/*`) still does.
 
 Login is **discoverable by default**: `login/begin` with no username issues a
 challenge with an empty `allowCredentials`, the authenticator offers the accounts

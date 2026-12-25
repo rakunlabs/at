@@ -142,13 +142,58 @@ func TestSecurityPasskeyRecentAuthPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	challenge, ceremony = nativeauthtest.PasskeyBegin(t, mux, false, nil, false)
+	w = nativeauthtest.PasskeyRequest(mux, "/at/auth/passkeys/login/finish", key.Response(t, false, challenge, a.cfg.Origin, "at.example", u.ID, 0x01, 3, false), a.cfg.Origin, ceremony)
+	if w.Code != 401 {
+		t.Fatalf("passkey without user verification: %d %s", w.Code, w.Body)
+	}
+
+	// A verified passkey is two factors already and signs in without a code.
+	challenge, ceremony = nativeauthtest.PasskeyBegin(t, mux, false, nil, false)
 	w = nativeauthtest.PasskeyRequest(mux, "/at/auth/passkeys/login/finish", key.Response(t, false, challenge, a.cfg.Origin, "at.example", u.ID, 0x05, 3, false), a.cfg.Origin, ceremony)
+	if w.Code != 200 || strings.Contains(w.Body.String(), `"mfa_required"`) {
+		t.Fatalf("verified passkey asked for a code: %d %s", w.Code, w.Body)
+	}
+	session = nil
+	for _, c := range w.Result().Cookies() {
+		if c.Name == a.session.CookieName && c.MaxAge >= 0 {
+			session = c
+		}
+	}
+	if session == nil {
+		t.Fatal("verified passkey issued no session")
+	}
+
+	// Step-up with the same passkey still needs the code.
+	w = nativeauthtest.PasskeyRequest(mux, "/at/auth/reauth/begin", `{"purpose":"password.change","method":"passkey"}`, a.cfg.Origin, session)
+	if w.Code != 200 {
+		t.Fatalf("enrolled reauth begin: %d %s", w.Code, w.Body)
+	}
+	binding = nil
+	for _, c := range w.Result().Cookies() {
+		if c.Name == a.securityCookie(nil, "", 0).Name {
+			binding = c
+		}
+	}
+	if binding == nil {
+		t.Fatal("reauth issued no binding")
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &begin); err != nil {
+		t.Fatal(err)
+	}
+	assertion = key.Response(t, false, begin.PublicKey.Challenge, a.cfg.Origin, "at.example", u.ID, 0x05, 4, false)
+	w = nativeauthtest.PasskeyRequest(mux, "/at/auth/reauth/finish", `{"challenge":"`+begin.Challenge+`","credential":`+assertion+`}`, a.cfg.Origin, session, binding)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"mfa_required":true`) || strings.Contains(w.Body.String(), `"proof"`) {
+		t.Fatalf("passkey step-up skipped the code: %d %s", w.Code, w.Body)
+	}
+
+	// So does a password sign-in.
+	w = nativeauthtest.PasskeyRequest(mux, "/at/auth/login", `{"username":"reader","password":"a replacement password"}`, a.cfg.Origin)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"mfa_required":true`) {
-		t.Fatalf("passkey bypassed MFA: %d %s", w.Code, w.Body)
+		t.Fatalf("password bypassed MFA: %d %s", w.Code, w.Body)
 	}
 	for _, c := range w.Result().Cookies() {
 		if c.Name == a.session.CookieName && c.MaxAge >= 0 {
-			t.Fatal("passkey issued pre-MFA session")
+			t.Fatal("password issued pre-MFA session")
 		}
 	}
 }
