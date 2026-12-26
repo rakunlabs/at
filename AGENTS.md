@@ -5536,6 +5536,21 @@ chunk-by-chunk stream, sharing and foreign-space refusals),
 `TestValidateDeveloperProviderURL`, `TestHTTPStreamRelay`,
 `_ui/tests/developer-provider.test.mjs`.
 
+**Managing a space's servers from Chats** (`developer-mcp-tools.go`).
+`dev_list_mcp`, `dev_add_mcp` and `dev_remove_mcp` (never named `dev_mcp_*`,
+which routes to a server) edit `config.mcp_servers` of the call's space. Add
+and remove ask in `ask` *and* `auto` mode, once per call, because the server's
+tools then run without asking. Secret values are not arguments: the model
+names them in `secret_env` / `secret_headers`, the server is saved without
+starting, and the person enters the values on the MCP page. Entered values
+survive another `dev_add_mcp` only while the command or address is unchanged.
+After a change the conversation's `developer_mcp` selection follows
+(`mcp_added` / `mcp_removed` on the result) and the running turn's MCP tools
+are rebuilt for its next model call, in the page (`followSpaceMCPChange`) and
+in background runs (`developerMCPChanged`). Not offered in channels or inside
+`code_execute`. Regressions: `developer-mcp-tools_test.go`,
+`_ui/tests/chat-developer.test.mjs`.
+
 **dev_bash keeps a terminal per conversation.** Without `session`, every call
 of a conversation (and project) shares one terminal: the working directory
 and exported variables carry over, so the model `cd`s once. State lives in

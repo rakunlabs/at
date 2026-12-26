@@ -118,6 +118,10 @@ func developerCallNeedsApproval(name string, args map[string]any, grants []strin
 	switch name {
 	case "dev_bash_kill":
 		return mode == developerModeAsk
+	case developerAddMCPTool, developerRemoveMCPTool:
+		// Auto mode asks too: the change stays in the space and the server's
+		// tools run without asking.
+		return true
 	case "dev_bash":
 		command, _ := args["command"].(string)
 		if mode == developerModeAuto {

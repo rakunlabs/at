@@ -2,6 +2,8 @@
 // browser alone can reach is unavailable there; this module names it so the
 // page can explain, rather than silently drop, what a run will not have.
 
+import { DEVELOPER_MCP_EDITS, developerCallSummary } from './chat-developer';
+
 export interface BackgroundSetup {
   model: string;
   frontend_tools: string[];
@@ -22,7 +24,7 @@ export interface BackgroundBrowserSources {
 export const BACKGROUND_UNSUPPORTED_FRONTEND_TOOLS: string[] = [];
 
 /** Developer Space tools whose calls wait for the reader's approval. */
-export const DEVELOPER_SHELL_TOOLS = ['dev_bash', 'dev_bash_kill'];
+export const DEVELOPER_SHELL_TOOLS = ['dev_bash', 'dev_bash_kill', ...DEVELOPER_MCP_EDITS];
 
 export interface StoredApproval {
   toolCallId: string;
@@ -50,7 +52,7 @@ export function pendingStoredApprovals(messages: TranscriptMessage[]): StoredApp
       return {
         toolCallId: c.id,
         name: c.function.name,
-        command: c.function.name === 'dev_bash_kill' ? `stop background job ${String(args.job_id ?? '')}` : String(args.command ?? ''),
+        command: developerCallSummary(c.function.name, args),
         project: typeof args.project === 'string' ? args.project : '',
         space: typeof args.space === 'string' ? args.space : '',
       };

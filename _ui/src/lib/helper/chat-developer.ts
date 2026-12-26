@@ -112,10 +112,41 @@ export function developerCommandRisk(command: string): string {
   return '';
 }
 
+/** Tools that change the MCP servers of a space. */
+export const DEVELOPER_MCP_EDITS = ['dev_add_mcp', 'dev_remove_mcp'];
+
+/** Tools of MCP servers in a space (its own, attached or shared ones). */
+export function isSpaceMCPTool(name: string): boolean {
+  return /^dev_mcp[xs]?_/.test(name);
+}
+
+/**
+ * What an approval card shows for a call. Every argument of an MCP change is
+ * listed, so nothing the server will run with is hidden from the reader.
+ */
+export function developerCallSummary(name: string, args: Record<string, unknown>): string {
+  if (name === 'dev_bash_kill') return `stop background job ${String(args.job_id ?? '')}`;
+  if (name === 'dev_remove_mcp') return `remove MCP server ${String(args.name ?? '')}`;
+  if (name !== 'dev_add_mcp') return String(args.command ?? '');
+  const shown = (value: unknown) => typeof value === 'string' && !/[\r\n]/.test(value) ? value : JSON.stringify(value);
+  return [`add MCP server ${shown(args.name ?? '')}`, ...Object.entries(args)
+    .filter(([key]) => key !== 'name' && key !== 'space')
+    .map(([key, value]) => `${key}: ${shown(value)}`)].join('\n');
+}
+
+/** A conversation's MCP selection after a call changed the space's servers; undefined follows every server. */
+export function updatedMCPSelection(refs: string[] | undefined, result: Pick<DeveloperToolResult, 'mcp_added' | 'mcp_removed'>): string[] | undefined {
+  if (!refs) return refs;
+  const kept = refs.filter(ref => ref !== result.mcp_added && ref !== result.mcp_removed);
+  return result.mcp_added ? [...kept, result.mcp_added] : kept;
+}
+
 /** Calls that need the reader's yes before they run. */
 export function developerCallNeedsApproval(name: string, args: Record<string, unknown>, approvals: readonly string[], mode: DeveloperMode = 'ask'): boolean {
   if (mode === 'all') return false;
   if (name === 'dev_bash_kill') return mode === 'ask';
+  // Auto mode asks too: the change stays in the space and the server's tools run without asking.
+  if (DEVELOPER_MCP_EDITS.includes(name)) return true;
   if (name !== 'dev_bash') return false;
   const command = String(args.command ?? '');
   if (mode === 'auto') return developerCommandRisk(command) !== '' && !approvals.includes(command.trim());
@@ -185,7 +216,7 @@ export function developerSystemPrompt(project: string, environment = ''): string
     `currently on ${where}; pass project to address another one, and use dev_projects to list them. ` +
     'When the user attached more spaces (other containers or computers), dev_spaces lists them and the space argument runs a tool there; each space has its own projects. ' +
     'Use dev_clone to bring a Git repository in, dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, ' +
-    'dev_lsp to check a change for errors or follow definitions and references, and dev_git_commit to commit. Commits are made as the user. Tools named dev_mcp_<server>__<tool> belong to MCP servers the user runs inside the space. The user approves each dev_bash command. ' +
+    'dev_lsp to check a change for errors or follow definitions and references, and dev_git_commit to commit. Commits are made as the user. Tools named dev_mcp_<server>__<tool> belong to MCP servers the user runs inside the space; dev_list_mcp, dev_add_mcp and dev_remove_mcp manage those servers. The user approves each dev_bash command. ' +
     'dev_bash works like a terminal kept for this conversation: the directory and exported variables carry over between calls, so cd once and do not repeat it in every command; pass session for a separate tab. ' +
     'Pushing is not a tool: when work is ready, tell the user to push it from the Developer Spaces page.';
 }

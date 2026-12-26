@@ -1311,6 +1311,38 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 	return prompts
 }
 
+// developerMCPChanged follows dev_add_mcp and dev_remove_mcp: the
+// conversation's selection is stored and the next model call sees the space's
+// current MCP tools. Such a call always runs alone, so nothing else reads the
+// tool list meanwhile; earlier model calls keep their own slice.
+func (c *chatRun) developerMCPChanged(ctx context.Context, result developerToolResult) {
+	if c.setup.DeveloperMCP != nil {
+		c.setup.DeveloperMCP = updateDeveloperMCPSelection(c.setup.DeveloperMCP, result)
+		c.saveConfig(ctx, map[string]any{"developer_mcp": c.setup.DeveloperMCP})
+	}
+	isMCP := func(name string) bool { return isDeveloperMCPTool(name) && c.sources[name].kind == "developer" }
+	tools := make([]service.Tool, 0, len(c.tools))
+	sources := make(map[string]chatRunTool, len(c.sources))
+	for name, source := range c.sources {
+		if !isMCP(name) {
+			sources[name] = source
+		}
+	}
+	for _, tool := range c.tools {
+		if !isMCP(tool.Name) {
+			tools = append(tools, tool)
+		}
+	}
+	for _, tool := range c.server.developerMCPToolList(withDeveloperMCPSelection(ctx, c.setup.DeveloperMCP)) {
+		if _, taken := sources[tool.Name]; taken {
+			continue
+		}
+		sources[tool.Name] = chatRunTool{kind: "developer"}
+		tools = append(tools, service.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema})
+	}
+	c.tools, c.sources = tools, sources
+}
+
 // latestTodos rebuilds the list from the last todo_write in the loaded
 // history, as the page does, so todo_read agrees with what the reader sees.
 func (c *chatRun) latestTodos() any {
@@ -1549,9 +1581,14 @@ func (c *chatRun) callTool(ctx context.Context, call service.ToolCall) (string, 
 		if s.channelDeveloperExec != nil {
 			run = s.channelDeveloperExec
 		}
+		// dev_add_mcp may have changed the selection since the run started.
+		ctx = withDeveloperMCPSelection(ctx, c.setup.DeveloperMCP)
 		result, err := run(ctx, call.Name, args, c.developerProject)
 		if err != nil {
 			return "", err
+		}
+		if result.MCPAdded != "" || result.MCPRemoved != "" {
+			c.developerMCPChanged(ctx, result)
 		}
 		// A clone makes that project the conversation's, as on the page.
 		if call.Name == "dev_clone" && result.Error == "" && result.Space == "" && result.Project != "" && result.Project != c.developerProject {

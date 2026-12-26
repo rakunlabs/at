@@ -87,8 +87,9 @@ func (s *Server) newChannelDeveloper(ctx context.Context, agent *service.Agent, 
 
 // channelDeveloperTools are the dev_* definitions offered to the model.
 func channelDeveloperTools() []service.Tool {
-	out := make([]service.Tool, len(developerToolDefs))
-	copy(out, developerToolDefs)
+	// Which servers a channel uses is each person's own choice (Spaces & MCP),
+	// so an answer does not change them.
+	out := slices.DeleteFunc(slices.Clone(developerToolDefs), func(t service.Tool) bool { return developerMCPEdits[t.Name] })
 	for i, tool := range out {
 		if tool.Name == "dev_bash" {
 			out[i].Description = developerBashDescription + " The person you act for approves each command in the channel, unless they allowed it for this thread."
@@ -180,6 +181,9 @@ func (d *channelDeveloper) approve(ctx context.Context, name string, args map[st
 // call runs one dev_* tool and keeps the thread's project current: naming a
 // project or cloning one switches the thread to it, as in Chats.
 func (s *Server) channelDeveloperCall(ctx context.Context, d *channelDeveloper, name string, args map[string]any) string {
+	if developerMCPEdits[name] {
+		return "Error: MCP servers cannot be changed from a channel. Ask the person to do it in Chats or on the MCP page."
+	}
 	run := s.executeDeveloperTool
 	if s.channelDeveloperExec != nil {
 		run = s.channelDeveloperExec

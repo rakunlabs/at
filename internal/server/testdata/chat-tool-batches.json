@@ -2,8 +2,9 @@
   {"name": "reads run together", "calls": [
     {"kind": "developer", "name": "dev_read_file", "args": {"path": "a"}},
     {"kind": "developer", "name": "dev_search", "args": {}},
+    {"kind": "developer", "name": "dev_list_mcp", "args": {}},
     {"kind": "builtin", "name": "url_fetch", "args": {}},
-    {"kind": "builtin", "name": "agent_list", "args": {}}], "batches": [4]},
+    {"kind": "builtin", "name": "agent_list", "args": {}}], "batches": [5]},
   {"name": "a write separates reads", "calls": [
     {"kind": "developer", "name": "dev_read_file", "args": {}},
     {"kind": "developer", "name": "dev_edit_file", "args": {}},

@@ -709,42 +709,22 @@ func (s *Server) SaveDeveloperMCPServerAPI(w http.ResponseWriter, r *http.Reques
 		httpResponse(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	req.Name = strings.TrimSpace(req.Name)
-	req.Command = strings.TrimSpace(req.Command)
-	req.Project = strings.TrimSpace(req.Project)
-	req.URL = strings.TrimSpace(req.URL)
-	if err := service.NormalizeDeveloperMCPAuth(&req); err != nil {
+	if err := normalizeDeveloperMCPServer(&req); err != nil {
 		httpResponse(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := req.Validate(); err != nil {
-		httpResponse(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	space := *h.space
-	servers := append([]service.DeveloperMCPServer(nil), space.Config.MCPServers...)
-	replaced := false
-	for i, m := range servers {
-		if m.Name != req.Name {
-			continue
-		}
+	if m := findDeveloperMCPServer(h.space, req.Name); m != nil {
 		for k, v := range req.Headers {
 			if v == "" {
 				req.Headers[k] = m.Headers[k]
 			}
 		}
-		servers[i], replaced = req, true
 	}
-	if !replaced {
-		servers = append(servers, req)
-	}
-	space.Config.MCPServers = servers
-	updated, err := h.store.UpdateDeveloperSpace(r.Context(), space)
-	if err != nil {
+	if err := s.storeDeveloperMCPServer(r.Context(), h, req); err != nil {
 		developerSpaceError(w, err)
 		return
 	}
-	h.space = updated
+	updated := h.space
 	out := map[string]any{"servers": s.developerMCPInfoFor(r.Context(), updated, developerMCPPlain(updated.Config.MCPServers))}
 	if r.URL.Query().Get("check") == "true" && s.developerMCPUsable(h) == nil {
 		ctx, cancel := context.WithTimeout(r.Context(), developerMCPInitTime+5*time.Second)
@@ -754,40 +734,85 @@ func (s *Server) SaveDeveloperMCPServerAPI(w http.ResponseWriter, r *http.Reques
 	httpResponseJSON(w, out, http.StatusOK)
 }
 
+// normalizeDeveloperMCPServer trims and validates a definition in place.
+func normalizeDeveloperMCPServer(m *service.DeveloperMCPServer) error {
+	m.Name = strings.TrimSpace(m.Name)
+	m.Command = strings.TrimSpace(m.Command)
+	m.Project = strings.TrimSpace(m.Project)
+	m.URL = strings.TrimSpace(m.URL)
+	if err := service.NormalizeDeveloperMCPAuth(m); err != nil {
+		return err
+	}
+	return m.Validate()
+}
+
+func findDeveloperMCPServer(space *service.DeveloperSpace, name string) *service.DeveloperMCPServer {
+	for i := range space.Config.MCPServers {
+		if space.Config.MCPServers[i].Name == name {
+			return &space.Config.MCPServers[i]
+		}
+	}
+	return nil
+}
+
+// storeDeveloperMCPServer adds the server to the handle's space, or replaces
+// the one with the same name.
+func (s *Server) storeDeveloperMCPServer(ctx context.Context, h *developerRuntimeHandle, m service.DeveloperMCPServer) error {
+	space := *h.space
+	servers := slices.Clone(space.Config.MCPServers)
+	if i := slices.IndexFunc(servers, func(v service.DeveloperMCPServer) bool { return v.Name == m.Name }); i >= 0 {
+		servers[i] = m
+	} else {
+		servers = append(servers, m)
+	}
+	space.Config.MCPServers = servers
+	updated, err := h.store.UpdateDeveloperSpace(ctx, space)
+	if err != nil {
+		return err
+	}
+	h.space = updated
+	return nil
+}
+
+// removeDeveloperMCPServer deletes a server with the account signed in for
+// it and ends its client. It reports false when the space has no such server.
+func (s *Server) removeDeveloperMCPServer(ctx context.Context, h *developerRuntimeHandle, name string) (bool, error) {
+	removed := findDeveloperMCPServer(h.space, name)
+	if removed == nil {
+		return false, nil
+	}
+	if removed.Auth != nil {
+		if conn, err := s.developerMCPAccount(ctx, h.space, *removed); err == nil && conn != nil {
+			_ = s.connectionStore.DeleteConnection(ctx, conn.ID)
+		}
+	}
+	space := *h.space
+	space.Config.MCPServers = slices.DeleteFunc(slices.Clone(space.Config.MCPServers), func(v service.DeveloperMCPServer) bool { return v.Name == name })
+	updated, err := h.store.UpdateDeveloperSpace(ctx, space)
+	if err != nil {
+		return true, err
+	}
+	h.space = updated
+	s.developerMCP.closeOne(developerMCPKey(updated, name))
+	return true, nil
+}
+
 // DeleteDeveloperMCPServerAPI handles DELETE /api/v1/developer-space/mcp-servers?name=.
 func (s *Server) DeleteDeveloperMCPServerAPI(w http.ResponseWriter, r *http.Request) {
 	h, ok := s.developerRuntimeAdmission(w, r, true)
 	if !ok {
 		return
 	}
-	name := strings.TrimSpace(r.URL.Query().Get("name"))
-	space := *h.space
-	var servers []service.DeveloperMCPServer
-	var removed *service.DeveloperMCPServer
-	for _, m := range space.Config.MCPServers {
-		if m.Name != name {
-			servers = append(servers, m)
-		} else {
-			removed = &m
-		}
-	}
-	if removed == nil {
-		httpResponse(w, "no MCP server with that name", http.StatusNotFound)
-		return
-	}
-	// The account signed in for this server goes with it.
-	if removed.Auth != nil {
-		if conn, err := s.developerMCPAccount(r.Context(), h.space, *removed); err == nil && conn != nil {
-			_ = s.connectionStore.DeleteConnection(r.Context(), conn.ID)
-		}
-	}
-	space.Config.MCPServers = servers
-	updated, err := h.store.UpdateDeveloperSpace(r.Context(), space)
+	found, err := s.removeDeveloperMCPServer(r.Context(), h, strings.TrimSpace(r.URL.Query().Get("name")))
 	if err != nil {
 		developerSpaceError(w, err)
 		return
 	}
-	s.developerMCP.closeOne(developerMCPKey(updated, name))
+	if !found {
+		httpResponse(w, "no MCP server with that name", http.StatusNotFound)
+		return
+	}
+	updated := h.space
 	httpResponseJSON(w, map[string]any{"servers": s.developerMCPInfoFor(r.Context(), updated, developerMCPPlain(updated.Config.MCPServers))}, http.StatusOK)
 }
 

@@ -111,7 +111,7 @@
   import { FEATURE_CHAT_BACKGROUND_RUNS, FEATURE_CHAT_EXTENSIONS, FEATURE_CHAT_LOCAL_MCP, FEATURE_CHAT_LOCAL_PROVIDERS, FEATURE_CHAT_SHARING } from '@/lib/api/features';
   import { ChatRunError, followChatRun, getChatRun, stopChatRun, type ChatRunEvent } from '@/lib/api/chat-runs';
   import { chatTabId, claimChatPresence, getChatPresence, PRESENCE_IDLE_MS, PRESENCE_RENEW_MS, PRESENCE_WATCH_MS, PresenceConflict, presenceDraft, releaseChatPresence, releaseChatPresenceOnUnload, watchTransition, type PresenceHolder } from '@/lib/api/chat-presence';
-  import { backgroundBlocker, backgroundOmissions, isBackgroundConfig, pendingStoredApprovals, pendingStoredQuestion, questionAnswerResult, QUESTION_TOOL, type StoredApproval } from '@/lib/helper/chat-background';
+  import { DEVELOPER_SHELL_TOOLS, backgroundBlocker, backgroundOmissions, isBackgroundConfig, pendingStoredApprovals, pendingStoredQuestion, questionAnswerResult, QUESTION_TOOL, type StoredApproval } from '@/lib/helper/chat-background';
   import {
     type PlaygroundConversation,
     type PlaygroundConversationInput,
@@ -165,8 +165,8 @@
   import { X, Check, SquareTerminal, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight, CornerDownLeft, RefreshCw } from 'lucide-svelte';
   import { onDestroy, untrack, tick } from 'svelte';
   import { push, router } from 'svelte-spa-router';
-  import { callDeveloperTool, listDeveloperSpaces, listDeveloperTools, type DeveloperInstructions, type DeveloperMCPServerStatus, type DeveloperSpace, type DeveloperToolDef, type DeveloperToolsInfo } from '@/lib/api/developer-spaces';
-  import { DEVELOPER_MODES, attachedDeveloperSpaces, developerApprovalFor, developerCallNeedsApproval, developerCommandRisk, developerInstructionsPrompt, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperMode, parseDeveloperResult, type DeveloperMode } from '@/lib/helper/chat-developer';
+  import { callDeveloperTool, listDeveloperSpaces, listDeveloperTools, type DeveloperInstructions, type DeveloperMCPServerStatus, type DeveloperSpace, type DeveloperToolDef, type DeveloperToolResult, type DeveloperToolsInfo } from '@/lib/api/developer-spaces';
+  import { DEVELOPER_MODES, attachedDeveloperSpaces, developerApprovalFor, developerCallNeedsApproval, developerCallSummary, developerCommandRisk, isSpaceMCPTool, updatedMCPSelection, developerInstructionsPrompt, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperMode, parseDeveloperResult, type DeveloperMode } from '@/lib/helper/chat-developer';
   import { developerFileLink } from '@/lib/helper/developer-space';
   import { FEATURE_DEVELOPER_SPACES } from '@/lib/api/features';
   import { listSpacePublications, type SpacePublication } from '@/lib/api/developer-spaces';
@@ -3775,8 +3775,8 @@
     const name = tc.function.name;
     const project = typeof args.project === 'string' ? args.project : developerProject;
     if (developerCallNeedsApproval(name, args, developerApprovals, developerMode)) {
-      const command = name === 'dev_bash_kill' ? `stop background job ${String(args.job_id ?? '')}` : String(args.command ?? '');
-      const reason = developerMode === 'auto' ? developerCommandRisk(command) : '';
+      const command = developerCallSummary(name, args);
+      const reason = developerMode === 'auto' && name === 'dev_bash' ? developerCommandRisk(command) : '';
       const signal = turn.controller.signal;
       const answer = await new Promise<'once' | 'always' | 'deny'>((resolve, reject) => {
         const cancel = () => { pendingDeveloperApproval = null; reject(new DOMException('Approval cancelled', 'AbortError')); };
@@ -3805,8 +3805,42 @@
       developerProject = result.project;
       scheduleSettingsSave();
     }
+    if (result.mcp_added || result.mcp_removed) await followSpaceMCPChange(result, turn);
     if (result.project === undefined && project) result.project = project;
     return developerResultText(result);
+  }
+
+  /**
+   * dev_add_mcp / dev_remove_mcp changed a space's servers: the chat's
+   * selection follows, and the running turn gets the current MCP tools for
+   * its next model call.
+   */
+  async function followSpaceMCPChange(result: DeveloperToolResult, turn: TurnContext) {
+    if (selectedDeveloperMCP) {
+      selectedDeveloperMCP = updatedMCPSelection(selectedDeveloperMCP, result);
+      scheduleSettingsSave();
+    }
+    turn.developer = { ...turn.developer, mcp: updatedMCPSelection(turn.developer.mcp, result) };
+    try {
+      const { space, spaces, mcp } = turn.developer;
+      const info = await listDeveloperTools('', turn.controller.signal, space, spaces, mcp, true);
+      turnLifecycle.assert(turn);
+      const stale = (name: string) => isSpaceMCPTool(name) && turn.sources[name]?.type === 'developer';
+      const tools = turn.tools.filter(t => !stale(t.function.name));
+      const sources = Object.fromEntries(Object.entries(turn.sources).filter(([name]) => !stale(name)));
+      for (const tool of info.tools) {
+        if (!tool.mcp || sources[tool.name]) continue;
+        tools.push({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.input_schema } });
+        sources[tool.name] = { type: 'developer' };
+      }
+      turn.tools = tools;
+      turn.sources = sources;
+    } catch {
+      // Stop ends the turn here; otherwise the next turn has the new list.
+      turnLifecycle.assert(turn);
+    }
+    void loadDeveloperSpaces();
+    void discoverTools();
   }
 
   function setDeveloperTools(on: boolean) {
@@ -5135,7 +5169,7 @@
     const pair = splitModel(model);
     const questions = new Set(messages.flatMap(m => m.tool_calls ?? []).filter(c => c.function.name === QUESTION_TOOL).map(c => c.id));
     // A background run leaves commands open for approval; elsewhere an open command was interrupted.
-    const commands = new Set(approvalsWait ? messages.flatMap(m => m.tool_calls ?? []).filter(c => c.function.name === 'dev_bash' || c.function.name === 'dev_bash_kill').map(c => c.id) : []);
+    const commands = new Set(approvalsWait ? messages.flatMap(m => m.tool_calls ?? []).filter(c => DEVELOPER_SHELL_TOOLS.includes(c.function.name)).map(c => c.id) : []);
     for (const id of open) {
       const content = questions.has(id) ? 'The user did not answer this question and wrote a new message instead.' : commands.has(id) ? 'The user did not approve this command and wrote a new message instead. It did not run.' : INTERRUPTED_TOOL_RESULT;
       messages = [...messages, { role: 'tool', content, tool_call_id: id }];
@@ -6099,6 +6133,13 @@
       if (typeof config.developer_project === 'string') developerProject = config.developer_project;
       if (typeof config.developer_space === 'string') developerSpace = config.developer_space;
       if (Array.isArray(config.developer_spaces)) developerExtraSpaces = config.developer_spaces.filter((g): g is string => typeof g === 'string');
+      const mcp = config.developer_mcp;
+      // As below: a selection changed here and not saved yet is newer.
+      if (!settingsTimer && Array.isArray(mcp) && mcp.join() !== selectedDeveloperMCP?.join()) {
+        selectedDeveloperMCP = mcp.filter((g): g is string => typeof g === 'string');
+        void loadDeveloperSpaces();
+        void discoverTools();
+      }
       // An unsaved change here (Stop pausing the goal) is newer than the server's copy.
       if (!settingsTimer) goal = parseGoal(config.goal);
       if (Array.isArray(config.developer_approvals)) developerApprovals = config.developer_approvals.filter((g): g is string => typeof g === 'string');
@@ -8425,7 +8466,8 @@
 
   {#snippet developerApprovalPrompt(request: PendingDeveloperApproval)}
     <div role="group" aria-label="Command approval" class="my-2 w-full border-l-2 border-[var(--oc-peach)] bg-dark-surface px-4 py-3">
-      <p class="text-sm text-dark-text">Run this command in {request.space ? `the Developer Space ${developerSpaceName(request.space)}` : 'your Developer Space'}{request.project ? ` (${request.project})` : ''}?</p>
+      <p class="text-sm text-dark-text">{request.name === 'dev_add_mcp' ? 'Add this MCP server to' : request.name === 'dev_remove_mcp' ? 'Remove this MCP server from' : 'Run this command in'} {request.space ? `the Developer Space ${developerSpaceName(request.space)}` : 'your Developer Space'}{request.project ? ` (${request.project})` : ''}?</p>
+      {#if request.name === 'dev_add_mcp'}<p class="mt-1 text-xs text-[var(--oc-peach)]">A server with this name is replaced. Its tools then run in this chat without asking.</p>{/if}
       {#if request.reason}<p class="mt-1 text-xs text-[var(--oc-peach)]">Auto mode asks because this command {request.reason}.</p>{/if}
       <pre class="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words bg-dark-base px-3 py-2 text-xs text-dark-text">{request.command}</pre>
       <div class="mt-3 flex flex-wrap gap-2">

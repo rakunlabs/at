@@ -129,6 +129,12 @@ func chatRunWaitFor(call service.ToolCall, question bool) chatRunWait {
 	if v, ok := call.Arguments[key].(string); ok {
 		w.detail = clipPreview(v)
 	}
+	switch call.Name {
+	case developerAddMCPTool:
+		w.detail = clipPreview("add MCP server " + stringArg(call.Arguments, "name"))
+	case developerRemoveMCPTool:
+		w.detail = clipPreview("remove MCP server " + stringArg(call.Arguments, "name"))
+	}
 	return w
 }
 

@@ -298,6 +298,8 @@ export interface DeveloperToolResult {
   /** Set when the call ran in another attached space than the chat's own. */
   space?: string;
   changed?: string[]; diff?: string; diff_truncated?: boolean;
+  /** "<space ID>/<server>": the call added or removed an MCP server of a space. */
+  mcp_added?: string; mcp_removed?: string;
 }
 
 /** Chats passes its conversation's space; empty is the default space. */

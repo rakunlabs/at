@@ -115,3 +115,21 @@ test('a diff from another space keeps the space for its file links', () => {
   assert.equal(developer.parseDeveloperResult(developer.developerResultText({ output: 'ok', project: 'app', changed: ['a'], diff: '' })).space, '');
   assert.match(developer.developerSystemPrompt('x'), /dev_spaces/);
 });
+
+test('changing MCP servers asks with every argument shown, and the selection follows', () => {
+  for (const name of ['dev_add_mcp', 'dev_remove_mcp']) {
+    assert.equal(developer.developerCallNeedsApproval(name, {}, [], 'ask'), true);
+    assert.equal(developer.developerCallNeedsApproval(name, {}, [], 'auto'), true);
+    assert.equal(developer.developerCallNeedsApproval(name, {}, [], 'all'), false);
+  }
+  assert.equal(developer.developerCallNeedsApproval('dev_list_mcp', {}, []), false);
+  assert.equal(
+    developer.developerCallSummary('dev_add_mcp', { name: 'docs', transport: 'stdio', command: 'npx', args: ['-y', 'a b'], env: { X: '1\n2' } }),
+    'add MCP server docs\ntransport: stdio\ncommand: npx\nargs: ["-y","a b"]\nenv: {"X":"1\\n2"}',
+  );
+  assert.equal(developer.developerCallSummary('dev_add_mcp', { name: 'a\ncommand: ls' }), 'add MCP server "a\\ncommand: ls"', 'a value cannot fake a line');
+  assert.equal(developer.updatedMCPSelection(undefined, { mcp_added: 's/a' }), undefined);
+  assert.deepEqual(developer.updatedMCPSelection([], { mcp_added: 's/a' }), ['s/a']);
+  assert.deepEqual(developer.updatedMCPSelection(['s/a', 's/b'], { mcp_removed: 's/a' }), ['s/b']);
+  assert.deepEqual(['dev_mcp_a__b', 'dev_mcpx_abc123_a__b', 'dev_mcps_x', 'dev_add_mcp', 'dev_bash'].map(developer.isSpaceMCPTool), [true, true, true, false, false]);
+});

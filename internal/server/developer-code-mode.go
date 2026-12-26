@@ -55,7 +55,7 @@ func withDeveloperCodeMode(inner service.CodeModeProvider, developer *codeModeDe
 		}
 		out := &service.CodeModeToolset{Tools: append([]service.Tool(nil), toolset.Tools...)}
 		for _, tool := range developerToolDefs {
-			if developer.MCPOnly || seen[tool.Name] || (developerToolShell[tool.Name] && mode == developerModeAsk) {
+			if developer.MCPOnly || seen[tool.Name] || developerMCPEdits[tool.Name] || (developerToolShell[tool.Name] && mode == developerModeAsk) {
 				continue
 			}
 			out.Tools = append(out.Tools, tool)
@@ -84,6 +84,9 @@ func withDeveloperCodeMode(inner service.CodeModeProvider, developer *codeModeDe
 			}
 			if args == nil {
 				args = map[string]any{}
+			}
+			if developerMCPEdits[name] {
+				return "", fmt.Errorf("%s cannot run inside code_execute; call it directly", name)
 			}
 			if developerCallNeedsApproval(name, args, developer.Approvals, mode) {
 				return "", fmt.Errorf("%s needs the user's approval in this conversation's mode; call it directly instead of from code_execute", name)

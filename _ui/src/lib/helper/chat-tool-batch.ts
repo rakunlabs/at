@@ -20,7 +20,7 @@ const READ_BUILTINS = new Set([
   'get_user_preferences', 'decide', 'generate_image', 'generate_speech',
 ]);
 const READ_DEVELOPER = new Set([
-  'dev_spaces', 'dev_projects', 'dev_read_file', 'dev_glob', 'dev_search', 'dev_lsp', 'dev_git_status', 'dev_git_diff', 'dev_bash_output',
+  'dev_spaces', 'dev_projects', 'dev_read_file', 'dev_glob', 'dev_search', 'dev_lsp', 'dev_git_status', 'dev_git_diff', 'dev_bash_output', 'dev_list_mcp',
 ]);
 const READ_MCP = new Set(['list_mcp_resources', 'read_mcp_resource', 'list_mcp_skills', 'read_mcp_skill']);
 

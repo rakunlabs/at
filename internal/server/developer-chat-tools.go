@@ -26,10 +26,11 @@ const (
 	developerDiffMaxBytes = 32 << 10
 )
 
-// developerToolShell names the tools that run arbitrary commands. Chats asks
-// before each call unless the reader allowed that command for the
-// conversation; background runs cannot ask, so they do not offer them.
-var developerToolShell = map[string]bool{"dev_bash": true, "dev_bash_kill": true}
+// developerToolShell names the tools that run arbitrary commands, including
+// the ones that change the space's MCP servers. Chats asks before each call
+// unless the reader allowed that command for the conversation; a background
+// run leaves the call open until the reader decides.
+var developerToolShell = map[string]bool{"dev_bash": true, "dev_bash_kill": true, developerAddMCPTool: true, developerRemoveMCPTool: true}
 
 // developerToolEdits are the tools that change files. They run without asking
 // and report a diff, which is what the reader reviews instead.
@@ -59,7 +60,7 @@ func developerToolSchema(properties map[string]any, required ...string) map[stri
 // developerToolDefs are advertised to Chats when the conversation enables the
 // Developer Space source. Names carry a dev_ prefix so they never collide with
 // built-ins (file_read, bash_execute) that run on the AT host.
-var developerToolDefs = []service.Tool{
+var developerToolDefs = append([]service.Tool{
 	{Name: "dev_spaces", Description: "List the Developer Spaces this conversation can use: its own space first, then the other spaces (containers or the user's computers) the user attached. Pass a space's ID or name as space to any other dev_ tool to work there; each space has its own projects, terminals and background jobs.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}},
 	{Name: "dev_projects", Description: "List the projects (top-level folders) in your Developer Space with their Git branch and status. Use it to find the project to work on.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"space": developerSpaceProperty()}}},
 	{Name: "dev_clone", Description: "Clone a Git repository (https, ssh, git or git@host:path, no credentials in the URL) into a new project folder in your Developer Space. SSH keys and Git credentials come from the space's persistent home. Commits made later use your account's name and verified email unless the repository configures its own.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
@@ -124,7 +125,7 @@ var developerToolDefs = []service.Tool{
 		"space":  developerSpaceProperty(),
 	}}},
 	{Name: "dev_bash_kill", Description: "Stop a background dev_bash job.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"job_id": map[string]any{"type": "string"}, "space": developerSpaceProperty()}, "required": []string{"job_id"}}},
-}
+}, developerMCPManageDefs()...)
 
 func isDeveloperTool(name string) bool {
 	for _, tool := range developerToolDefs {
@@ -149,6 +150,10 @@ type developerToolResult struct {
 	Diff    string   `json:"diff,omitempty"`
 	// DiffTruncated is set when Diff was clipped at developerDiffMaxBytes.
 	DiffTruncated bool `json:"diff_truncated,omitempty"`
+	// MCPAdded and MCPRemoved ("<space ID>/<server>") tell the conversation
+	// that a space's MCP servers changed, so its selection and tools follow.
+	MCPAdded   string `json:"mcp_added,omitempty"`
+	MCPRemoved string `json:"mcp_removed,omitempty"`
 }
 
 // developerToolProject resolves the project argument: an explicit value wins,
@@ -210,7 +215,7 @@ func (s *Server) executeDeveloperTool(ctx context.Context, name string, args map
 	if !primary {
 		defaultProject = ""
 	}
-	result, err := s.executeDeveloperSpaceTool(ctx, name, args, defaultProject)
+	result, err := s.executeDeveloperSpaceTool(ctx, name, args, defaultProject, primary)
 	if err == nil && !primary {
 		result.Space = developerSpaceFromContext(ctx)
 	}
@@ -218,7 +223,7 @@ func (s *Server) executeDeveloperTool(ctx context.Context, name string, args map
 }
 
 // executeDeveloperSpaceTool runs one dev_* tool in the space the context names.
-func (s *Server) executeDeveloperSpaceTool(ctx context.Context, name string, args map[string]any, defaultProject string) (developerToolResult, error) {
+func (s *Server) executeDeveloperSpaceTool(ctx context.Context, name string, args map[string]any, defaultProject string, primary bool) (developerToolResult, error) {
 	h, ctx, err := s.openDeveloperRuntime(ctx, false)
 	if err != nil {
 		if errors.Is(err, errDeveloperSpaceStopped) {
@@ -231,6 +236,13 @@ func (s *Server) executeDeveloperSpaceTool(ctx context.Context, name string, arg
 	}
 	if h.space.Status != service.DeveloperSpaceReady && !h.space.IsMachine() {
 		return developerToolResult{}, fmt.Errorf("the Developer Space %q is not running; ask the user to press Start on the Developer Spaces page", h.space.Name)
+	}
+	if isDeveloperMCPManageTool(name) {
+		result, err := s.manageDeveloperMCP(ctx, h, name, args, defaultProject, primary)
+		if err != nil {
+			result.Error = err.Error()
+		}
+		return result, nil
 	}
 	project, err := developerToolProject(args, defaultProject)
 	if err != nil {
@@ -890,6 +902,6 @@ func developerToolsPromptFor(project, spaceLabel string, shell bool) string {
 	return "You have Developer Space tools (dev_*). They work in " + environment + ", currently on " + where +
 		"; pass project to address another one, and use dev_projects to list them. When the user attached more spaces (other containers or computers), dev_spaces lists them and the space argument runs a tool there; each space has its own projects. Use dev_clone to bring a Git repository in, " +
 		"dev_glob/dev_search/dev_read_file to read it, dev_edit_file/dev_write_file/dev_patch to change it, dev_lsp to check a change for errors or follow definitions and references, and dev_git_commit to commit. " +
-		"Commits are made as the user. Tools named dev_mcp_<server>__<tool> belong to MCP servers the user runs inside the space. " + commands +
+		"Commits are made as the user. Tools named dev_mcp_<server>__<tool> belong to MCP servers the user runs inside the space; dev_list_mcp, dev_add_mcp and dev_remove_mcp manage those servers. " + commands +
 		" Pushing is not a tool: when work is ready, tell the user to push it from the Developer Spaces page."
 }

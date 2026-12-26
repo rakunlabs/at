@@ -23,7 +23,7 @@ var chatBatchReadBuiltins = map[string]bool{
 
 var chatBatchReadDeveloper = map[string]bool{
 	"dev_spaces": true, "dev_projects": true, "dev_read_file": true, "dev_glob": true, "dev_search": true,
-	"dev_lsp": true, "dev_git_status": true, "dev_git_diff": true, "dev_bash_output": true,
+	"dev_lsp": true, "dev_git_status": true, "dev_git_diff": true, "dev_bash_output": true, developerListMCPTool: true,
 }
 
 // chatToolBatchClass returns the call's class and the resource it holds;
