@@ -23,6 +23,30 @@ export function attachedDeveloperSpaces(ids: readonly string[], primary: string,
   return out;
 }
 
+/** `primary` is `''` for the default space; `extra` are the other ticked ones. */
+export interface DeveloperSpaceChoice { primary: string; extra: string[] }
+type SpaceRef = Pick<DeveloperSpace, 'id' | 'is_default'>;
+
+export function mainDeveloperSpaceId(primary: string, spaces: readonly SpaceRef[]): string {
+  return (spaces.find(s => s.id === primary) ?? spaces.find(s => s.is_default))?.id ?? primary;
+}
+
+/** Makes a space the main one; the previous main space stays ticked. */
+export function setMainDeveloperSpace(id: string, choice: DeveloperSpaceChoice, spaces: readonly SpaceRef[]): DeveloperSpaceChoice {
+  const primary = spaces.find(s => s.id === id)?.is_default ? '' : id;
+  return { primary, extra: attachedDeveloperSpaces([mainDeveloperSpaceId(choice.primary, spaces), ...choice.extra], primary, spaces) };
+}
+
+/** Ticks or unticks a space. Unticking the main one promotes the next ticked space; the last one stays. */
+export function toggleDeveloperSpace(id: string, on: boolean, choice: DeveloperSpaceChoice, spaces: readonly SpaceRef[]): DeveloperSpaceChoice {
+  if (on) return { ...choice, extra: attachedDeveloperSpaces([...choice.extra, id], choice.primary, spaces) };
+  if (id !== mainDeveloperSpaceId(choice.primary, spaces)) return { ...choice, extra: choice.extra.filter(s => s !== id) };
+  const next = attachedDeveloperSpaces(choice.extra, choice.primary, spaces)[0];
+  if (!next) return choice;
+  const promoted = setMainDeveloperSpace(next, choice, spaces);
+  return { ...promoted, extra: promoted.extra.filter(s => s !== id) };
+}
+
 /**
  * A standing approval for one conversation: `<first word> *` for a command
  * ("npm *"), or the exact command when its first word is shell syntax.

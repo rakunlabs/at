@@ -161,12 +161,13 @@
     uploadMedia,
   } from '@/lib/api/media';
   import ConversationList from '@/lib/components/playground/ConversationList.svelte';
+  import DeveloperSpacePicker from '@/lib/components/DeveloperSpacePicker.svelte';
   import ShareDialog from '@/lib/components/playground/ShareDialog.svelte';
   import { X, Check, SquareTerminal, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight, CornerDownLeft, RefreshCw } from 'lucide-svelte';
   import { onDestroy, untrack, tick } from 'svelte';
   import { push, router } from 'svelte-spa-router';
   import { callDeveloperTool, listDeveloperSpaces, listDeveloperTools, type DeveloperInstructions, type DeveloperMCPServerStatus, type DeveloperSpace, type DeveloperToolDef, type DeveloperToolResult, type DeveloperToolsInfo } from '@/lib/api/developer-spaces';
-  import { DEVELOPER_MODES, attachedDeveloperSpaces, developerApprovalFor, developerCallNeedsApproval, developerCallSummary, developerCommandRisk, isSpaceMCPTool, updatedMCPSelection, developerInstructionsPrompt, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperMode, parseDeveloperResult, type DeveloperMode } from '@/lib/helper/chat-developer';
+  import { DEVELOPER_MODES, developerApprovalFor, developerCallNeedsApproval, developerCallSummary, developerCommandRisk, isSpaceMCPTool, updatedMCPSelection, developerInstructionsPrompt, developerResultText, developerSystemPrompt, diffLineClass, parseDeveloperMode, parseDeveloperResult, type DeveloperMode, type DeveloperSpaceChoice } from '@/lib/helper/chat-developer';
   import { developerFileLink } from '@/lib/helper/developer-space';
   import { FEATURE_DEVELOPER_SPACES } from '@/lib/api/features';
   import { listSpacePublications, type SpacePublication } from '@/lib/api/developer-spaces';
@@ -3849,11 +3850,11 @@
     refreshTools();
   }
 
-  function setDeveloperSpace(value: string) {
-    developerSpace = value;
-    developerExtraSpaces = attachedDeveloperSpaces(developerExtraSpaces, value, developerSpaces);
+  function setDeveloperSpaces(choice: DeveloperSpaceChoice) {
     // Projects are folders of a space; another space has its own.
-    developerProject = '';
+    if (choice.primary !== developerSpace) developerProject = '';
+    developerSpace = choice.primary;
+    developerExtraSpaces = choice.extra;
     // The space is part of the setup, so presets and the account default follow it.
     workbenchChanged();
     void discoverTools();
@@ -3863,13 +3864,6 @@
   function developerSpaceName(idOrName: string): string {
     const space = developerSpaces.find(s => s.id === idOrName || s.name.toLowerCase() === idOrName.toLowerCase());
     return space ? space.name : idOrName;
-  }
-
-  function toggleDeveloperExtraSpace(id: string, on: boolean) {
-    const next = on ? [...developerExtraSpaces, id] : developerExtraSpaces.filter(s => s !== id);
-    developerExtraSpaces = attachedDeveloperSpaces(next, developerSpace, developerSpaces);
-    workbenchChanged();
-    void discoverTools();
   }
 
   async function loadDeveloperSpaces() {
@@ -7432,6 +7426,7 @@
                 <div class="flex flex-wrap items-center gap-2 border-b border-dark-border px-3 py-2 text-xs">
                   <span class="text-dark-text-muted">Works in</span>
                   <span class="font-medium text-dark-text">{developerSpaceTitle(activeDeveloperSpace)}</span>
+                  {#if attachedDeveloperSpaceList.length}<span class="text-dark-text-muted">+ {attachedDeveloperSpaceList.length} more</span>{/if}
                   <span class={['inline-flex items-center gap-1', developerSpaceState.tone === 'ok' ? 'text-[var(--oc-green)]' : developerSpaceState.tone === 'bad' ? 'text-[var(--oc-red)]' : 'text-[var(--oc-peach)]']}>
                     <span class="size-1.5 bg-current"></span>{developerSpaceState.label}
                   </span>
@@ -7440,29 +7435,8 @@
                 </div>
                 <div class="space-y-3 p-3">
                   {#if developerSpaces.length > 1}
-                    <label class="block text-xs text-dark-text-muted">Space
-                      <select
-                        value={developerSpace}
-                        onchange={e => setDeveloperSpace(e.currentTarget.value)}
-                        class="mt-1 block w-full border border-dark-border-subtle bg-dark-elevated px-3 py-1.5 text-sm text-dark-text"
-                      >
-                        {#each developerSpaces as s (s.id)}
-                          <option value={s.is_default ? '' : s.id}>{developerSpaceTitle(s)}{s.is_default ? ' — default' : ''}</option>
-                        {/each}
-                      </select>
-                    </label>
-                    <fieldset class="text-xs">
-                      <legend class="text-dark-text-muted">Also let the model work in</legend>
-                      <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1">
-                        {#each developerSpaces.filter(s => s.id !== activeDeveloperSpace?.id) as s (s.id)}
-                          <label class="inline-flex items-center gap-1.5 text-dark-text-secondary">
-                            <input type="checkbox" checked={developerExtraSpaces.includes(s.id)} onchange={e => toggleDeveloperExtraSpace(s.id, e.currentTarget.checked)} />
-                            {developerSpaceTitle(s)}
-                          </label>
-                        {/each}
-                      </div>
-                      <span class="mt-1 block text-dark-text-muted">The model lists them with dev_spaces and passes <code class="font-mono">space</code> to any dev_* tool, so one chat can build on the server and test on your computer.</span>
-                    </fieldset>
+                    <DeveloperSpacePicker spaces={developerSpaces} primary={developerSpace} extra={developerExtraSpaces} onchange={setDeveloperSpaces} />
+                    <p class="text-xs text-dark-text-muted">The model can use every ticked space, so one chat can build on the server and test on your computer. It works in the main one unless it names another.</p>
                   {:else}
                     <p class="text-xs text-dark-text-muted">A space is a container on the server or a folder on one of your computers. <a href="#/developer-spaces" class="underline underline-offset-2 hover:text-dark-text">Add another</a> to choose here.</p>
                   {/if}

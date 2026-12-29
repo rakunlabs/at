@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import DeveloperSpacePicker from '@/lib/components/DeveloperSpacePicker.svelte';
   import SpaceMcpPicker from '@/lib/components/SpaceMcpPicker.svelte';
   import { listMCPSets, type MCPSet } from '@/lib/api/mcp-sets';
   import { routeAllowed } from '@/lib/helper/navigation';
@@ -70,8 +71,6 @@
       saving = false;
     }
   }
-
-  const primaryId = $derived(primary || spaces.find(s => s.is_default)?.id || '');
 </script>
 
 <header class="flex h-11 shrink-0 items-center justify-between border-b border-dark-border px-3">
@@ -97,27 +96,8 @@
         {/each}
       </fieldset>
     {/if}
-    <label class="block text-dark-text-muted">Main space
-      <select value={primary} disabled={saving} onchange={e => save(e.currentTarget.value, extra)} class="mt-1 block w-full border border-dark-border-subtle bg-dark-elevated px-3 py-1.5 text-sm text-dark-text">
-        {#each spaces as s (s.id)}
-          <option value={s.is_default ? '' : s.id}>{s.name}{s.kind === 'machine' ? ' (my computer)' : ''}{s.is_default ? ' — default' : ''}</option>
-        {/each}
-      </select>
-    </label>
-    {#if spaces.length > 1}
-      <fieldset>
-        <legend class="text-dark-text-muted">Also let agents work in</legend>
-        <div class="mt-1 space-y-1">
-          {#each spaces.filter(s => s.id !== primaryId) as s (s.id)}
-            <label class="flex items-center gap-1.5 text-dark-text-secondary">
-              <input type="checkbox" disabled={saving} checked={extra.includes(s.id)} onchange={e => save(primary, e.currentTarget.checked ? [...extra, s.id] : extra.filter(id => id !== s.id))} />
-              {s.name}{s.kind === 'machine' ? ' (my computer)' : ''}
-            </label>
-          {/each}
-        </div>
-        <p class="mt-1 text-dark-text-muted">Every shell command still asks you with a card.</p>
-      </fieldset>
-    {/if}
+    <DeveloperSpacePicker {spaces} {primary} {extra} disabled={saving} onchange={choice => save(choice.primary, choice.extra)} />
+    <p class="text-dark-text-muted">Agents can use every ticked space and work in the main one unless they name another. Every shell command still asks you with a card.</p>
     <div class="border-t border-dark-border pt-3">
       <label class="flex items-start gap-2"><input type="checkbox" disabled={saving} checked={mcp !== null} onchange={e => save(primary, extra, e.currentTarget.checked ? [] : null)} />Choose MCP servers for my messages</label>
       <p class="mt-1 text-dark-text-muted">{mcp === null ? 'Use each agent’s space MCP selection, or all attached servers for agents with Developer Space tools.' : 'Replaces the space MCP selection for agents answering you here. Tool results may appear in the channel.'}</p>

@@ -108,6 +108,18 @@ test('attached spaces exclude the primary space and unknown ones', () => {
   assert.deepEqual(developer.attachedDeveloperSpaces(['x'], '', []), ['x'], 'kept until the list is known');
 });
 
+test('ticked spaces always keep one main space', () => {
+  const spaces = [{ id: 'd', is_default: true }, { id: 'pc', is_default: false }, { id: 'srv', is_default: false }];
+  const { toggleDeveloperSpace: toggle, setMainDeveloperSpace: main } = developer;
+  const both = toggle('pc', true, { primary: '', extra: [] }, spaces);
+  assert.deepEqual(both, { primary: '', extra: ['pc'] });
+  assert.deepEqual(main('pc', both, spaces), { primary: 'pc', extra: ['d'] }, 'the old main stays ticked');
+  assert.deepEqual(main('d', { primary: 'pc', extra: ['d', 'srv'] }, spaces), { primary: '', extra: ['pc', 'srv'] });
+  assert.deepEqual(toggle('d', false, { primary: '', extra: ['pc', 'srv'] }, spaces), { primary: 'pc', extra: ['srv'] }, 'the next ticked space becomes main');
+  assert.deepEqual(toggle('pc', false, both, spaces), { primary: '', extra: [] });
+  assert.deepEqual(toggle('d', false, { primary: '', extra: [] }, spaces), { primary: '', extra: [] }, 'the last one stays');
+});
+
 test('a diff from another space keeps the space for its file links', () => {
   const stored = developer.developerResultText({ output: 'edited a', project: 'app', space: 'pc', changed: ['a'], diff: '+x' });
   const view = developer.parseDeveloperResult(stored);

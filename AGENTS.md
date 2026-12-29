@@ -5324,8 +5324,8 @@ it with every tool call (`developerToolCallRequest.Space`, code mode
 
 **One conversation, several spaces.** Besides its own space
 (`developer_space`), a Chats conversation may attach more of the caller's
-spaces (`config.developer_spaces`, workbench → Developer Space → *Also let the
-model work in*; per conversation, never in presets). Every dev_* tool takes an
+spaces (`config.developer_spaces`, workbench → Developer Space → *Spaces to work
+in*, one tick list with a *main* space, `DeveloperSpacePicker.svelte`; per conversation, never in presets). Every dev_* tool takes an
 optional `space` (ID or name); `dev_spaces` lists the own space first, then the
 attached ones, with where each runs and whether it is usable.
 `developerCallSpace` accepts only attached spaces (an unattached one, even the
