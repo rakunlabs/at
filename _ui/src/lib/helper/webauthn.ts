@@ -82,6 +82,13 @@ export function isPasskeyCancellation(error: unknown): boolean {
   return error instanceof Error && (error.name === 'AbortError' || error.name === 'NotAllowedError');
 }
 
+export function passkeyCreationErrorMessage(error: unknown): string {
+  if (isPasskeyCancellation(error)) return 'The browser closed or blocked the passkey prompt. Try again.';
+  if (error instanceof Error && error.name === 'InvalidStateError') return 'This device or its password manager already holds a passkey for this account. A synced passkey (for example iCloud Keychain) already works here; to add another, choose a different place to save it.';
+  if (error instanceof Error && error.name === 'SecurityError') return 'Passkeys work only on the primary sign-in address of this server. Open AT there and try again.';
+  return error instanceof Error && error.message ? error.message : 'The passkey could not be created. Try again.';
+}
+
 export async function startRegistration(options: PublicKeyCredentialCreationOptionsJSON, signal: AbortSignal): Promise<RawCredential | null> {
   signal.throwIfAborted();
   const credential = await navigator.credentials.create({ publicKey: creationOptions(options), signal });

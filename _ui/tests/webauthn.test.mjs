@@ -134,3 +134,12 @@ test('null credentials and cancellation never produce a finish payload; abort is
   assert.equal(helper.isPasskeyCancellation(new Error('network')), false);
   assert.equal(helper.isPasskeyCancellation(null), false);
 });
+
+test('creation failures say what to do next', () => {
+  const message = name => helper.passkeyCreationErrorMessage(new DOMException('Browser message', name));
+  assert.match(message('NotAllowedError'), /Try again/);
+  assert.match(message('InvalidStateError'), /already holds a passkey/);
+  assert.match(message('SecurityError'), /primary sign-in address/);
+  assert.equal(message('UnknownError'), 'Browser message');
+  assert.match(helper.passkeyCreationErrorMessage(null), /could not be created/);
+});

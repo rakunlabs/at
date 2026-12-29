@@ -7,7 +7,8 @@
   let { purpose, onproof, oncancel, cancelLabel = 'Cancel verification' }: { purpose: string; onproof: (proof: string) => Promise<void>; oncancel: () => void; cancelLabel?: string } = $props();
   let password = $state(''); let busy = $state(false); let error = $state(''); let links = $state<IdentityLink[]>([]);
   let challenge = $state(''); let codePath = $state(''); let code = $state(''); const controller = new AbortController();
-  onMount(() => { identityAPI.get<IdentityLink[]>('identities').then(r => links = r.data || []).catch(() => {}); return () => { controller.abort(); password = code = ''; }; });
+  let panel: HTMLElement;
+  onMount(() => { panel.scrollIntoView({ block: 'nearest' }); identityAPI.get<IdentityLink[]>('identities').then(r => links = r.data || []).catch(() => {}); return () => { controller.abort(); password = code = ''; }; });
   async function run(action: () => Promise<RecentProof | { mfa_required: true; challenge: string; next?: string }>) {
     if (busy) return; busy = true; error = ''; let verified = false;
     try { const result = await action(); if ('proof' in result && result.proof) { verified = true; await onproof(result.proof); } else if ('mfa_required' in result) { challenge = result.challenge; codePath = result.next === 'reauth_mfa' ? 'reauth/mfa' : 'external/reauth/finish'; } else throw new Error('Invalid proof'); }
@@ -15,7 +16,7 @@
     finally { password = code = ''; busy = false; }
   }
 </script>
-<section class="settings-section settings-form" aria-label="Verify your identity">
+<section bind:this={panel} class="settings-section settings-form" aria-label="Verify your identity">
   <h3 class="settings-subsection-title">Verify your identity</h3><p class="settings-note">Use a current sign-in method to authorize this change. Verification expires after five minutes.</p>
   {#if challenge}
     <form class="space-y-4" onsubmit={e => { e.preventDefault(); void run(async () => (await identityAPI.post(codePath, { challenge, code })).data); }}>
