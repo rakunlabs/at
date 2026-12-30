@@ -161,6 +161,7 @@
     uploadMedia,
   } from '@/lib/api/media';
   import ConversationList from '@/lib/components/playground/ConversationList.svelte';
+  import OverlayScroll from '@/lib/components/OverlayScroll.svelte';
   import DeveloperSpacePicker from '@/lib/components/DeveloperSpacePicker.svelte';
   import ShareDialog from '@/lib/components/playground/ShareDialog.svelte';
   import { X, Check, SquareTerminal, Wrench, Loader2, MessageCircleQuestion, ArrowDown, GitBranch, FileText, FileAudio, FileVideo, Paperclip, ChevronRight, CornerDownLeft, RefreshCw } from 'lucide-svelte';
@@ -8558,7 +8559,8 @@
 
   {#if showSessionPanel}
     <!-- Session sidebar: what this conversation runs with and has produced. -->
-    <aside aria-label="Session" class="fixed inset-y-0 right-0 z-40 w-72 shrink-0 overflow-y-auto border-l border-dark-border bg-dark-base pt-1.5 pl-3 pr-3 pb-3 shadow-[-12px_0_40px_-8px_rgb(0_0_0/0.8)] xl:static xl:z-auto xl:shadow-none">
+    <aside aria-label="Session" class="fixed inset-y-0 right-0 z-40 w-72 shrink-0 border-l border-dark-border bg-dark-base shadow-[-12px_0_40px_-8px_rgb(0_0_0/0.8)] xl:relative xl:z-auto xl:shadow-none">
+      <OverlayScroll class="pt-1.5 pl-3 pr-3 pb-3">
       <div class="mb-4 flex items-baseline justify-between xl:hidden">
         <span class="font-bold text-dark-text">Session</span>
         <button onclick={() => (showSessionPanel = false)} aria-label="Close session sidebar" class="oc-link focus-visible:outline-1 focus-visible:outline-accent">esc</button>
@@ -8739,6 +8741,7 @@
             >{confirmClear ? (conversationId ? 'confirm: delete saved messages?' : 'confirm: clear?') : 'clear transcript'}</button>
           </div>
       </section>
+      </OverlayScroll>
     </aside>
     <button class="fixed inset-0 z-30 bg-black/50 xl:hidden" aria-label="Close session sidebar" onclick={() => (showSessionPanel = false)}></button>
   {/if}

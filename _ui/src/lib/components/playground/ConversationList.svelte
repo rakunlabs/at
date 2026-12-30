@@ -321,7 +321,7 @@
                 <span class="ml-auto shrink-0 rounded-sm bg-[var(--oc-violet)] px-1 text-[10px] leading-4 text-dark-base" aria-label={`${activity.inbox[c.id]} agent messages waiting`}>✉ {activity.inbox[c.id]}</span>
               {/if}
             </a>
-            <div class="absolute right-2 top-1/2 flex -translate-y-1/2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+            <div class="absolute right-2 top-1/2 flex -translate-y-1/2 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100">
               <button onclick={() => startRename(c)} aria-label={`Rename ${titleOf(c)}`} class="p-1 text-dark-text-muted hover:text-dark-text focus-visible:opacity-100 focus-visible:outline-1 focus-visible:outline-accent">
                 <Pencil size={11} />
               </button>
