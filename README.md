@@ -32,8 +32,8 @@ public URL, log level, workspace retention, sandbox backend) are managed in the
 UI and stored in PostgreSQL. The config file only holds what is needed before
 the database is reachable or what is tied to the deployment itself.
 
-`at.yaml` in the working directory is loaded automatically (or set
-`AT_CONFIG_FILE`). Every key can also be set as an environment variable with
+`at.yaml` in the working directory or `/etc` is loaded automatically (or set
+`CONFIG_FILE` to its path). Every key can also be set as an environment variable with
 the `AT_` prefix, e.g. `AT_STORE_POSTGRES_DATASOURCE`.
 
 ```yaml
@@ -65,6 +65,7 @@ Changing `encryption_key` requires rotating it first in Settings → System → 
 ## Documentation
 
 - [Native authentication](NATIVE_AUTH.md)
+- [Running as a systemd service](docs/systemd.md)
 - [Reverse proxy and base path](docs/reverse-proxy.md)
 - [Embedding an AT agent in a website](docs/agent-gateway.md)
 - [Chat sharing](docs/chat-sharing.md)
