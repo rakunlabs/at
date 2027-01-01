@@ -5,7 +5,7 @@
     Search, Sparkles, Trash2, User, Users, X,
   } from 'lucide-svelte';
   import {
-    deleteMemoryNote, getMemoryNote, listMemoryNotes, listMemoryVaults, meditateMemory, memoryLearnSummary, putMemoryNote, resolveMemoryLink,
+    deleteMemoryNote, getMemoryNote, listMemoryNotes, listMemoryVaults, meditateMemory, memoryLearnSummary, putMemoryNote, ruminateMemory, resolveMemoryLink,
     type MemoryNoteDetail, type MemoryNoteSummary, type MemoryVault,
   } from '@/lib/api/memory';
   import { memoryTree, renderMemoryMarkdown, type MemoryTreeNode } from '@/lib/helper/memory-markdown';
@@ -206,6 +206,25 @@
     }
   }
 
+  // Past chats are read newest first, a part at a time.
+  let olderChats = $state('');
+  let chatsRead = $state(0);
+  async function readChats() {
+    if (!tidyModel || tidying) return;
+    tidying = true;
+    try {
+      const result = await ruminateMemory(tidyModel, olderChats);
+      chatsRead += result.read ?? 0;
+      olderChats = result.before ?? '';
+      addToast(memoryLearnSummary(result), 'info');
+      proposalsVersion++;
+    } catch (e) {
+      addToast(err(e, 'Could not read the chats.'), 'alert');
+    } finally {
+      tidying = false;
+    }
+  }
+
   async function tidy() {
     if (!tidyModel || tidying) return;
     tidying = true;
@@ -294,7 +313,7 @@
           {#each vaults as v (v.id)}<option value={v.id}>{v.label}</option>{/each}
         </select>
         <span class="hidden md:block min-w-0 flex-1 truncate text-xs text-dark-text">{vault?.label ?? ''}</span>
-        {#if vault?.writable && vault.notes > 0}<button onclick={() => void openTidy()} aria-expanded={tidyOpen} class={iconClass} title="Tidy: have a model propose merges, fixes and removals" aria-label="Tidy notes"><Sparkles size={13} /></button>{/if}
+        {#if vault?.writable && (vault.notes > 0 || vault.kind === 'me')}<button onclick={() => void openTidy()} aria-expanded={tidyOpen} class={iconClass} title="Have a model improve these notes" aria-label="Improve notes"><Sparkles size={13} /></button>{/if}
         {#if vault?.writable}<button onclick={startCreate} class={iconClass} title="New note" aria-label="New note"><Plus size={14} /></button>{/if}
         <button onclick={() => void loadNotes()} disabled={loading} class={iconClass} title="Refresh" aria-label="Refresh notes"><RefreshCw size={13} /></button>
       </div>
@@ -305,8 +324,13 @@
             <select bind:value={tidyModel} disabled={tidying} aria-label="Model" class="min-w-0 flex-1 border border-dark-border bg-dark-base px-1 py-1 text-xs">
               {#each models as m (m)}<option value={m}>{m}</option>{/each}
             </select>
-            <button type="button" onclick={() => void tidy()} disabled={tidying || !tidyModel} class={controlClass}>{#if tidying}<Loader2 size={12} class="animate-spin motion-reduce:animate-none" />Reading…{:else}Tidy{/if}</button>
+            <button type="button" onclick={() => void tidy()} disabled={tidying || !tidyModel || !vault?.notes} class={controlClass}>{#if tidying}<Loader2 size={12} class="animate-spin motion-reduce:animate-none" />Reading…{:else}Tidy{/if}</button>
           </div>
+          {#if vault?.kind === 'me'}
+            <p>It can also look through your past chats for things you keep repeating. What you wrote in them is sent to this model.</p>
+            <button type="button" onclick={() => void readChats()} disabled={tidying || !tidyModel} class={controlClass}>{olderChats ? 'Read older chats' : 'Learn from past chats'}</button>
+            {#if chatsRead}<span>{chatsRead} read</span>{/if}
+          {/if}
         </div>
       {/if}
       <form class="flex items-center gap-1" onsubmit={(e) => { e.preventDefault(); void loadNotes(); }}>

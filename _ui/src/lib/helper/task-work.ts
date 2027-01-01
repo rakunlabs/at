@@ -58,6 +58,8 @@ export interface TaskWork {
   message?: string;
   activity?: string;
   plan?: string;
+  /** Small findings of the verifier that did not send the work back. */
+  remarks?: string[];
   criteria?: string[];
   round?: number;
   cost_cents?: number;

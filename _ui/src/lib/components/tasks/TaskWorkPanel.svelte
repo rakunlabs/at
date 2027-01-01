@@ -154,6 +154,9 @@
               <pre class="mt-2 max-h-[32rem] overflow-auto border border-dark-border p-3 text-[11px] leading-5">{#each d.diff.split('\n') as line, i (i)}<span class={diffLineClass(line)}>{line}{'\n'}</span>{/each}</pre>
             </details>
           {/if}
+          {#if work.remarks?.length}
+            <div class="text-xs text-dark-text-secondary"><p class="text-dark-text">The verifier also noted</p><ul class="mt-1 list-disc space-y-1 pl-5">{#each work.remarks as note, i (i)}<li class="[overflow-wrap:anywhere]">{note}</li>{/each}</ul></div>
+          {/if}
           {#if d.folder}<a href={`#/files?${new URLSearchParams({ path: d.folder })}`} class="inline-flex items-center gap-1 text-xs text-accent hover:underline">Open in Files <ExternalLink size={11} /></a>{/if}
         </div>
       {/if}

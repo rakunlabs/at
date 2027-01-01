@@ -100,6 +100,9 @@ export interface MemoryLearnResult {
   proposed: number;
   skipped: number;
   partial?: boolean;
+  /** Past chats read, and where the older ones start. */
+  read?: number;
+  before?: string;
 }
 
 /** The prompt section listing the notes, '' when there are none. */
@@ -116,6 +119,12 @@ export async function reflectMemory(body: { conversation_id: string } | { channe
 /** model is provider/model. */
 export async function meditateMemory(vault: string, model: string): Promise<MemoryLearnResult> {
   const res = await api.post<MemoryLearnResult>('memory/meditate', { vault, model });
+  return res.data;
+}
+
+/** Looks through past chats for what no note holds; only proposes changes. */
+export async function ruminateMemory(model: string, before = ''): Promise<MemoryLearnResult> {
+  const res = await api.post<MemoryLearnResult>('memory/ruminate', { model, before });
   return res.data;
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/rakunlabs/at/internal/config"
 	"github.com/rakunlabs/at/internal/service"
+	"github.com/rakunlabs/at/internal/service/memoryvault"
 )
 
 // taskLLM answers by stage: the last user text says which stage asks.
@@ -199,6 +200,13 @@ func lastStage(w *service.TaskWork, stage string) *service.TaskWorkStage {
 func TestTaskWorkSoftware(t *testing.T) {
 	f := newTaskFixture(t)
 	git := f.repo(t)
+	withMemoryAssets(t)
+	base, _ := memoryVaultBase(service.DefaultWorkspaceID)
+	for dir, text := range map[string]string{"shared": "RULE-SHARED", "users/x": "RULE-PRIVATE"} {
+		if _, _, err := (memoryvault.Vault{Base: base}).Write(memoryvault.Scope{Name: "s", Dir: dir}, "Principles/Prove it", text, memoryvault.WriteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.llm.answer = func(stage string, call int, _ []service.Message) *service.LLMResponse {
 		switch {
 		case stage == "plan":
@@ -216,7 +224,7 @@ func TestTaskWorkSoftware(t *testing.T) {
 		case call == 1:
 			return say("looks good") // unreadable: asked once more
 		}
-		return say(`{"results":[{"id":"C1","ok":true,"evidence":"cat"},{"id":"C2","ok":true,"evidence":"ls"},{"id":"S1","ok":true,"evidence":"ran"}],"problems":[],"lessons":["Greetings live in hello.txt"]}`)
+		return say(`{"results":[{"id":"C1","ok":true,"evidence":"cat"},{"id":"C2","ok":true,"evidence":"ls"},{"id":"S1","ok":true,"evidence":"ran"}],"problems":[],"remarks":["The greeting has no name"],"lessons":["Greetings live in hello.txt"]}`)
 	}
 	id := f.create(t, map[string]any{"kind": "software", "space": f.space.ID, "project": "app", "criteria": []string{"It says hello"}, "scenarios": []string{"SECRET-SCENARIO"}, "checks": []string{"grep -q hello hello.txt"}})
 	f.act(t, id, taskWorkActionRequest{Action: "start"}, 200)
@@ -232,6 +240,14 @@ func TestTaskWorkSoftware(t *testing.T) {
 	}
 	if !strings.Contains(f.llm.seen("verify"), "SECRET-SCENARIO") {
 		t.Fatal("the verifier did not get the scenario")
+	}
+	if len(w.Remarks) != 1 {
+		t.Fatalf("remarks: %v", w.Remarks)
+	}
+	for _, stage := range []string{"plan", "produce", "verify"} {
+		if got := f.llm.seen(stage); !strings.Contains(got, "RULE-SHARED") || strings.Contains(got, "RULE-PRIVATE") {
+			t.Fatalf("principles in %s", stage)
+		}
 	}
 	for _, name := range f.llm.tools["plan"] {
 		if name == "dev_bash" || name == "dev_write_file" {

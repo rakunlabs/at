@@ -3109,6 +3109,11 @@ shows the work panel only without an organization.
   5s. A sweeper claims work without a heartbeat for a minute and restarts the
   stage it was in, if the owner's session is still valid
   (`resumePersonContext`, shared with Chats). At most 4 run per owner and replica.
+- **Principles**: the shared memory notes under `Principles/` are given in full
+  (≤8 KB, `memoryPrinciples`) to the planner, the producer and the verifier.
+  Personal notes are not, because others read the result.
+- **Verifier**: problems send the work back, `remarks` are only shown to the
+  owner. Large results are also questioned on fit and need (`verifyLenses`).
 - **Budget** (`budget_cents`) counts priced calls only; unpriced ones are
   reported, never shown as free.
 - **Lessons** of the verifier become a private memory proposal.
@@ -5341,7 +5346,9 @@ proposal. *Tidy* in Files → Memory (`POST /memory/meditate`) only proposes.
 Notes holding keys or tokens are dropped. Proposals are files under
 `proposals/<user>/`, private to that account; approving checks write access
 again and refuses (409) a note that changed since, except for appends. Agents
-use `memory_propose`. Reflect never runs by itself. Regressions:
+use `memory_propose`. *Learn from past chats* (`POST /memory/ruminate`, own vault)
+reads what the person wrote in up to 40 chats per call, newest first (`before`
+continues), and only proposes notes for that person. Reflect never runs by itself. Regressions:
 `memory-learn_test.go`.
 
 **Files → Memory** (`?view=memory`, `MemoryLibrary.svelte`, API

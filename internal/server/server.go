@@ -1286,6 +1286,7 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	apiGroup.GET("/v1/memory/index", s.MemoryIndexAPI)
 	apiGroup.POST("/v1/memory/reflect", s.ReflectMemoryAPI)
 	apiGroup.POST("/v1/memory/meditate", s.MeditateMemoryAPI)
+	apiGroup.POST("/v1/memory/ruminate", s.RuminateMemoryAPI)
 	apiGroup.GET("/v1/memory/proposals", s.ListMemoryProposalsAPI)
 	apiGroup.POST("/v1/memory/proposals/{id}", s.DecideMemoryProposalAPI)
 	apiGroup.GET("/v1/memory/notes", s.ListMemoryNotesAPI)

@@ -169,3 +169,40 @@ func TestMemoryPersonalScopeAndIndex(t *testing.T) {
 		t.Fatal("proposals outlived the account")
 	}
 }
+
+// Past chats only lead to proposals for the person's own notes, whatever
+// scope the model names, and only the person's chats are read.
+func TestMemoryRuminate(t *testing.T) {
+	provider := &chatRunProvider{responses: []*service.LLMResponse{{Finished: true, Content: `{"changes":[
+		{"scope":"shared","action":"create","note":"Style","content":"Short answers.","reason":"2 chats: keep it short"},
+		{"action":"delete","note":"Style"}]}`}}}
+	s, tokens, conversation := chatRunFixture(t, provider)
+	withMemoryAssets(t)
+	if w := chatRunRequest(s, tokens[0], "POST", "/"+conversation.ID+"/messages", `{"messages":[{"role":"assistant","data":{"content":"LONG ANSWER"}},{"role":"tool","data":{"content":"OUTSIDE TEXT","tool_call_id":"x"}},{"role":"user","data":{"content":"keep it short"}},{"role":"user","data":{"content":"<goal-reminder>go on</goal-reminder>"}}]}`, nil); w.Code >= 300 {
+		t.Fatalf("append: %d %s", w.Code, w.Body)
+	}
+	ruminate := func(token, body string) (int, memoryLearnResult) {
+		w := developerAPIRequest(s, token, "POST", "/api/v1/memory/ruminate", body, nil)
+		var out memoryLearnResult
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	if code, _ := ruminate(tokens[1], `{"model":"runprov/model"}`); code != http.StatusBadRequest || len(provider.requests) != 0 {
+		t.Fatalf("an account without chats: %d, %d calls", code, len(provider.requests))
+	}
+	code, result := ruminate(tokens[0], `{"model":"runprov/model"}`)
+	if code != http.StatusOK || result.Proposed != 1 || result.Skipped != 1 || result.Read != 1 || result.Before != "" || len(result.Saved) != 0 {
+		t.Fatalf("ruminate: %d %+v", code, result)
+	}
+	prompt, _ := json.Marshal(provider.requests[0])
+	if text := string(prompt); !strings.Contains(text, "keep it short") || !strings.Contains(text, "LONG ANSWER") || strings.Contains(text, "OUTSIDE TEXT") || strings.Contains(text, "goal-reminder") {
+		t.Fatalf("model read: %s", text)
+	}
+	if p := memoryProposals(t, s, tokens[0]); len(p) != 1 || p[0].Vault != memoryVaultMe {
+		t.Fatalf("proposals: %+v", p)
+	}
+	// Reading on from the oldest chat finds nothing more.
+	if code, _ := ruminate(tokens[0], `{"model":"runprov/model","before":"`+conversation.ID+`"}`); code != http.StatusBadRequest {
+		t.Fatalf("older chats: %d", code)
+	}
+}

@@ -185,18 +185,20 @@ type TaskWorkData struct {
 	Spec TaskWorkSpec `json:"spec"`
 	// Brief is the task's text when the owner started it, so a later edit by
 	// somebody else does not steer a run that acts as the owner.
-	Brief       string           `json:"brief,omitempty"`
-	Stage       string           `json:"stage,omitempty"`
-	WaitingFor  string           `json:"waiting_for,omitempty"`
-	Message     string           `json:"message,omitempty"`
-	Plan        string           `json:"plan,omitempty"`
-	Criteria    []string         `json:"criteria,omitempty"`
-	Feedback    string           `json:"feedback,omitempty"`
-	Round       int              `json:"round,omitempty"`
-	Retries     int              `json:"retries,omitempty"`
-	CostCents   float64          `json:"cost_cents,omitempty"`
-	Unpriced    int              `json:"unpriced,omitempty"`
-	Lessons     []string         `json:"lessons,omitempty"`
+	Brief      string   `json:"brief,omitempty"`
+	Stage      string   `json:"stage,omitempty"`
+	WaitingFor string   `json:"waiting_for,omitempty"`
+	Message    string   `json:"message,omitempty"`
+	Plan       string   `json:"plan,omitempty"`
+	Criteria   []string `json:"criteria,omitempty"`
+	Feedback   string   `json:"feedback,omitempty"`
+	Round      int      `json:"round,omitempty"`
+	Retries    int      `json:"retries,omitempty"`
+	CostCents  float64  `json:"cost_cents,omitempty"`
+	Unpriced   int      `json:"unpriced,omitempty"`
+	Lessons    []string `json:"lessons,omitempty"`
+	// Remarks are the verifier's small findings, for the owner to weigh.
+	Remarks     []string         `json:"remarks,omitempty"`
 	Stages      []TaskWorkStage  `json:"stages,omitempty"`
 	Deliverable *TaskDeliverable `json:"deliverable,omitempty"`
 }

@@ -61,6 +61,9 @@
     }).catch(() => { if (id === space) { projects = []; projectsNote = 'Projects could not be listed; type the folder name.'; } });
   });
 
+  const modelOf = (id: string) => { const c = agents.find(a => a.id === id)?.config; return c ? `${c.provider}/${c.model}` : ''; };
+  const sameModel = $derived(!!producer && !!verifier && modelOf(producer) === modelOf(verifier));
+
   async function save(start: boolean) {
     saving = true;
     try {
@@ -147,8 +150,8 @@
     {@render agentSelect('work-verifier', 'Verifies it', verifier, v => { verifier = v; }, 'Choose an agent')}
     {@render agentSelect('work-planner', 'Plans it', planner, v => { planner = v; }, 'Same as the worker')}
   </div>
-  {#if producer && producer === verifier}
-    <p class="text-xs text-dark-text-muted">The same agent verifies in a fresh conversation. An agent on another model finds more.</p>
+  {#if sameModel}
+    <p class="text-xs text-dark-text-muted">Both use the same model, so the verifier may miss the same things. An agent on another model finds more.</p>
   {/if}
 
   <details class="border border-dark-border" open={!!scenarios}>

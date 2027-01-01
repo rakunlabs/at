@@ -87,6 +87,7 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		{"GET", "/memory/index", "agents.read", "", ""},
 		{"POST", "/memory/reflect", "agents.execute", "", ""},
 		{"POST", "/memory/meditate", "agents.execute", "", ""},
+		{"POST", "/memory/ruminate", "agents.execute", "", ""},
 		{"GET", "/memory/proposals", "agents.read", "", ""},
 		{"POST", "/memory/proposals/{id}", "agents.execute", "", ""},
 		{"GET", "/memory/notes", "agents.read", "", ""},
