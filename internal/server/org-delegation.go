@@ -376,6 +376,7 @@ func (s *Server) runOrgDelegation(ctx context.Context, org *service.Organization
 		mcpTools.Connect(ctx, mcpSetNames, agent.Config.MCPs)
 	}
 	mcpTools.addSpaceTools(ctx, agent.Config.DeveloperMCP)
+	mcpTools.addDeveloperTools(ctx, agent)
 
 	mcpCodeMode := false
 	if agent.Config.MCPCodeMode && len(mcpTools.Tools()) > 0 {
@@ -716,6 +717,7 @@ func (s *Server) runOrgDelegation(ctx context.Context, org *service.Organization
 	}
 	// MCP-set tools (workflows, upstreams, server-side skill/builtin/HTTP).
 	// Stripped to name/description/schema so tool handlers never reach the LLM.
+	llmTools = append(llmTools, mcpTools.DeveloperTools()...)
 	for _, t := range mcpTools.Tools() {
 		if mcpCodeMode && !isMCPFeatureTool(t.Name) {
 			continue

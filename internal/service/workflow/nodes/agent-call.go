@@ -446,6 +446,7 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 	}
 	logi.Ctx(ctx).Info("agent_call: skill catalog ready",
 		"count", len(skillRuntime.Catalog()))
+	var extraSets []string
 	if reg.MCPSetToolLister != nil && reg.MCPSetToolCaller != nil {
 		setNames := skillRuntime.ToolSetNames()
 		if preset != nil {
@@ -457,6 +458,11 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 			if listErr != nil {
 				logi.Ctx(ctx).Warn("agent_call: failed to load MCP set tools", "set", setName, "error", listErr)
 				continue
+			}
+			extraSets = append(extraSets, setName)
+			if reg.AgentExtras != nil {
+				// Served once for the whole run below, so a loaded skill stays held.
+				_, tools = service.SplitMCPCodeModeTools(tools)
 			}
 			mcpSources = append(mcpSources, mcpSource{key: "set:" + setName, label: setName, setName: setName, tools: tools})
 		}
@@ -513,6 +519,21 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 				spaceTools[t.Name] = set
 				allTools = append(allTools, t)
 				mcpTools = append(mcpTools, t)
+			}
+		}
+	}
+
+	var extras *workflow.AgentExtras
+	if reg.AgentExtras != nil && (preset != nil || len(extraSets) > 0 || len(uniqueMCPs) > 0 || len(refs) > 0) {
+		extras = reg.AgentExtras(ctx, workflow.AgentExtrasRequest{Agent: preset, MCPSets: extraSets, MCPURLs: uniqueMCPs, SpaceMCP: uniqueStrings(refs)})
+	}
+	extraTools := map[string]bool{}
+	if extras != nil {
+		defer extras.Close()
+		for _, t := range extras.Toolset.Tools {
+			if mcpToolNames[t.Name] == nil && mcpSetToolMap[t.Name] == "" && spaceTools[t.Name] == nil {
+				extraTools[t.Name] = true
+				allTools = append(allTools, t)
 			}
 		}
 	}
@@ -694,6 +715,12 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 			systemPrompt += "\n\n"
 		}
 		systemPrompt += catalog
+	}
+	if extras != nil && extras.Prompt != "" {
+		if systemPrompt != "" {
+			systemPrompt += "\n\n"
+		}
+		systemPrompt += extras.Prompt
 	}
 	if mcpCodeModeCatalog != "" {
 		if systemPrompt != "" {
@@ -1037,6 +1064,8 @@ func (n *agentCallNode) Run(ctx context.Context, reg *workflow.Registry, inputs 
 				toolCtx, cancel := context.WithTimeout(ctx, toolTimeout)
 				result, callErr = reg.MCPSetToolCaller(toolCtx, setName, remoteName(tc.Name), tc.Arguments)
 				cancel()
+			} else if extraTools[tc.Name] {
+				result, callErr = extras.Toolset.Call(ctx, tc.Name, tc.Arguments)
 			} else if set := spaceTools[tc.Name]; set != nil {
 				toolCtx, cancel := context.WithTimeout(ctx, toolTimeout)
 				result, callErr = set.Call(toolCtx, tc.Name, tc.Arguments)

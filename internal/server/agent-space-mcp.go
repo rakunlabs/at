@@ -10,14 +10,7 @@ import (
 // The same narrow surface serves agent loops and workflow agent_call. Never
 // attach the selected spaces to the file/shell context or expose browser tools.
 func (s *Server) spaceMCPToolset(ctx context.Context, refs []string) *service.CodeModeToolset {
-	if len(refs) == 0 {
-		return nil
-	}
-	actor, ok := service.AccessPrincipalFromContext(ctx)
-	if !ok || !actor.Allows("agents.execute", service.AccessResource{WorkspaceID: actor.WorkspaceID}) {
-		return nil
-	}
-	if enabled, err := s.isFeatureEnabled(ctx, service.FeatureDeveloperSpaces); err != nil || !enabled {
+	if len(refs) == 0 || !s.spaceMCPAllowed(ctx) {
 		return nil
 	}
 	refs = slices.Clone(refs)
@@ -33,7 +26,19 @@ func (s *Server) spaceMCPToolset(ctx context.Context, refs []string) *service.Co
 	}}
 }
 
+func (s *Server) spaceMCPAllowed(ctx context.Context) bool {
+	actor, ok := service.AccessPrincipalFromContext(ctx)
+	if !ok || !actor.Allows("agents.execute", service.AccessResource{WorkspaceID: actor.WorkspaceID}) {
+		return false
+	}
+	enabled, err := s.isFeatureEnabled(ctx, service.FeatureDeveloperSpaces)
+	return err == nil && enabled
+}
+
 func (m *agentMCPTools) addSpaceTools(ctx context.Context, refs []string) {
+	if len(refs) > 0 {
+		m.addSpaceFeatures(ctx, refs)
+	}
 	set := m.server.spaceMCPToolset(ctx, refs)
 	if set == nil {
 		return

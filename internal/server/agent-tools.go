@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/rakunlabs/at/internal/service"
@@ -70,6 +71,13 @@ type agentMCPTools struct {
 	connected map[string]bool
 	// features carries the connected servers' instructions and resources.
 	features mcpFeatureSet
+	// developer holds the agent's dev_* tools (agent-developer-tools.go).
+	developer *service.CodeModeToolset
+	// developerMode is how their commands are approved (ask or auto).
+	developerMode string
+	// featuresOnly connects servers for their instructions, resources and
+	// skills; their tools are listed elsewhere (agent_call nodes).
+	featuresOnly bool
 }
 
 // agentMCPGroup is one server's tools: an MCP set's server-side tools
@@ -171,7 +179,7 @@ func (m *agentMCPTools) Connect(ctx context.Context, setNames, urls []string) {
 
 // addSetGroup lists a set's server-side tools as one source.
 func (m *agentMCPTools) addSetGroup(ctx context.Context, setName string) {
-	if m.connected["set:"+setName] {
+	if m.featuresOnly || m.connected["set:"+setName] {
 		return
 	}
 	m.connected["set:"+setName] = true
@@ -257,7 +265,7 @@ func (m *agentMCPTools) addClient(ctx context.Context, client service.MCPClient,
 func (m *agentMCPTools) addClientAs(ctx context.Context, client service.MCPClient, label, prefix string, withTools bool) {
 	m.clients = append(m.clients, client)
 	m.features.add(client, mcpServerLabel(label))
-	if !withTools {
+	if !withTools || m.featuresOnly {
 		return
 	}
 	tools, err := client.ListTools(ctx)
@@ -380,7 +388,11 @@ func (m *agentMCPTools) InstructionsPrompt() string {
 	if m == nil {
 		return ""
 	}
-	return m.features.Prompt()
+	prompt := m.features.Prompt()
+	if m.developer != nil {
+		prompt = strings.TrimSpace(prompt + "\n\n" + developerRunPrompt)
+	}
+	return prompt
 }
 
 // SetName reports the MCP set serving name in process, if any.
@@ -394,7 +406,7 @@ func (m *agentMCPTools) Owns(name string) bool {
 	if m == nil {
 		return false
 	}
-	return m.spaceTools[name] != nil || m.setTools[name] != "" || m.clientTools[name] != nil || m.features.Owns(name)
+	return m.spaceTools[name] != nil || m.setTools[name] != "" || m.clientTools[name] != nil || m.features.Owns(name) || m.ownsDeveloper(name)
 }
 
 // Call dispatches an owned tool by its exposed name. MCP-set tools are bounded by timeout (zero
@@ -424,6 +436,10 @@ func (m *agentMCPTools) Call(ctx context.Context, name string, args map[string]a
 	}
 	if m.features.Owns(name) {
 		return m.features.Call(ctx, name, args)
+	}
+	// dev_* tools carry their own timeouts (a clone or a build may run long).
+	if m.ownsDeveloper(name) {
+		return m.developer.Call(ctx, name, args)
 	}
 	return "", fmt.Errorf("unknown tool %q", name)
 }

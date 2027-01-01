@@ -5433,6 +5433,25 @@ selection still discover the person's attached spaces. Tests:
 `TestChannelDeveloperSpaces`, `TestSpaceMCPOwnership`,
 `TestAgentCallSpaceMCPWiring`, `TestDeveloperSpaceMCPServers`.
 
+**Agents outside channels** (`agent-developer-tools.go`). With
+`AgentConfig.DeveloperRuns` next to `DeveloperTools`, an agent gets the dev_*
+tools in Sessions, organization tasks and workflow `agent_call` too, in the
+default space of the account the run executes as. The account's own personal
+agent follows Chats' auto mode; a shared agent asks for every command, since
+somebody else wrote it. Sessions asks with its confirmation dialog, runs nobody
+watches refuse. Bots, webhooks, gateway MCP, MCP sign-ins and the agent gateway
+never get the tools; schedules do. They stay out of MCP code mode. Regressions:
+`agent-developer-tools_test.go`.
+
+**Skills of space MCP servers** (`developer-mcp-features.go`): the selected
+servers' instructions, resources and MCP skills reach every agent loop through
+`addSpaceFeatures`; each request is admitted again by `withDeveloperMCPClient`.
+Shared publications expose tools only. Workflow `agent_call` gets MCP resource
+and skill tools (of sets, URLs and spaces) plus dev_* through
+`Dependencies.AgentExtras`, one connection set per run so a loaded skill stays
+held. Chats does not offer space skills yet. Regression:
+`TestSpaceMCPSkillsReachAgents`, `TestWorkflowAgentExtrasLoadSkills`.
+
 **MCP servers inside a space** (`config.mcp_servers`, `developer-mcp.go`,
 UI: MCP → My MCPs → Developer Space MCPs). A server is
 `stdio` (AT starts `command args…` in the space through `sh -c 'PATH… exec

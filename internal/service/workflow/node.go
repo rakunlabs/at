@@ -309,6 +309,7 @@ type Dependencies struct {
 	MCPSetToolLister MCPSetToolListerFunc
 	MCPSetToolCaller MCPSetToolCallerFunc
 	SpaceMCPTools    SpaceMCPToolsFunc
+	AgentExtras      AgentExtrasFunc
 
 	// ChannelPoster posts in team channels (channel_post nodes).
 	ChannelPoster ChannelPosterFunc
@@ -452,6 +453,23 @@ type SkillLookup func(nameOrID string) (*service.Skill, error)
 type MCPSetToolListerFunc func(context.Context, string) ([]service.Tool, error)
 
 type SpaceMCPToolsFunc func(context.Context, []string) *service.CodeModeToolset
+
+// AgentExtrasRequest names the MCP sources of one agent_call run. Agent is nil
+// for a node without a stored agent.
+type AgentExtrasRequest struct {
+	Agent                      *service.Agent
+	MCPSets, MCPURLs, SpaceMCP []string
+}
+
+// AgentExtras are MCP resource and skill tools plus the agent's Developer
+// Space tools, with the prompt that explains them. Close ends its clients.
+type AgentExtras struct {
+	Toolset service.CodeModeToolset
+	Prompt  string
+	Close   func()
+}
+
+type AgentExtrasFunc func(context.Context, AgentExtrasRequest) *AgentExtras
 
 type MCPSetToolCallerFunc func(context.Context, string, string, map[string]any) (string, error)
 

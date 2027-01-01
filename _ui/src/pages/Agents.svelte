@@ -108,6 +108,7 @@
   let followChannelSpaces = $state(false);
   let formMCPCodeMode = $state(false);
   let formDeveloperTools = $state(false);
+  let formDeveloperRuns = $state(false);
   let formWorkflows = $state<string[]>([]);
   let formBuiltinTools = $state<string[]>([]);
   let formSubagents = $state<string[]>([]);
@@ -185,6 +186,7 @@
         developer_mcp: agent.config.developer_mcp,
         mcp_code_mode: agent.config.mcp_code_mode,
         developer_tools: agent.config.developer_tools,
+        developer_runs: agent.config.developer_runs,
         workflows: agent.config.workflows || [],
         builtin_tools: agent.config.builtin_tools || [],
         subagents: agent.config.subagents || [],
@@ -228,6 +230,7 @@
       followChannelSpaces = cfg.developer_tools === true && cfg.developer_mcp == null;
       formMCPCodeMode = cfg.mcp_code_mode === true;
       formDeveloperTools = cfg.developer_tools === true;
+      formDeveloperRuns = cfg.developer_runs === true;
       formWorkflows = cfg.workflows || [];
       formConnections = cfg.connections || {};
       formBuiltinTools = cfg.builtin_tools || [];
@@ -398,6 +401,7 @@
     followChannelSpaces = false;
     formMCPCodeMode = false;
     formDeveloperTools = false;
+    formDeveloperRuns = false;
     formWorkflows = [];
     formBuiltinTools = [];
     formSubagents = [];
@@ -440,6 +444,7 @@
     followChannelSpaces = agent.config.developer_tools === true && agent.config.developer_mcp == null;
     formMCPCodeMode = agent.config.mcp_code_mode === true;
     formDeveloperTools = agent.config.developer_tools === true;
+    formDeveloperRuns = agent.config.developer_runs === true;
     formWorkflows = [...(agent.config.workflows || [])];
     formBuiltinTools = [...(agent.config.builtin_tools || [])];
     formSubagents = [...(agent.config.subagents || [])];
@@ -501,6 +506,7 @@
           developer_mcp: formSpaceMCP.length || (formDeveloperTools && !followChannelSpaces) ? formSpaceMCP : undefined,
           mcp_code_mode: formMCPCodeMode || undefined,
           developer_tools: formDeveloperTools || undefined,
+          developer_runs: (formDeveloperTools && formDeveloperRuns) || undefined,
           workflows: formWorkflows,
           builtin_tools: formBuiltinTools,
           subagents: formSubagents,
@@ -1006,6 +1012,12 @@
                 <input type="checkbox" bind:checked={formDeveloperTools} class="mt-0.5 text-accent focus:ring-accent/20 bg-dark-elevated border-dark-border-subtle" />
                 <span>Developer Space tools in channels <span class="text-dark-text-muted">— when mentioned in a channel, the agent can clone, read, edit and commit in the Developer Space of the person who asked, with their Git keys. Every shell command shows that person an approval card; pushing stays with them.</span></span>
               </label>
+              {#if formDeveloperTools}
+                <label class="mt-2 flex items-start gap-2 text-xs text-dark-text-secondary">
+                  <input type="checkbox" bind:checked={formDeveloperRuns} class="mt-0.5 text-accent focus:ring-accent/20 bg-dark-elevated border-dark-border-subtle" />
+                  <span>Also in Sessions, organization tasks and workflows <span class="text-dark-text-muted">— in the default Developer Space of the person the run acts for. A personal agent runs ordinary commands without asking and asks for risky ones; a shared agent asks for every command. Runs nobody is watching refuse commands that need approval.</span></span>
+                </label>
+              {/if}
               {#if formDeveloperTools && !formSpaceMCP.length}
                 <label class="mt-2 flex items-start gap-2 text-xs text-dark-text-secondary">
                   <input type="checkbox" bind:checked={followChannelSpaces} />

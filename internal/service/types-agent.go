@@ -133,6 +133,10 @@ type AgentConfig struct {
 	// channel. They run in the Developer Space of the person whose message
 	// started the run, and every shell command asks that person first.
 	DeveloperTools bool `json:"developer_tools,omitempty"`
+	// DeveloperRuns offers those tools in Sessions, organization tasks and
+	// workflows too. A personal agent then runs ordinary commands without
+	// asking its owner; bots and outside callers never get the tools.
+	DeveloperRuns bool `json:"developer_runs,omitempty"`
 	// Workflows lists workflow NAMES exposed to the agent as callable tools.
 	// Each workflow becomes one tool named `workflow_<name>` in the agentic
 	// loop. Agents can also reach workflows indirectly via MCP sets; this

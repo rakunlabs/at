@@ -626,6 +626,11 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 		spaceRefs = d.mcp
 	}
 	mcpTools.addSpaceTools(ctx, spaceRefs)
+	if spaceRefs == nil && channelDeveloperFromContext(ctx) != nil && agent.Config.DeveloperTools {
+		mcpTools.addSpaceFeatures(ctx, nil)
+	}
+	mcpTools.addDeveloperTools(ctx, agent)
+	allTools = append(allTools, mcpTools.DeveloperTools()...)
 	// In MCP code mode the MCP tools stay out of the tool list; the model
 	// reaches them through code_execute (added with the built-ins below).
 	mcpCodeMode := false
@@ -1406,7 +1411,7 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 					toolResults = append(toolResults, block)
 					continue
 				}
-			} else if slices.Contains(agent.Config.ConfirmationRequiredTools, tc.Name) {
+			} else if slices.Contains(agent.Config.ConfirmationRequiredTools, tc.Name) || (!transient && mcpTools.developerNeedsApproval(tc.Name, tc.Arguments)) {
 				// Serialize arguments for the UI.
 				argsJSON, _ := json.Marshal(tc.Arguments)
 
@@ -1457,6 +1462,7 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 				}
 			}
 
+			approvedDeveloper := !transient && mcpTools.ownsDeveloper(tc.Name)
 			callEvent := AgenticEvent{Type: "tool_call", ToolName: tc.Name, ToolID: tc.ID}
 			if transient {
 				// Watchers of a subagent see what each call was asked to do.
@@ -1514,7 +1520,12 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 					result, callErr = mcpTools.Call(ctx, tc.Name, tc.Arguments, toolTimeout)
 				}
 			} else if mcpTools.Owns(tc.Name) {
-				result, callErr = mcpTools.Call(ctx, tc.Name, tc.Arguments, toolTimeout)
+				callCtx := ctx
+				if approvedDeveloper {
+					// A risky command got here only past the confirmation above.
+					callCtx = contextWithDeveloperApproval(ctx)
+				}
+				result, callErr = mcpTools.Call(callCtx, tc.Name, tc.Arguments, toolTimeout)
 			} else if hi, ok := toolHandlers[tc.Name]; ok {
 				if err := workflow.AuthorizeToolHandler(ctx, tc.Name, hi.handlerType, "", hi.handler); err != nil {
 					_, block := agentloop.ToolResult(resultGovernor, loopRunID, tc, "Error: execution authority denied")

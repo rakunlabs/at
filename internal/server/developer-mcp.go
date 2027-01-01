@@ -535,12 +535,30 @@ func (s *Server) callDeveloperMCPTool(ctx context.Context, name string, args map
 		return s.callSharedSpaceTool(ctx, name, args)
 	}
 	tag, serverName := developerMCPRoute(name)
+	var out string
+	err := s.withDeveloperMCPClient(ctx, tag, serverName, func(callCtx context.Context, entry *developerMCPEntry) error {
+		for _, tool := range entry.tools {
+			if developerMCPToolNameIn(tag, serverName, tool.Name) == name {
+				var err error
+				out, err = entry.client.CallTool(callCtx, tool.Name, args)
+				return err
+			}
+		}
+		return fmt.Errorf("MCP server %q has no tool behind %q; it may have changed, ask the user to refresh the tools", serverName, name)
+	})
+	return out, err
+}
+
+// withDeveloperMCPClient runs fn with the live client of one selected server.
+// The space, its owner and the selection are admitted again on every call.
+// tag names an attached space; "" is the context's own space.
+func (s *Server) withDeveloperMCPClient(ctx context.Context, tag, serverName string, fn func(context.Context, *developerMCPEntry) error) error {
 	ctx = developerMCPContext(ctx)
 	if tag != "" {
 		// A server of an attached space: find which one carries the tag.
 		attached, _, err := s.developerAttachedSpaces(ctx)
 		if err != nil {
-			return "", err
+			return err
 		}
 		found := false
 		for _, space := range attached[1:] {
@@ -550,18 +568,18 @@ func (s *Server) callDeveloperMCPTool(ctx context.Context, name string, args map
 			}
 		}
 		if !found {
-			return "", fmt.Errorf("the Developer Space behind %q is no longer attached to this conversation", name)
+			return fmt.Errorf("the Developer Space behind MCP server %q is no longer attached to this conversation", serverName)
 		}
 	}
 	h, ctx, err := s.openDeveloperRuntime(ctx, false)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if h.space.IsMachine() && (s.developerMachines == nil || !s.developerMachines.Online(h.space.MachineID)) {
-		return "", fmt.Errorf("the computer behind the Developer Space %q is offline", h.space.Name)
+		return fmt.Errorf("the computer behind the Developer Space %q is offline", h.space.Name)
 	}
 	if !h.space.IsMachine() && h.space.Status != service.DeveloperSpaceReady {
-		return "", errors.New("the Developer Space is not running; ask the user to start it")
+		return errors.New("the Developer Space is not running; ask the user to start it")
 	}
 	for _, m := range selectedDeveloperServers(ctx, h.space) {
 		if m.Name != serverName {
@@ -570,27 +588,21 @@ func (s *Server) callDeveloperMCPTool(ctx context.Context, name string, args map
 		key := developerMCPKey(h.space, m.Name)
 		entry, err := s.developerMCP.get(ctx, key, developerMCPDefinition(m), s.startDeveloperMCP(h, m))
 		if err != nil {
-			return "", fmt.Errorf("MCP server %q: %w", m.Name, err)
+			return fmt.Errorf("MCP server %q: %w", m.Name, err)
 		}
-		for _, tool := range entry.tools {
-			if developerMCPToolNameIn(tag, m.Name, tool.Name) != name {
-				continue
-			}
-			s.developerMCP.mark(entry, 1)
-			defer s.developerMCP.mark(entry, -1)
-			callCtx, cancel := context.WithTimeout(ctx, developerMCPCallTime)
-			defer cancel()
-			out, err := entry.client.CallTool(callCtx, tool.Name, args)
-			if err != nil && (callCtx.Err() != nil || !developerMCPAlive(entry.client)) {
-				// The process ended (or was ended to stop a hung call);
-				// the next call starts a fresh one.
-				s.developerMCP.drop(key, entry)
-			}
-			return out, err
+		s.developerMCP.mark(entry, 1)
+		defer s.developerMCP.mark(entry, -1)
+		callCtx, cancel := context.WithTimeout(ctx, developerMCPCallTime)
+		defer cancel()
+		err = fn(callCtx, entry)
+		if err != nil && (callCtx.Err() != nil || !developerMCPAlive(entry.client)) {
+			// The process ended (or was ended to stop a hung call);
+			// the next call starts a fresh one.
+			s.developerMCP.drop(key, entry)
 		}
-		return "", fmt.Errorf("MCP server %q has no tool behind %q; it may have changed, ask the user to refresh the tools", m.Name, name)
+		return err
 	}
-	return "", fmt.Errorf("no MCP server %q in this Developer Space; its servers may have changed", serverName)
+	return fmt.Errorf("no MCP server %q in this Developer Space; its servers may have changed", serverName)
 }
 
 // machineWindows reports whether a machine space runs on Windows.

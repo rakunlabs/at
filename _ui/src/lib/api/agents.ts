@@ -31,6 +31,8 @@ export interface AgentConfig {
   mcp_code_mode?: boolean;
   /** Offer the dev_* Developer Space tools when the agent answers in a channel. */
   developer_tools?: boolean;
+  /** Offer them in Sessions, organization tasks and workflows too. */
+  developer_runs?: boolean;
   mcp_urls: string[];
   /** Workflow NAMES exposed to the agent as callable wf_<name> tools. */
   workflows?: string[];
