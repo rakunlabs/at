@@ -119,7 +119,12 @@ func (r *taskWorkRun) run(ctx context.Context) {
 	bg := context.WithoutCancel(ctx)
 	done := make(chan struct{})
 	go r.hold(bg, done)
-	ctx = contextWithUsageMeter(withUserUsage(ctx, "tasks"), func(_ context.Context, _ service.Usage, cents float64, priced bool) {
+	// What a part spends counts for its main task too.
+	outer, _ := ctx.Value(usageMeterKey{}).(usageMeter)
+	ctx = contextWithUsageMeter(withUserUsage(ctx, "tasks"), func(ctx context.Context, usage service.Usage, cents float64, priced bool) {
+		if outer != nil {
+			outer(ctx, usage, cents, priced)
+		}
 		r.mu.Lock()
 		if priced {
 			r.cost += cents
@@ -144,6 +149,7 @@ func (r *taskWorkRun) run(ctx context.Context) {
 		return
 	case errors.Is(cause, errTaskWorkStopped):
 		w.Status, w.WaitingFor, w.Message = service.TaskWorkCancelled, "", "Stopped."
+		r.s.stopParts(bg, r.store, w.Parts)
 	case errors.Is(cause, errTaskWorkBudget):
 		r.wait(service.TaskWaitProblem, string(errTaskWorkBudget))
 	case cause != nil:
@@ -275,7 +281,11 @@ func (r *taskWorkRun) execute(ctx context.Context) error {
 		case service.TaskStagePlan:
 			err = r.plan(ctx)
 		case service.TaskStageProduce:
-			err = r.produce(ctx)
+			if w.PartsOpen() {
+				err = r.runParts(ctx)
+			} else {
+				err = r.produce(ctx)
+			}
 		case service.TaskStageCheck:
 			err = r.check(ctx)
 		case service.TaskStageVerify:
@@ -413,7 +423,7 @@ func (r *taskWorkRun) brief() string {
 	w := r.work
 	text := "# Task\n" + w.Brief
 	if w.Spec.Kind == service.TaskKindSoftware {
-		text += fmt.Sprintf("\n\nThe work happens in the Git worktree %q of your Developer Space, on branch %q, which started from %q. Your dev_* tools already address it; do not switch branches, merge or push.", w.Deliverable.Worktree, w.Deliverable.Branch, w.Deliverable.Base)
+		text += fmt.Sprintf("\n\nThe work happens in the Git worktree %q of your Developer Space, on branch %q, which started from %q. Your dev_* tools already address it; do not switch branches or push, and merge only when you are told to resolve a conflict.", w.Deliverable.Worktree, w.Deliverable.Branch, w.Deliverable.Base)
 	}
 	if r.principles != "" {
 		text += "\n\n# How this team works\nFollow these unless the task says otherwise.\n" + r.principles
@@ -444,22 +454,29 @@ func (r *taskWorkRun) plan(ctx context.Context) error {
 # Your job now
 Plan this task; do not do it and change nothing. Look at what exists first. Ask a question only when a wrong assumption would waste the work and you cannot find the answer yourself.
 Answer with one JSON object and nothing else:
-{"size":"small or large","questions":["only if you cannot go on without the owner"],"plan":"the steps in Markdown; one or two sentences for a small task","criteria":["observable acceptance criteria that are missing above, each checkable by somebody who did not do the work"]}`
+{"size":"small or large","questions":["only if you cannot go on without the owner"],"plan":"the steps in Markdown; one or two sentences for a small task","criteria":["observable acceptance criteria that are missing above, each checkable by somebody who did not do the work"]`
+	if !w.Spec.KeepWhole {
+		prompt += fmt.Sprintf(`,"parts":[{"title":"...","description":"everything its agent needs to know, since it sees only this","criteria":["..."],"after":[1]}]}
+"parts" splits a large task into 2 to %d pieces that different agents do and that are checked one by one. Leave it out unless the pieces are clearly separate and each is worth a run of its own: splitting costs time and money. List them in the order they can be done. "after" holds the numbers of earlier parts a part builds on; parts that do not wait for each other run at the same time, so they must not change the same things. Each part must leave everything working.`, service.TaskWorkMaxParts)
+	} else {
+		prompt += "}"
+	}
 	var out struct {
-		Size      string   `json:"size"`
-		Questions []string `json:"questions"`
-		Plan      string   `json:"plan"`
-		Criteria  []string `json:"criteria"`
+		Size      string                 `json:"size"`
+		Questions []string               `json:"questions"`
+		Plan      string                 `json:"plan"`
+		Criteria  []string               `json:"criteria"`
+		Parts     []service.TaskWorkPart `json:"parts"`
 	}
 	if _, err := r.agent(ctx, agentID, prompt, true, true, nil, func(text string) error {
-		out.Questions, out.Criteria, out.Plan = nil, nil, ""
+		out.Questions, out.Criteria, out.Plan, out.Parts = nil, nil, "", nil
 		if err := parseTaskJSON(text, &out); err != nil {
 			return err
 		}
 		if out.Plan == "" && len(out.Questions) == 0 {
 			return errors.New("neither a plan nor a question")
 		}
-		return nil
+		return checkTaskParts(out.Parts)
 	}); err != nil {
 		return err
 	}
@@ -480,7 +497,16 @@ Answer with one JSON object and nothing else:
 	}
 	w.Feedback = ""
 	w.Stage = service.TaskStageProduce
+	w.Parts, w.PartsDone = nil, false
+	if !w.Spec.KeepWhole {
+		w.Parts = cleanTaskParts(out.Parts)
+	}
 	r.endStage("passed", out.Size+" task", nil)
+	if len(w.Parts) > 0 {
+		// Every part is a run of its own, so the owner always sees the split.
+		r.wait(service.TaskWaitPlan, fmt.Sprintf("The task is large and would be done in %d parts. Approve the plan to start them.", len(w.Parts)))
+		return nil
+	}
 	if w.Spec.ApprovePlan && out.Size != "small" {
 		r.wait(service.TaskWaitPlan, "The plan is ready for you to approve.")
 	}
@@ -719,6 +745,10 @@ func (r *taskWorkRun) approve(ctx context.Context) error {
 		w.Feedback, w.Retries, w.Stage = strings.Join(notes, "\n"), 0, service.TaskStageProduce
 		return nil
 	}
+	if w.Parent != nil {
+		w.Stage = service.TaskStageDeliver
+		return nil
+	}
 	r.wait(service.TaskWaitApproval, "The result passed its checks and is ready for you.")
 	return nil
 }
@@ -731,12 +761,22 @@ func (r *taskWorkRun) deliver(ctx context.Context) error {
 	var summary string
 	var evidence []service.TaskEvidence
 	var err error
-	if w.Spec.Kind == service.TaskKindSoftware {
+	switch {
+	case w.Spec.Kind == service.TaskKindSoftware:
 		summary, evidence, err = r.merge(ctx)
-	} else {
+	case w.Parent != nil:
+		summary, err = r.handOverPart(ctx)
+	default:
 		summary, err = r.deliverFiles(ctx)
 	}
 	if err != nil {
+		var flaw taskFlaw
+		if errors.As(err, &flaw) {
+			r.endStage("failed", string(flaw), evidence)
+			if w.Parent != nil {
+				return r.sendBack(string(flaw))
+			}
+		}
 		var problem taskProblem
 		if errors.As(err, &problem) {
 			r.endStage("failed", string(problem), evidence)
@@ -764,6 +804,9 @@ func (r *taskWorkRun) proposeLessons(ctx context.Context) {
 	name := "Work/" + w.Spec.Kind
 	if w.Spec.Project != "" {
 		name = "Projects/" + w.Spec.Project
+		if w.Parent != nil {
+			name = "Projects/" + w.Parent.Project
+		}
 	}
 	c := memoryChange{Action: memoryActionAppend, Note: name, Content: "- " + strings.Join(w.Lessons, "\n- "), Reason: "Learned while verifying a task."}
 	if c.normalize() != nil || memoryHoldsSecret(c.Content) {
@@ -842,6 +885,13 @@ func (s *Server) resumeTaskWork(ctx context.Context, store service.TaskWorkStore
 		}
 		if work == nil {
 			return
+		}
+		if work.Parent != nil {
+			work.Status, work.Message = service.TaskWorkCancelled, "The main task of this part was deleted."
+			if err := store.SaveTaskWork(ctx, work); err != nil {
+				slog.Warn("task work: save", "task_id", work.TaskID, "error", err)
+			}
+			continue
 		}
 		runCtx, err := s.resumePersonContext(ctx, work.ProvenanceRunID, work.OwnerUserID, "task")
 		if err == nil {

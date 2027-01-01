@@ -5,7 +5,7 @@
   import { actOnTaskWork, getTaskWork, taskWorkFileURL, type TaskWorkAction } from '@/lib/api/task-work';
   import { workspaceTransport } from '@/lib/api/transport';
   import { formatSize } from '@/lib/helper/developer-space';
-  import { approveLabel, diffLineClass, formatCents, STAGE_LABELS, workActions, workLine, type TaskWork } from '@/lib/helper/task-work';
+  import { approveLabel, diffLineClass, formatCents, partLine, STAGE_LABELS, workActions, workLine, type TaskWork } from '@/lib/helper/task-work';
   import { addToast } from '@/lib/store/toast.svelte';
   import TaskStageLine from './TaskStageLine.svelte';
   import TaskWorkForm from './TaskWorkForm.svelte';
@@ -103,7 +103,7 @@
     <p class="p-4 text-xs text-oc-red" role="alert">{failed}</p>
   {:else if !loaded}
     <p class="p-4 text-xs text-dark-text-muted">Loading…</p>
-  {:else if !work || editing || (work.status === 'draft' && work.mine)}
+  {:else if !work || editing || (work.status === 'draft' && work.mine && !work.parent)}
     {#if !work}<p class="px-4 pt-4 text-xs text-dark-text-secondary">Have agents do this task: one plans and does it, AT runs the checks, another verifies the result, and you approve it.</p>{/if}
     {#key taskId}
       <TaskWorkForm {taskId} {work} {agents} {defaultAgent} onsaved={w => { adopt(w); editing = false; }} onstart={() => act('start')} oncancel={editing ? () => { editing = false; } : undefined} />
@@ -111,6 +111,7 @@
   {:else}
     <div class="space-y-4 p-4">
       <TaskStageLine {work} />
+      {#if work.parent}<p class="text-xs text-dark-text-muted">Part {work.parent.part} of <a href={`#/tasks/${work.parent.task_id}`} class="text-accent hover:underline">{work.parent.title}</a>, which runs it and takes its result.</p>{/if}
 
       {#if work.message && work.status === 'waiting'}
         <div class={['border-l-2 pl-3', work.waiting_for === 'problem' ? 'border-oc-red' : 'border-oc-peach']}><Markdown source={work.message} safe class="text-sm text-dark-text [overflow-wrap:anywhere]" /></div>
@@ -124,6 +125,24 @@
             <ul class="list-disc space-y-1 pl-5 text-sm text-dark-text-secondary">{#each work.criteria || [] as c, i (i)}<li>{c}</li>{/each}</ul>
           </div>
         </details>
+      {/if}
+
+      {#if work.parts?.length}
+        <div>
+          <h3 class="text-xs font-medium text-dark-text">Parts</h3>
+          <ol class="mt-2 divide-y divide-dark-border-subtle border border-dark-border text-xs">
+            {#each work.parts as part, i (i)}
+              <li class="px-3 py-2">
+                <div class="flex items-baseline gap-2">
+                  <span class="text-dark-text-muted">{i + 1}</span>
+                  {#if part.task_id}<a href={`#/tasks/${part.task_id}`} class="min-w-0 flex-1 text-accent hover:underline">{part.title}</a>{:else}<span class="min-w-0 flex-1 text-dark-text">{part.title}</span>{/if}
+                  <span class={['shrink-0', part.status === 'done' ? 'text-oc-green' : part.status === 'running' || part.status === 'waiting' ? 'text-oc-peach' : 'text-dark-text-muted']}>{partLine(part, work.parts)}</span>
+                </div>
+                {#if work.waiting_for === 'plan'}<Markdown source={part.description} safe class="mt-1 pl-4 text-xs text-dark-text-secondary [overflow-wrap:anywhere]" />{/if}
+              </li>
+            {/each}
+          </ol>
+        </div>
       {/if}
 
       {#if d?.version}

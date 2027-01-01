@@ -3114,6 +3114,19 @@ shows the work panel only without an organization.
   Personal notes are not, because others read the result.
 - **Verifier**: problems send the work back, `remarks` are only shown to the
   owner. Large results are also questioned on fit and need (`verifyLenses`).
+- **Parts** (`task-work-parts.go`): the planner may split a large task into 2–8
+  parts (unless `keep_whole`), each waiting only for earlier ones (`after`).
+  The owner always approves the split. Parts are sub-tasks with their own
+  `task_work` (`data.parent`), run **by the main task's run** during its
+  produce stage, at most 3 at a time; nothing else may launch them, and the
+  sweeper leaves them alone unless the main task was deleted. Software parts
+  branch from and merge into the main task's branch, so the project changes
+  only with the one final approval; a conflict goes back to the part's agent.
+  Other parts hand their files to `tasks/<main>/work/.parts/<n>` and the
+  producer puts them together. Checks and verification then run on the whole.
+  Hidden scenarios and the budget stay with the main task (parts count toward
+  it). Stopping the main task stops its parts; deciding on a stuck part
+  continues it (`actOnPart`).
 - **Budget** (`budget_cents`) counts priced calls only; unpriced ones are
   reported, never shown as free.
 - **Lessons** of the verifier become a private memory proposal.

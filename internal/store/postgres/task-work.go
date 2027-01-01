@@ -323,8 +323,9 @@ func (p *Postgres) ReleaseTaskWork(ctx context.Context, taskID, runID string) er
 }
 
 func (p *Postgres) ClaimStaleTaskWork(ctx context.Context, runID string) (*service.TaskWork, error) {
-	stale := p.goqu.From(p.tableTaskWork()).Select("task_id").Where(
+	stale := p.goqu.From(p.tableTaskWork().As("w")).Select("task_id").Where(
 		goqu.C("status").Eq(service.TaskWorkRunning),
+		goqu.L("NOT EXISTS (SELECT 1 FROM ? main WHERE main.task_id = ?)", p.tableTaskWork(), goqu.L("w.data->'parent'->>'task_id'")),
 		goqu.Or(goqu.C("heartbeat_at").IsNull(), goqu.L("heartbeat_at < clock_timestamp() - make_interval(secs => ?)", service.TaskWorkStaleAfter.Seconds())),
 	).Limit(1).ForUpdate(exp.SkipLocked)
 	var row taskWorkRow

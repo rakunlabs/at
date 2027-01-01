@@ -35,6 +35,7 @@
   let producer = $state(first.producer_agent_id || untrack(() => defaultAgent));
   let verifier = $state(first.verifier_agent_id || '');
   let approvePlan = $state(first.approve_plan ?? true);
+  let split = $state(!first.keep_whole);
   let budget = $state((first.budget_cents || 0) / 100);
   let saving = $state(false);
 
@@ -71,7 +72,7 @@
         kind, criteria: lines(criteria), scenarios: lines(scenarios), checks: lines(checks),
         space, project: project.trim(), base_branch: baseBranch.trim(),
         planner_agent_id: planner, producer_agent_id: producer, verifier_agent_id: verifier,
-        approve_plan: approvePlan, budget_cents: Math.round((Number(budget) || 0) * 100),
+        approve_plan: approvePlan, keep_whole: !split, budget_cents: Math.round((Number(budget) || 0) * 100),
       });
       onsaved(saved);
       if (start) onstart?.(saved);
@@ -167,6 +168,7 @@
           <input id="work-budget" type="number" min="0" step="0.5" bind:value={budget} class={field} />
         </div>
         <label class="flex items-center gap-2 py-2 text-xs text-dark-text-secondary"><input type="checkbox" bind:checked={approvePlan} /> Show me the plan of a large task first</label>
+        <label class="flex items-center gap-2 py-2 text-xs text-dark-text-secondary"><input type="checkbox" bind:checked={split} /> A large task may be split into parts (you approve the split)</label>
       </div>
     </div>
   </details>

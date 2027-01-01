@@ -5,7 +5,7 @@ import ts from 'typescript';
 
 const source = await readFile(new URL('../src/lib/helper/task-work.ts', import.meta.url), 'utf8');
 const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
-const { stageStates, workLine, workActions, approveLabel, workGroups, formatCents, lines } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+const { stageStates, workLine, workActions, approveLabel, workGroups, formatCents, lines, partLine } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 
 const work = over => ({ task_id: 't', title: 'T', mine: true, status: 'waiting', waiting_for: 'approval', stage: 'approve', spec: { kind: 'software' }, deliverable: { version: 'v' }, notes: [], stages: [], ...over });
 
@@ -42,4 +42,13 @@ test('unpriced calls are not shown as free', () => {
   assert.equal(formatCents(250), '$2.50');
   assert.equal(formatCents(0, 2), '$0.00 + 2 unpriced calls');
   assert.deepEqual(lines(' a \n\n b'), ['a', 'b']);
+});
+
+test('parts say what they wait for, and only a stuck one enters the queue', () => {
+  const parts = [{ title: 'a', status: 'done' }, { title: 'b', status: 'running' }, { title: 'c', status: 'draft', after: [1, 2] }, { title: 'd', after: null }];
+  assert.deepEqual(parts.map(p => partLine(p, parts)), ['done', 'running', 'after part 2', 'not started']);
+  const parent = { task_id: 't', title: 'T', part: 1 };
+  assert.deepEqual(workGroups([work({ status: 'running', parent }), work({ task_id: 'p', waiting_for: 'problem', parent })]).map(g => g.items.map(i => i.task_id)), [['p']]);
+  assert.ok(!workActions(work({ status: 'draft', parent })).start);
+  assert.equal(approveLabel(work({ waiting_for: 'plan', parts })), 'Approve and start 4 parts');
 });

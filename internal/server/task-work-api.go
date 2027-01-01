@@ -129,7 +129,7 @@ func (s *Server) SaveTaskWorkAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		old := work.Spec
 		if old.Kind != spec.Kind || old.Space != spec.Space || old.Project != spec.Project || old.BaseBranch != spec.BaseBranch {
-			if work.Status == service.TaskWorkWaiting {
+			if work.Status == service.TaskWorkWaiting || work.Parent != nil {
 				return service.TaskWorkConflict("The kind of work and its project cannot change once it has started.")
 			}
 			// The earlier result belongs to another project.
@@ -185,13 +185,17 @@ func (s *Server) TaskWorkActionAPI(w http.ResponseWriter, r *http.Request) {
 	case "stop":
 		err = store.StopTaskWork(r.Context(), id)
 		if errors.Is(err, service.ErrTaskWorkLost) {
-			_, err = store.ChangeTaskWork(r.Context(), id, false, func(work *service.TaskWork) error {
+			var stopped *service.TaskWork
+			stopped, err = store.ChangeTaskWork(r.Context(), id, false, func(work *service.TaskWork) error {
 				if work.Status != service.TaskWorkWaiting {
 					return service.TaskWorkConflict("Nothing is running.")
 				}
 				work.Status, work.WaitingFor, work.Message = service.TaskWorkCancelled, "", "Stopped."
 				return nil
 			})
+			if err == nil {
+				s.stopParts(r.Context(), store, stopped.Parts)
+			}
 		}
 	case "start", "approve", "reject", "continue":
 		err = s.runTaskWorkAction(r.Context(), store, id, req)
@@ -207,6 +211,32 @@ func (s *Server) TaskWorkActionAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runTaskWorkAction(ctx context.Context, store service.TaskWorkStorer, id string, req taskWorkActionRequest) error {
+	before, err := store.GetTaskWork(ctx, id)
+	if err != nil {
+		return err
+	}
+	if before.Parent != nil {
+		return s.actOnPart(ctx, store, before, req)
+	}
+	if before.PartsOpen() && before.OwnerUserID == taskWorkCaller(ctx) {
+		switch {
+		case req.Action == "reject" && before.Status == service.TaskWorkWaiting && req.Text != "":
+			s.stopParts(ctx, store, before.Parts)
+		case req.Action == "continue" && before.Status == service.TaskWorkWaiting, req.Action == "start" && before.Status == service.TaskWorkCancelled:
+			s.queueStuckParts(ctx, store, before.Parts, req.Text)
+			req.Text = ""
+		}
+	}
+	return s.startTaskWork(ctx, store, id, req)
+}
+
+func taskWorkCaller(ctx context.Context) string {
+	a, _ := service.AccessPrincipalFromContext(ctx)
+	return a.UserID
+}
+
+// startTaskWork applies the owner's decision and runs the work.
+func (s *Server) startTaskWork(ctx context.Context, store service.TaskWorkStorer, id string, req taskWorkActionRequest) error {
 	bound, err := s.bindRuntimePrincipal(ctx, "task")
 	if err != nil {
 		return service.TaskWorkConflict("You are not allowed to run agents in this workspace.")
@@ -257,8 +287,16 @@ func applyTaskWorkAction(w *service.TaskWork, task *service.Task, req taskWorkAc
 		if w.Status != service.TaskWorkDraft && w.Status != service.TaskWorkCancelled {
 			return service.TaskWorkConflict("The work has already started.")
 		}
+		w.Retries = 0
+		if w.Parent != nil {
+			w.Stage = service.TaskStageProduce
+			return nil
+		}
 		w.Brief = strings.TrimSpace(task.Title + "\n\n" + task.Description)
-		w.Stage, w.Retries, w.Feedback = service.TaskStagePlan, 0, ""
+		if w.PartsOpen() && w.Stage == service.TaskStageProduce && w.Parts[0].TaskID != "" {
+			return nil // go on with the parts that are left
+		}
+		w.Stage, w.Feedback, w.Parts, w.PartsDone = service.TaskStagePlan, "", nil, false
 		return nil
 	}
 	if w.Status != service.TaskWorkWaiting {
@@ -283,6 +321,17 @@ func applyTaskWorkAction(w *service.TaskWork, task *service.Task, req taskWorkAc
 			return service.TaskWorkConflict("Say what should change.")
 		}
 		w.Retries = 0
+		if w.PartsOpen() && w.WaitingFor == service.TaskWaitProblem {
+			// Planned again, around what is already finished.
+			for _, p := range w.Parts {
+				if p.Status == service.TaskWorkDone {
+					w.Feedback += "\n- Already finished and in place: " + p.Title
+				}
+			}
+			addFeedback()
+			w.Stage, w.Parts = service.TaskStagePlan, nil
+			return nil
+		}
 		addFeedback()
 		if w.WaitingFor == service.TaskWaitPlan || w.WaitingFor == service.TaskWaitQuestion {
 			w.Stage = service.TaskStagePlan

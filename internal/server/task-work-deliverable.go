@@ -232,7 +232,7 @@ func (r *taskWorkRun) merge(ctx context.Context) (string, []service.TaskEvidence
 			if files == "" {
 				files = stderr
 			}
-			return "", nil, taskProblem("It conflicts with newer changes on " + d.Base + ":\n" + files + "\nSend it back with a note to have the conflict resolved.")
+			return "", nil, taskFlaw("It conflicts with newer changes on " + d.Base + ":\n" + files + "\nThe branch " + d.Base + " has to be merged into this one and the conflict resolved, keeping what both sides meant.")
 		}
 		if d.Commit, err = r.git(ctx, h, d.Worktree, "rev-parse", "HEAD"); err != nil {
 			return "", nil, err
@@ -244,7 +244,7 @@ func (r *taskWorkRun) merge(ctx context.Context) (string, []service.TaskEvidence
 			return "", nil, err
 		}
 		if failed := failedEvidence(evidence); failed != "" {
-			return "", evidence, taskProblem("Together with the newer changes on " + d.Base + " these checks fail:\n" + failed)
+			return "", evidence, taskFlaw("Together with the newer changes on " + d.Base + " these checks fail:\n" + failed)
 		}
 	}
 	if current, err := r.git(ctx, h, project, "symbolic-ref", "--short", "HEAD"); err == nil && current == d.Base {

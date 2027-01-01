@@ -44,6 +44,7 @@ const (
 
 const (
 	TaskWorkMaxItems = 30
+	TaskWorkMaxParts = 8
 	// TaskWorkRetries is how often failed checks or verification go back to
 	// the producer before a person is asked.
 	TaskWorkRetries = 2
@@ -70,6 +71,8 @@ type TaskWorkSpec struct {
 	VerifierAgentID string `json:"verifier_agent_id"`
 	// ApprovePlan stops after planning a large task.
 	ApprovePlan bool `json:"approve_plan,omitempty"`
+	// KeepWhole never splits the work into parts.
+	KeepWhole bool `json:"keep_whole,omitempty"`
 	// BudgetCents stops the work when the models cost more; 0 = no limit.
 	BudgetCents float64 `json:"budget_cents,omitempty"`
 }
@@ -180,9 +183,32 @@ type TaskDeliverable struct {
 	Folder string `json:"folder,omitempty"`
 }
 
+// TaskWorkPart is one piece of a split task. It runs as a sub-task when the
+// parts in After (1-based, earlier in the list) are done.
+type TaskWorkPart struct {
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Criteria    []string `json:"criteria"`
+	After       []int    `json:"after"`
+	TaskID      string   `json:"task_id,omitempty"`
+	Status      string   `json:"status,omitempty"`
+}
+
+// TaskWorkParent links a part to its main task, whose run does it.
+type TaskWorkParent struct {
+	TaskID string `json:"task_id"`
+	Title  string `json:"title"`
+	Part   int    `json:"part"`
+	// Project is the main task's project; the part works on its worktree.
+	Project string `json:"project,omitempty"`
+}
+
 // TaskWorkData is the stored document.
 type TaskWorkData struct {
-	Spec TaskWorkSpec `json:"spec"`
+	Parent    *TaskWorkParent `json:"parent,omitempty"`
+	Parts     []TaskWorkPart  `json:"parts,omitempty"`
+	PartsDone bool            `json:"parts_done,omitempty"`
+	Spec      TaskWorkSpec    `json:"spec"`
 	// Brief is the task's text when the owner started it, so a later edit by
 	// somebody else does not steer a run that acts as the owner.
 	Brief      string   `json:"brief,omitempty"`
@@ -202,6 +228,9 @@ type TaskWorkData struct {
 	Stages      []TaskWorkStage  `json:"stages,omitempty"`
 	Deliverable *TaskDeliverable `json:"deliverable,omitempty"`
 }
+
+// PartsOpen reports whether the work is split and not yet put together.
+func (d TaskWorkData) PartsOpen() bool { return len(d.Parts) > 0 && !d.PartsDone }
 
 type TaskWork struct {
 	TaskID       string   `json:"task_id"`
@@ -250,6 +279,7 @@ type TaskWorkStorer interface {
 	// HoldTaskWork renews the run and reports whether it should stop.
 	HoldTaskWork(ctx context.Context, taskID, runID, activity string) (stop bool, err error)
 	ReleaseTaskWork(ctx context.Context, taskID, runID string) error
-	// ClaimStaleTaskWork takes one running work whose process is gone.
+	// ClaimStaleTaskWork takes one running work whose process is gone. Parts
+	// are left to their main task unless that was deleted.
 	ClaimStaleTaskWork(ctx context.Context, runID string) (*TaskWork, error)
 }

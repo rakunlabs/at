@@ -15,6 +15,7 @@ export interface TaskWorkSpec {
   producer_agent_id: string;
   verifier_agent_id: string;
   approve_plan?: boolean;
+  keep_whole?: boolean;
   budget_cents?: number;
 }
 
@@ -46,7 +47,13 @@ export interface TaskDeliverable {
   folder?: string;
 }
 
+export interface TaskWorkPart { title: string; description: string; criteria: string[]; after: number[] | null; task_id?: string; status?: TaskWork['status'] }
+
 export interface TaskWork {
+  /** Set on a part: the main task that runs it. */
+  parent?: { task_id: string; title: string; part: number };
+  parts?: TaskWorkPart[];
+  parts_done?: boolean;
   task_id: string;
   title: string;
   owner_user_id: string;
@@ -103,7 +110,7 @@ export function stageStates(work: TaskWork): Record<string, StageState> {
 /** One line on where the work stands. */
 export function workLine(work: TaskWork): string {
   switch (work.status) {
-    case 'draft': return 'Not started';
+    case 'draft': return work.parent ? 'Waits for its turn' : 'Not started';
     case 'done': return 'Done';
     case 'cancelled': return 'Stopped';
     case 'running': {
@@ -130,7 +137,7 @@ export function workActions(work: TaskWork): WorkActions {
   const approval = work.waiting_for === 'approval';
   const problem = work.waiting_for === 'problem';
   return {
-    start: mine && (work.status === 'draft' || work.status === 'cancelled'),
+    start: mine && ((work.status === 'draft' && !work.parent) || work.status === 'cancelled'),
     stop: mine && (work.status === 'running' || work.status === 'waiting'),
     note: mine && work.status === 'running',
     approve: waiting && (work.waiting_for === 'plan' || (result && (approval || (problem && work.stage === 'verify')))),
@@ -141,20 +148,33 @@ export function workActions(work: TaskWork): WorkActions {
 }
 
 export function approveLabel(work: TaskWork): string {
-  if (work.waiting_for === 'plan') return 'Approve plan';
+  if (work.waiting_for === 'plan') return work.parts?.length ? `Approve and start ${work.parts.length} parts` : 'Approve plan';
   const overrule = work.waiting_for === 'problem' ? ' anyway' : '';
   return (work.spec.kind === 'software' ? 'Approve and merge' : 'Approve and deliver') + overrule;
 }
 
 /** The queue, most urgent first. Only the owner can act, so the rest is listed apart. */
 export function workGroups(list: TaskWork[]): { id: string; label: string; items: TaskWork[] }[] {
-  const live = list.filter(w => w.status === 'waiting' || w.status === 'running');
+  // A running part is shown by its main task; one that waits needs its owner.
+  const live = list.filter(w => w.status === 'waiting' || (w.status === 'running' && !w.parent));
   return [
     { id: 'you', label: 'Waiting for you', items: live.filter(w => w.mine && w.status === 'waiting' && w.waiting_for !== 'approval') },
     { id: 'ready', label: 'Ready to approve', items: live.filter(w => w.mine && w.status === 'waiting' && w.waiting_for === 'approval') },
     { id: 'running', label: 'Running', items: live.filter(w => w.status === 'running') },
     { id: 'others', label: 'Waiting for others', items: live.filter(w => !w.mine && w.status === 'waiting') },
   ].filter(g => g.items.length);
+}
+
+/** What a part is doing, and which earlier parts it waits for. */
+export function partLine(part: TaskWorkPart, parts: TaskWorkPart[]): string {
+  switch (part.status) {
+    case 'done': return 'done';
+    case 'running': return 'running';
+    case 'waiting': return 'needs you';
+    case 'cancelled': return 'stopped';
+  }
+  const open = (part.after || []).filter(n => parts[n - 1]?.status !== 'done');
+  return open.length ? `after part ${open.join(', ')}` : 'not started';
 }
 
 export const lines = (text: string): string[] => text.split('\n').map(l => l.trim()).filter(Boolean);

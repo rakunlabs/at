@@ -587,3 +587,228 @@ func TestTaskWorkFromChannel(t *testing.T) {
 		t.Fatalf("thread: %s", thread)
 	}
 }
+
+// partOf names the part a prompt is about, "" for the main task.
+func partOf(messages []service.Message) string {
+	raw, _ := json.Marshal(messages)
+	for _, name := range []string{"Alpha", "Beta", "Gamma"} {
+		if strings.Contains(string(raw), "# Task\\n"+name) {
+			return name
+		}
+	}
+	return ""
+}
+
+const threeParts = `{"size":"large","plan":"Three files","criteria":["all exist"],"parts":[
+	{"title":"Alpha","description":"make alpha","criteria":["alpha.txt exists"]},
+	{"title":"Beta","description":"make beta","criteria":["beta.txt exists"]},
+	{"title":"Gamma","description":"uses both","criteria":["gamma.txt exists"],"after":[1,2]}]}`
+
+func (f *taskFixture) parts(t *testing.T, w *service.TaskWork) []*service.TaskWork {
+	t.Helper()
+	var out []*service.TaskWork
+	for _, p := range w.Parts {
+		var got taskWorkEnvelope
+		f.call(t, "GET", "/api/v1/tasks/"+p.TaskID+"/work", "", 200, &got)
+		out = append(out, &got.Work.TaskWork)
+	}
+	return out
+}
+
+// A large software task is split: independent parts run at the same time, a
+// dependent one starts from their merged result, a conflict between parts goes
+// back to its agent, and one approval merges everything.
+func TestTaskWorkParts(t *testing.T) {
+	f := newTaskFixture(t)
+	git := f.repo(t)
+	var mu sync.Mutex
+	step := map[string]int{}
+	both := make(chan struct{})
+	started := 0
+	gammaSaw, mainBranch := "", ""
+	f.llm.answer = func(stage string, call int, messages []service.Message) *service.LLMResponse {
+		part := partOf(messages)
+		raw, _ := json.Marshal(messages)
+		mu.Lock()
+		defer mu.Unlock()
+		key := part + stage
+		n := step[key]
+		step[key]++
+		switch {
+		case stage == "plan" && call == 0:
+			return say(strings.Replace(threeParts, `[1,2]`, `[3]`, 1)) // waits for itself: asked again
+		case stage == "plan":
+			return say(threeParts)
+		case stage == "verify":
+			if part == "" {
+				return say(`{"results":[{"id":"C1","ok":true,"evidence":"ls"},{"id":"S1","ok":true,"evidence":"ran"}]}`)
+			}
+			return say(`{"results":[{"id":"C1","ok":true,"evidence":"ls"}]}`)
+		case part == "":
+			return say("the main task must not be produced again")
+		case strings.Contains(string(raw), "It conflicts with newer changes") && !strings.Contains(string(raw), "RESOLVED"):
+			return use("dev_bash", map[string]any{"command": "git merge " + mainBranch + " >/dev/null 2>&1; printf 'Alpha Beta' > shared.txt; git add -A; git -c user.name=T -c user.email=t@example.com commit -qm merge; echo RESOLVED"})
+		case n == 0:
+			if part == "Gamma" {
+				return use("dev_bash", map[string]any{"command": "cat alpha.txt beta.txt > gamma.txt; ls"})
+			}
+			started++
+			if started == 2 {
+				close(both)
+			}
+			return use("dev_bash", map[string]any{"command": "printf " + part + " > " + strings.ToLower(part) + ".txt; printf " + part + " > shared.txt"})
+		case part == "Gamma":
+			gammaSaw = string(raw)
+		}
+		return say(part + " done.")
+	}
+	id := f.create(t, map[string]any{"kind": "software", "space": f.space.ID, "project": "app", "scenarios": []string{"SECRET-SCENARIO"}})
+	mainBranch = "task/" + strings.ToLower(id[len(id)-8:])
+	f.act(t, id, taskWorkActionRequest{Action: "start"}, 200)
+	w := f.settle(t, id)
+	if w.WaitingFor != service.TaskWaitPlan || len(w.Parts) != 3 || w.Parts[0].TaskID != "" {
+		t.Fatalf("%s %+v: %s", w.WaitingFor, w.Parts, w.Message)
+	}
+	f.act(t, id, taskWorkActionRequest{Action: "approve"}, 200)
+	w = f.settle(t, id)
+	if w.WaitingFor != service.TaskWaitApproval || !w.PartsDone {
+		for _, part := range f.parts(t, w) {
+			t.Logf("%s %s round %d: %+v", part.Title, part.Status, part.Round, part.Stages)
+		}
+		t.Fatalf("%s: %s %+v", w.WaitingFor, w.Message, w.Parts)
+	}
+	select {
+	case <-both:
+	default:
+		t.Fatal("the independent parts did not both start")
+	}
+	if !strings.Contains(gammaSaw, "Result of part 1") || !strings.Contains(gammaSaw, "Result of part 2") {
+		t.Fatalf("the dependent part did not get the results: %s", gammaSaw)
+	}
+	if strings.Contains(f.llm.seen("produce"), "SECRET-SCENARIO") {
+		t.Fatal("a part was shown the hidden scenario")
+	}
+	for _, want := range []string{"alpha.txt", "beta.txt", "gamma.txt", "AlphaBeta"} {
+		if !strings.Contains(w.Deliverable.Diff, want) {
+			t.Fatalf("%s is missing in the combined result:\n%s", want, w.Deliverable.Diff)
+		}
+	}
+	rounds := 0
+	for _, part := range f.parts(t, w) {
+		if part.Status != service.TaskWorkDone || part.Parent == nil || part.Parent.TaskID != id {
+			t.Fatalf("part: %+v", part)
+		}
+		rounds += part.Round
+	}
+	if rounds != 4 {
+		for _, part := range f.parts(t, w) {
+			t.Logf("%s round %d: %+v", part.Title, part.Round, part.Stages)
+		}
+		t.Fatalf("the conflicting part took %d rounds in all, want 4", rounds)
+	}
+	if got := git("log", "--oneline", "main"); strings.Count(got, "\n") != 0 {
+		t.Fatalf("main moved before approval: %s", got)
+	}
+	f.act(t, id, taskWorkActionRequest{Action: "approve", Version: w.Deliverable.Version}, 200)
+	if w = f.settle(t, id); w.Status != service.TaskWorkDone {
+		t.Fatalf("%s: %s", w.Status, w.Message)
+	}
+	if got := git("show", "main:gamma.txt"); got != "AlphaBeta" {
+		t.Fatalf("merged: %q", got)
+	}
+	if left := git("worktree", "list") + git("branch", "--list", "task/*"); strings.Contains(left, "task") {
+		t.Fatalf("left behind: %s", left)
+	}
+}
+
+// A part that cannot finish waits for the owner; answering it continues the
+// main task. Stopping the main task stops its parts, starting it again keeps
+// what is finished, and a restart continues both.
+func TestTaskWorkPartsStuckStopResume(t *testing.T) {
+	f := newTaskFixture(t)
+	var mu sync.Mutex
+	okBeta := false
+	produced := map[string]int{}
+	f.llm.answer = func(stage string, _ int, messages []service.Message) *service.LLMResponse {
+		part := partOf(messages)
+		mu.Lock()
+		defer mu.Unlock()
+		switch stage {
+		case "plan":
+			return say(threeParts)
+		case "verify":
+			return say(fmt.Sprintf(`{"results":[{"id":"C1","ok":%v,"evidence":"read"}]}`, part != "Beta" || okBeta))
+		}
+		produced[part]++
+		return say("TEXT-" + part)
+	}
+	id := f.create(t, map[string]any{"kind": "document", "approve_plan": false})
+	f.act(t, id, taskWorkActionRequest{Action: "start"}, 200)
+	f.settle(t, id)
+	f.act(t, id, taskWorkActionRequest{Action: "approve"}, 200)
+	w := f.settle(t, id)
+	if w.WaitingFor != service.TaskWaitProblem || !strings.Contains(w.Message, "Beta") || strings.Contains(w.Message, "Alpha") {
+		t.Fatalf("%s: %s", w.WaitingFor, w.Message)
+	}
+	parts := f.parts(t, w)
+	if parts[0].Status != service.TaskWorkDone || parts[1].Status != service.TaskWorkWaiting || parts[2].Status != service.TaskWorkDraft {
+		t.Fatalf("parts: %s %s %s", parts[0].Status, parts[1].Status, parts[2].Status)
+	}
+	f.act(t, parts[2].TaskID, taskWorkActionRequest{Action: "start"}, 409)
+
+	// Deciding on the part continues the main task; meanwhile it is stopped.
+	gate := make(chan struct{})
+	f.llm.mu.Lock()
+	f.llm.block = gate
+	f.llm.mu.Unlock()
+	f.act(t, parts[1].TaskID, taskWorkActionRequest{Action: "reject", Text: "Write more"}, 200)
+	time.Sleep(300 * time.Millisecond)
+	f.act(t, id, taskWorkActionRequest{Action: "stop"}, 200)
+	w = f.settle(t, id)
+	parts = f.parts(t, w)
+	if w.Status != service.TaskWorkCancelled || parts[0].Status != service.TaskWorkDone || parts[1].Status != service.TaskWorkCancelled || parts[2].Status != service.TaskWorkCancelled {
+		t.Fatalf("%s: %s %s %s", w.Status, parts[0].Status, parts[1].Status, parts[2].Status)
+	}
+
+	// Started again, then the process goes away.
+	f.act(t, id, taskWorkActionRequest{Action: "start"}, 200)
+	store := f.s.store.(service.TaskWorkStorer)
+	owner := taskOwnerContext(t, f, id)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if part, err := store.GetTaskWork(owner, parts[1].TaskID); err == nil && part.Status == service.TaskWorkRunning && part.RunID != "" {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatal("the part did not start again")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, task := range []string{parts[1].TaskID, id} {
+		cur, err := store.GetTaskWork(owner, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ReleaseTaskWork(t.Context(), task, cur.RunID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	okBeta = true
+	mu.Unlock()
+	f.llm.mu.Lock()
+	f.llm.block = nil
+	f.llm.mu.Unlock()
+	f.s.resumeTaskWork(f.s.ctx, store)
+	w = f.settle(t, id)
+	if w.WaitingFor != service.TaskWaitApproval {
+		t.Fatalf("%s %s: %s", w.Status, w.WaitingFor, w.Message)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if produced["Alpha"] != 1 || produced[""] != 1 {
+		t.Fatalf("produced: %v", produced)
+	}
+	if got := f.llm.seen("produce"); !strings.Contains(got, "Write more") || !strings.Contains(got, "Put them together") || !strings.Contains(got, "TEXT-Gamma") {
+		t.Fatal("the parts did not reach the final step")
+	}
+}
