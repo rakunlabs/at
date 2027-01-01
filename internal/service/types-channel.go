@@ -198,6 +198,8 @@ const (
 type ChannelVia struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
+	// ID is the task of a work card (Kind "task").
+	ID string `json:"id,omitempty"`
 }
 
 // ChannelAgentResult is how a running answer ended.

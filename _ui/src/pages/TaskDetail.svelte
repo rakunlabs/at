@@ -34,6 +34,7 @@
   } from '@/lib/api/labels';
   import { formatDate, formatDateTime, formatUTCDateTime } from '@/lib/helper/format';
   import Markdown from '@/lib/components/Markdown.svelte';
+  import TaskWorkPanel from '@/lib/components/tasks/TaskWorkPanel.svelte';
   import CommentThread from '@/lib/components/CommentThread.svelte';
   import {
     ArrowLeft, Save, Trash2, Pencil, X, Check,
@@ -135,7 +136,9 @@
 
   // Active tab
   const tabRoute = routeChoice('tab', ['comments', 'subtasks', 'labels', 'activity', 'events'] as const, 'activity');
-  let activeTab = $derived(tabRoute.value);
+  // Talking to the agent is part of an organization's task; other tasks have
+  // their work panel instead.
+  let activeTab = $derived(tabRoute.value === 'activity' && task && !task.organization_id ? 'comments' : tabRoute.value);
 
   // ─── Events feed (observation-driven live timeline) ───
   // Pulls trace observations (generations, tool calls, lifecycle events)
@@ -984,10 +987,13 @@
     }
   }
 
+  let chatTriedFor = '';
   // Auto-load chat session when Activity tab is first opened
   $effect(() => {
-    if (activeTab === 'activity' && !chatSessionId && !chatLoading && task) {
-      loadChatSession();
+    // One try per task: a refusal is not retried until the task changes.
+    if (activeTab === 'activity' && task && chatTriedFor !== `${task.id}:${task.organization_id}:${task.assigned_agent_id}`) {
+      chatTriedFor = `${task.id}:${task.organization_id}:${task.assigned_agent_id}`;
+      if (!chatSessionId && !chatLoading) loadChatSession();
     }
   });
   // ─── Tree toggle ───
@@ -1106,7 +1112,7 @@
         </button>
       </div>
 
-      <div class="flex gap-6">
+      <div class="flex flex-col gap-6 lg:flex-row">
         <!-- Main content -->
         <div class="flex-1 min-w-0 space-y-6">
           <!-- Title -->
@@ -1190,8 +1196,12 @@
             {/if}
           </div>
 
+          {#if !task.organization_id}
+            <TaskWorkPanel taskId={task.id} {agents} defaultAgent={task.assigned_agent_id} onstatus={loadTask} />
+          {/if}
+
           <!-- Result -->
-          {#if task.result}
+          {#if task.result && task.organization_id}
             <div class="border border-dark-border">
               <div class="px-3 py-2 border-b border-dark-border">
                 <span class="text-xs font-medium text-dark-text-muted">Result</span>
@@ -1209,6 +1219,7 @@
           <!-- Tabs -->
           <div class="border-b border-dark-border">
             <div class="flex gap-0">
+              {#if task.organization_id}
               <button
                 onclick={() => (tabRoute.value = 'activity')}
                 class="flex items-center gap-1.5 px-4 py-2 text-xs font-medium border-b-2 {activeTab === 'activity' ? 'border-accent text-dark-text' : 'border-transparent text-dark-text-muted hover:text-dark-text-secondary'}"
@@ -1219,6 +1230,7 @@
                   <Loader2 size={10} class="animate-spin text-green-500" />
                 {/if}
               </button>
+              {/if}
               <button
                 onclick={() => (tabRoute.value = 'comments')}
                 class="flex items-center gap-1.5 px-4 py-2 text-xs font-medium border-b-2 {activeTab === 'comments' ? 'border-accent text-dark-text' : 'border-transparent text-dark-text-muted hover:text-dark-text-secondary'}"
@@ -1664,7 +1676,7 @@
         </div>
 
         <!-- Side panel -->
-        <div class="w-72 shrink-0 space-y-4">
+        <div class="w-full shrink-0 lg:w-72 space-y-4">
           <!-- Status -->
           <div class="border border-dark-border">
             <div class="px-3 py-2 border-b border-dark-border">

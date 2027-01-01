@@ -28,6 +28,8 @@ type subagentRuntimeContext struct {
 	// (without the system prompt) when it ends.
 	History []service.Message
 	Save    func([]service.Message)
+	// Steer returns messages the person added since the last step.
+	Steer func() []string
 	// Agent, when set, is run instead of loading Session.AgentID: the Chats
 	// general subagent is built from the parent conversation's setup and has
 	// no stored record.

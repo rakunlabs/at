@@ -42,6 +42,7 @@ var authUserDeletionTables = []struct {
 	// Channel messages stay (the conversation is shared); only membership
 	// goes (the person's below, their personal agents' in the loop).
 	// Reactions stay with the messages for the same reason.
+	{"task_work", "owner_user_id"},
 	{"channel_approvals", "run_by_user_id"},
 	{"channel_developer_state", "user_id"},
 	{"channel_thread_state", "user_id"},

@@ -106,29 +106,10 @@ func (s *Server) resumeChatRun(ctx context.Context, resume service.PlaygroundRun
 	if err != nil {
 		return err
 	}
-	if provenance == nil || provenance.UserID != resume.OwnerUserID || provenance.SessionID == "" || provenance.Source != "chat" {
-		return fmt.Errorf("no resumable session for run %s: %w", resume.RunID, service.ErrExecutionDenied)
-	}
-	base, err := s.authSettings.WithRuntimeContext(ctx)
+	base, err := s.resumePersonContext(ctx, resume.RunID, resume.OwnerUserID, "chat")
 	if err != nil {
 		return err
 	}
-	// The session must still be valid; the person's live access (membership,
-	// role, workspace) is resolved now, not copied from before the restart.
-	workspaces, ok := s.store.(service.WorkspaceStorer)
-	if !ok {
-		return service.ErrExecutionDenied
-	}
-	live, _, err := workspaces.ResolveWorkspaceAccess(base, provenance.WorkspaceID, provenance.UserID, provenance.SessionID)
-	if err != nil {
-		return fmt.Errorf("session no longer valid: %w", err)
-	}
-	roles := []string{}
-	if live.PlatformAdmin {
-		roles = append(roles, "admin")
-	}
-	base = identity.WithContext(base, &identity.Identity{Subject: provenance.UserID, Roles: roles})
-	base = service.WithAccessPrincipal(base, live)
 	// The previous process may not have released the conversation (it was
 	// killed, or its store closed first). Starting now would be refused as
 	// busy and the request, already taken, would be lost — the run silently
@@ -140,6 +121,43 @@ func (s *Server) resumeChatRun(ctx context.Context, resume service.PlaygroundRun
 		return fmt.Errorf("could not start the run")
 	}
 	return nil
+}
+
+// resumePersonContext rebuilds a person's request context from a recorded run.
+// Their session must still be valid and their access is resolved now.
+func (s *Server) resumePersonContext(ctx context.Context, runID, owner, source string) (context.Context, error) {
+	executions, ok := s.store.(service.ExecutionStorer)
+	if !ok {
+		return nil, service.ErrExecutionDenied
+	}
+	provenance, err := executions.GetExecutionProvenance(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if provenance == nil || provenance.UserID != owner || provenance.SessionID == "" || provenance.Source != source {
+		return nil, fmt.Errorf("no resumable session for run %s: %w", runID, service.ErrExecutionDenied)
+	}
+	base, err := s.authSettings.WithRuntimeContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// The session must still be valid; the person's live access (membership,
+	// role, workspace) is resolved now, not copied from before the restart.
+	workspaces, ok := s.store.(service.WorkspaceStorer)
+	if !ok {
+		return nil, service.ErrExecutionDenied
+	}
+	live, _, err := workspaces.ResolveWorkspaceAccess(base, provenance.WorkspaceID, provenance.UserID, provenance.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("session no longer valid: %w", err)
+	}
+	roles := []string{}
+	if live.PlatformAdmin {
+		roles = append(roles, "admin")
+	}
+	base = identity.WithContext(base, &identity.Identity{Subject: provenance.UserID, Roles: roles})
+	base = service.WithAccessPrincipal(base, live)
+	return base, nil
 }
 
 // errChatRunLiveElsewhere: the conversation's run is alive (another replica

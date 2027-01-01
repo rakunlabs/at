@@ -227,6 +227,10 @@ func nativeBlobReadPath(cookiePath, path string) bool {
 			return true
 		}
 	}
+	if rest, ok := strings.CutPrefix(path, cookiePath+"api/v1/tasks/"); ok {
+		id, tail, _ := strings.Cut(rest, "/")
+		return id != "" && tail == "work/file"
+	}
 	rest, ok := strings.CutPrefix(path, cookiePath+"api/v1/media/")
 	// Media object ids are single segments; "settings" is the JSON
 	// configuration surface and never a native element.

@@ -1117,6 +1117,15 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 			return len(texts) > 0
 		}
 	}
+	if transient && transientRuntime.Steer != nil {
+		deliverSteering = func() bool {
+			texts := transientRuntime.Steer()
+			for _, text := range texts {
+				llmMessages = append(llmMessages, service.Message{Role: "user", Content: text})
+			}
+			return len(texts) > 0
+		}
+	}
 	for iteration := 0; iteration < maxIterations; iteration++ {
 		if !answerOnly {
 			deliverSteering()
@@ -1428,8 +1437,8 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 
 				// Wait for human approval. An agent-gateway run has nobody
 				// watching AT who could approve, so it is refused at once.
-				if isAgentGatewayRun(ctx) || isChannelRun(ctx) {
-					result := "Error: This tool needs confirmation, which is not available in this channel. Do not retry it; tell the user it requires approval in AT."
+				if isAgentGatewayRun(ctx) || isChannelRun(ctx) || taskWorkAgentFromContext(ctx) != nil {
+					result := "Error: This tool needs confirmation, which is not available here. Do not retry it; tell the user it requires approval in AT."
 					onEvent(AgenticEvent{Type: "tool_result", ToolName: tc.Name, ToolID: tc.ID, Result: result})
 					_, block := agentloop.ToolResult(nil, "", tc, result)
 					toolResults = append(toolResults, block)

@@ -34,6 +34,7 @@
   import { isNativeAdmin } from '@/lib/store/auth.svelte';
   import { formatDate } from '@/lib/helper/format';
   import { toggleSort, buildSortParam } from '@/lib/helper/sort';
+  import TaskWorkQueue from '@/lib/components/tasks/TaskWorkQueue.svelte';
   import DataTable from '@/lib/components/DataTable.svelte';
   import KanbanBoard from '@/lib/components/KanbanBoard.svelte';
   import TaskBoardEditor from '@/lib/components/TaskBoardEditor.svelte';
@@ -341,6 +342,12 @@
           addToast(`Task "${formTitle}" created and sent for processing`);
         } else {
           addToast(`Task "${formTitle}" created`);
+          // Without an organization the next step is on the task: who does it.
+          if (!created.organization_id) {
+            resetForm();
+            push(`/tasks/${created.id}`);
+            return;
+          }
         }
       }
       resetForm();
@@ -578,29 +585,25 @@
       </div>
 
       <form onsubmit={(e) => { e.preventDefault(); handleSubmit(); }} class="p-4 space-y-3">
-        <div class="grid grid-cols-2 gap-4">
+        <div>
           <!-- Title -->
           <div>
             <label for="form-title" class="block text-xs font-medium text-dark-text-secondary mb-1">Title</label>
             <input id="form-title" type="text" bind:value={formTitle} placeholder="e.g., Implement user auth"
               class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text" />
           </div>
-          <!-- Identifier -->
-          <div>
-            <label for="form-identifier" class="block text-xs font-medium text-dark-text-secondary mb-1">Identifier</label>
-            <input id="form-identifier" type="text" bind:value={formIdentifier} placeholder="e.g., PROJ-123"
-              class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text" />
-          </div>
         </div>
 
         <!-- Description -->
         <div>
           <label for="form-description" class="block text-xs font-medium text-dark-text-secondary mb-1">Description</label>
-          <textarea id="form-description" bind:value={formDescription} placeholder="Describe the task (optional)" rows="2"
+          <textarea id="form-description" bind:value={formDescription} placeholder="What should come out of it, and anything the agents need to know" rows="4"
             class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text resize-y"></textarea>
         </div>
 
-        <div class="grid grid-cols-5 gap-3">
+        <details class="border border-dark-border" open={!!editingId}>
+          <summary class="cursor-pointer px-3 py-2 text-xs text-dark-text-secondary hover:bg-dark-elevated">More options</summary>
+        <div class="grid grid-cols-2 gap-3 border-t border-dark-border p-3 lg:grid-cols-4">
           <!-- Status -->
           <div>
             <label for="form-status" class="block text-xs font-medium text-dark-text-secondary mb-1">Status</label>
@@ -609,9 +612,6 @@
               {#each TASK_STATUSES as status}
                 <option value={status}>{TASK_STATUS_LABELS[status]}</option>
               {/each}
-              <option value="open">Open (legacy)</option>
-              <option value="review">Review (legacy)</option>
-              <option value="completed">Completed (legacy)</option>
             </select>
           </div>
           <!-- Priority Level -->
@@ -664,7 +664,14 @@
               title="Per-task override of the agent's max_iterations. Counter resets to 0 every time this task runs."
               class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm focus:outline-none bg-dark-elevated text-dark-text" />
           </div>
+          <!-- Identifier -->
+          <div>
+            <label for="form-identifier" class="block text-xs font-medium text-dark-text-secondary mb-1">Identifier</label>
+            <input id="form-identifier" type="text" bind:value={formIdentifier} placeholder="e.g., PROJ-123"
+              class="w-full border border-dark-border-subtle px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent/20 bg-dark-elevated text-dark-text" />
+          </div>
         </div>
+        </details>
 
         <!-- Actions -->
         <div class="flex justify-end gap-2 pt-3 border-t border-dark-border">
@@ -687,6 +694,8 @@
       </form>
     </div>
   {/if}
+
+  <TaskWorkQueue />
 
   <!-- Board view -->
   {#if viewMode === 'board'}
@@ -761,7 +770,7 @@
         searchPlaceholder="Search by title..."
         emptyIcon={ClipboardList}
         emptyTitle="No tasks"
-        emptyDescription="Tasks are atomic work items that agents can check out and complete"
+        emptyDescription="Describe something to be done. Agents plan, do and verify it, and you approve the result."
       >
         {#snippet header()}
           <SortableHeader field="title" label="Title" {sorts} onsort={handleSort} />

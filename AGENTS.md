@@ -3074,6 +3074,57 @@ servers) as inactive features rather than page failures: their disabled notices
 are omitted from the reference `LoadIssues`, while real request failures retain
 their error/retry controls. The primary token-list error handling is independent.
 
+## Task work (the work factory)
+
+Migration 147 (`task_work`, one row per task). Agents can do a task without an
+organization: `internal/server/task-work.go` moves it through plan → produce →
+check → verify → approve → deliver. The engine decides the order; agents only
+do a stage. Organization tasks keep their delegation pipeline and the task page
+shows the work panel only without an organization.
+
+- **Kinds** (`software`, `media`, `document`, `general`) differ only in the
+  deliverable, the checks and the delivery (`task-work-deliverable.go`).
+  Software works in a Git worktree `<project>-task-<id>` on branch `task/<id>`
+  in the owner's Developer Space. Other kinds work in
+  `<execution root>/tasks/<id>/work` and deliver to Files.
+- **Evidence is AT's.** AT runs the check commands itself, in its own terminal,
+  after resetting the worktree to the recorded commit. An agent's claim counts
+  for nothing. The verifier is a fresh conversation, gets a copy of the files,
+  and its changes are discarded. A missing verdict is "not met".
+- **Hidden scenarios** go to the verifier and the owner only. The producer is
+  told how many exist and gets the verifier's general hint. Never put them in
+  the task, its comments, a channel or a producer prompt.
+- **Corrections**: a failed check or verification returns to produce twice,
+  then the owner decides. `taskFlaw` is a defect of the result (sent back),
+  `taskProblem` something only the owner can fix (waits).
+- **Approval** names the `version` the owner saw (commit or file checksums);
+  anything else is 409. The owner may overrule the verifier, not failed checks.
+  Merges into one project take turns; if the base moved, it is merged in and
+  the checks run again. Nothing is pushed. Merge locks are per replica.
+- **Identity**: a run acts as the work's owner, who alone may change, answer,
+  approve or stop it. `taskWorkAgentRun` on the context gives a stage's agent
+  the `dev_*` tools in the worktree in `auto` mode, whatever its switches say;
+  the planner gets read-only ones. Tools needing confirmation are refused.
+- **Durability**: state is saved at every stage under `run_id`, renewed every
+  5s. A sweeper claims work without a heartbeat for a minute and restarts the
+  stage it was in, if the owner's session is still valid
+  (`resumePersonContext`, shared with Chats). At most 4 run per owner and replica.
+- **Budget** (`budget_cents`) counts priced calls only; unpriced ones are
+  reported, never shown as free.
+- **Lessons** of the verifier become a private memory proposal.
+- **Channels**: *Make a task of this* on a message
+  (`POST /channels/{id}/messages/{message}/task`) creates the task and links
+  the thread; nothing starts by itself. The owner's replies there steer the
+  running agent or answer its question (unless they mention an agent), and the
+  work reports back with `via.kind: task`, shown as a live card.
+
+Routes: `GET /task-work`, `GET|PUT|POST /tasks/{id}/work` (actions `start`,
+`approve`, `reject`, `continue`, `stop`, `note`), `GET /tasks/{id}/work/file`.
+UI: `_ui/src/lib/components/tasks/`, rules in `helper/task-work.ts`.
+Worktrees of stopped or deleted tasks stay in the space. Regressions:
+`internal/server/task-work_test.go` (real Git over a connected computer),
+`_ui/tests/task-work.test.mjs`.
+
 ## Team channels
 
 Migrations 115–120. `/channels` (`Channels.svelte`, feature key `channels`, child of

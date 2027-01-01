@@ -142,6 +142,7 @@ func (s *Server) registerChannelRoutes(api *ada.Mux) {
 	api.PUT("/v1/channels/{id}/messages/{message}/reactions", s.SetChannelReactionAPI)
 	api.PUT("/v1/channels/{id}/messages/{message}/pin", s.SetChannelPinAPI)
 	api.POST("/v1/channels/{id}/commands", s.ChannelCommandAPI)
+	api.POST("/v1/channels/{id}/messages/{message}/task", s.ChannelMessageTaskAPI)
 	api.GET("/v1/channels/{id}/pins", s.ListChannelPinsAPI)
 	api.POST("/v1/channels/{id}/files", s.UploadChannelFileAPI)
 	api.GET("/v1/channels/{id}/files/{file}", s.ChannelFileAPI)

@@ -375,7 +375,7 @@ func featureKeyForRoute(path, method, basePath string) string {
 		}
 
 		return service.FeatureOrganizations
-	case "tasks", "active-delegations", "comments", "labels", "task-board":
+	case "tasks", "active-delegations", "comments", "labels", "task-board", "task-work":
 		if segs[0] == "tasks" && seg(2) == "cost" {
 			return service.FeatureUsageAnalytics
 		}

@@ -25,7 +25,10 @@
   import ChannelPinsPanel from '@/lib/components/channels/ChannelPinsPanel.svelte';
   import ChannelDeveloperSpacesPanel from '@/lib/components/channels/ChannelDeveloperSpacesPanel.svelte';
   import { isFeatureEnabled } from '@/lib/store/features.svelte';
-  import { FEATURE_DEVELOPER_SPACES } from '@/lib/api/features';
+  import { FEATURE_DEVELOPER_SPACES, FEATURE_TASKS } from '@/lib/api/features';
+  import { taskFromMessage } from '@/lib/api/task-work';
+  import { can } from '@/lib/store/workspace.svelte';
+  import { isNativeAdmin } from '@/lib/store/auth.svelte';
   import ChannelThreadPanel from '@/lib/components/channels/ChannelThreadPanel.svelte';
   import ChannelMembersPanel from '@/lib/components/channels/ChannelMembersPanel.svelte';
   import ChannelCreateDialog from '@/lib/components/channels/ChannelCreateDialog.svelte';
@@ -704,6 +707,22 @@
     messages = messages.map(m => m.id === rootId ? { ...m, ...patch } : m);
   }
 
+  const mayMakeTask = $derived(!!current?.is_member && !current.archived_at && isFeatureEnabled(FEATURE_TASKS) && (isNativeAdmin() || can('tasks.write')));
+  let makingTask = false;
+  // The task opens next: who does the work is chosen there.
+  async function makeTask(msg: ChannelMessage) {
+    if (makingTask) return;
+    makingTask = true;
+    try {
+      const task = await taskFromMessage(msg.channel_id, msg.id);
+      location.hash = `#/tasks/${task.id}`;
+    } catch (e) {
+      addToast(channelErrorMessage(e, 'Could not make a task of this message'), 'alert');
+    } finally {
+      makingTask = false;
+    }
+  }
+
   async function markUnread(msg: ChannelMessage) {
     const place = msg.thread_root_id || msg.channel_id;
     clearTimeout(readTimers.get(place));
@@ -1199,7 +1218,7 @@
               {/if}
               <ChannelMessageList
                 {messages} {selfId} {nameOf} {avatarSeedOf} {progress} {streamed} {liveSteps} {canManage} {newFromId}
-                onreply={openThread} onedit={edit} ondelete={remove} onstop={stop} ondecide={decide} onreact={react} oncopylink={copyLink} onunread={current.is_member ? markUnread : undefined}
+                onreply={openThread} onedit={edit} ondelete={remove} onstop={stop} ondecide={decide} onreact={react} oncopylink={copyLink} ontask={mayMakeTask ? makeTask : undefined} onunread={current.is_member ? markUnread : undefined}
                 onretry={current.kind === 'dm' && !current.archived_at ? retry : undefined} onpin={current.is_member && !current.archived_at ? pin : undefined} routingPending={awaitingAnswer} {highlightId}
               />
             {/if}
@@ -1248,7 +1267,7 @@
             {selfId} {nameOf} {avatarSeedOf} {progress} {streamed} {liveSteps} {canManage} {highlightId}
             newFromId={threadNewFrom} following={!!threadRoot.thread_following}
             onfollow={current.is_member ? follow : undefined} onscrolled={markRead}
-            oncopylink={copyLink} onunread={current.is_member ? markUnread : undefined} onretry={current.archived_at ? undefined : retry}
+            oncopylink={copyLink} ontask={mayMakeTask ? makeTask : undefined} onunread={current.is_member ? markUnread : undefined} onretry={current.archived_at ? undefined : retry}
             bind:scroller={threadEl}
             onclose={() => { threadRoot = null; }}
             onsend={(content, mentions, files) => send(content, mentions, files, threadRoot?.id)}

@@ -303,7 +303,12 @@ type Server struct {
 	activeSubagents sync.Map
 	// chatSubagentsLive holds the Chats subagents running on this replica.
 	chatSubagentsLive sync.Map
-	subagentMu        sync.Mutex
+	// taskWorkLive maps the tasks worked on by this replica to their owners;
+	// shutdown waits for taskWorkRuns. Merges into one project take turns.
+	taskWorkLive   sync.Map
+	taskWorkRuns   sync.WaitGroup
+	taskMergeLocks channelAgentLocks
+	subagentMu     sync.Mutex
 	// subagentSessions keeps finished subagent transcripts for continuation.
 	subagentSessions          map[string]*subagentSession
 	agentRuntimeSettingsStore service.AgentRuntimeSettingsStorer
@@ -773,6 +778,7 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	s.startChatSubagentSweeper(ctx)
 	// Background runs a previous shutdown cut short continue now.
 	s.resumeInterruptedChatRuns(ctx)
+	s.startTaskWorkSweeper(ctx)
 	s.startChannelFileSweeper(ctx)
 	s.startChannelPush(ctx)
 
@@ -1188,6 +1194,11 @@ func New(ctx context.Context, cfg config.Server, providers map[string]ProviderIn
 	apiGroup.POST("/v1/tasks/{id}/process", s.ProcessTaskAPI)
 	apiGroup.POST("/v1/tasks/{id}/cancel", s.CancelTaskDelegationAPI)
 	apiGroup.POST("/v1/tasks/{id}/chat", s.CreateTaskChatAPI)
+	apiGroup.GET("/v1/task-work", s.ListTaskWorkAPI)
+	apiGroup.GET("/v1/tasks/{id}/work", s.GetTaskWorkAPI)
+	apiGroup.GET("/v1/tasks/{id}/work/file", s.TaskWorkFileAPI)
+	apiGroup.PUT("/v1/tasks/{id}/work", s.SaveTaskWorkAPI)
+	apiGroup.POST("/v1/tasks/{id}/work", s.TaskWorkActionAPI)
 	apiGroup.GET("/v1/active-delegations", s.ListActiveDelegationsAPI)
 
 	// Model pricing
@@ -1689,6 +1700,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// cancelled them. Let them save and release their receipt while the
 	// store is still open, so the next process can resume them at once.
 	s.waitChatRuns(chatRunShutdownWait)
+	s.waitTaskWork(chatRunShutdownWait)
 	return err
 }
 

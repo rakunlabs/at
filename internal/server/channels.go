@@ -428,6 +428,10 @@ func (s *Server) PostChannelMessageAPI(w http.ResponseWriter, r *http.Request) {
 		channelError(w, r, err)
 		return
 	}
+	if s.noteTaskWorkFromThread(r.Context(), msg) {
+		httpResponseJSON(w, map[string]any{"message": msg, "runs": []service.ChannelMessage{}, "deciding": false, "task_note": true}, http.StatusCreated)
+		return
+	}
 	runs, decided := s.startChannelMentionRunsBounded(r.Context(), msg, channelPostDecisionWait)
 	httpResponseJSON(w, map[string]any{"message": msg, "runs": runs, "deciding": !decided}, http.StatusCreated)
 }

@@ -87,7 +87,7 @@ export interface ChannelMessage {
   pinned_by?: string;
   steps?: ChannelRunStep[];
   /** Set when automation posted the message in its author's name. */
-  via?: { kind: string; name: string };
+  via?: { kind: string; name: string; id?: string };
   thread_following?: boolean;
   thread_unread?: number;
   thread_last_read_id?: string;

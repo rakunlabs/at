@@ -27,6 +27,10 @@ func contextWithDeveloperApproval(ctx context.Context) context.Context {
 }
 
 func developerRunMode(ctx context.Context, agent *service.Agent) string {
+	// The owner chose this agent for the task and its worktree.
+	if work := taskWorkAgentFromContext(ctx); work != nil && work.agentID == agent.ID {
+		return developerModeAuto
+	}
 	p, _, ok := service.ExecutionFromContext(ctx)
 	if ok && agent.OwnerUserID != "" && agent.OwnerUserID == p.UserID {
 		return developerModeAuto
@@ -44,7 +48,13 @@ func (m *agentMCPTools) developerNeedsApproval(name string, args map[string]any)
 // prompt is its owner's own. Channels have their own
 // path with approval cards.
 func (s *Server) developerRunAllowed(ctx context.Context, agent *service.Agent) bool {
-	if agent == nil || !agent.Config.DeveloperTools || !agent.Config.DeveloperRuns || isChannelRun(ctx) {
+	if agent == nil || isChannelRun(ctx) {
+		return false
+	}
+	if work := taskWorkAgentFromContext(ctx); work != nil && work.agentID == agent.ID {
+		return work.project != "" && s.spaceMCPAllowed(ctx)
+	}
+	if !agent.Config.DeveloperTools || !agent.Config.DeveloperRuns {
 		return false
 	}
 	p, _, ok := service.ExecutionFromContext(ctx)
@@ -57,11 +67,22 @@ func (s *Server) developerRunAllowed(ctx context.Context, agent *service.Agent) 
 	return s.spaceMCPAllowed(ctx)
 }
 
+var developerReadTools = map[string]bool{
+	"dev_projects": true, "dev_read_file": true, "dev_glob": true, "dev_search": true, "dev_lsp": true, "dev_git_status": true, "dev_git_diff": true,
+}
+
 func (s *Server) developerRunToolset(ctx context.Context, agent *service.Agent, mode string) *service.CodeModeToolset {
 	if !s.developerRunAllowed(ctx, agent) {
 		return nil
 	}
 	tools := slices.DeleteFunc(slices.Clone(developerToolDefs), func(t service.Tool) bool { return developerMCPEdits[t.Name] })
+	project := ""
+	if work := taskWorkAgentFromContext(ctx); work != nil && work.agentID == agent.ID {
+		project = work.project
+		if work.readOnly {
+			tools = slices.DeleteFunc(tools, func(t service.Tool) bool { return !developerReadTools[t.Name] })
+		}
+	}
 	for i := range tools {
 		if tools[i].Name == "dev_bash" {
 			tools[i].Description = developerBashDescription + " Some or all commands need the person's approval; where nobody is watching, those are refused."
@@ -74,7 +95,6 @@ func (s *Server) developerRunToolset(ctx context.Context, agent *service.Agent, 
 		scope = "run:" + p.RunID
 	}
 	var mu sync.Mutex
-	project := ""
 	return &service.CodeModeToolset{Tools: tools, Call: func(ctx context.Context, name string, args map[string]any) (string, error) {
 		if !slices.ContainsFunc(tools, func(t service.Tool) bool { return t.Name == name }) {
 			return "", fmt.Errorf("unknown tool %q", name)

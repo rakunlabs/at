@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import { Loader2, Square, Trash2, Pencil, MessageSquareReply, Check, X, AlertTriangle, Activity, Bot, ShieldQuestion, FileText, Download, SmilePlus, Pin, Paperclip, Link, Copy, MailOpen, RotateCcw, Zap } from 'lucide-svelte';
+  import { Loader2, Square, Trash2, Pencil, MessageSquareReply, Check, X, AlertTriangle, Activity, Bot, ShieldQuestion, FileText, Download, SmilePlus, Pin, Paperclip, Link, Copy, MailOpen, RotateCcw, Zap, ClipboardList } from 'lucide-svelte';
+  import TaskWorkCard from '@/lib/components/tasks/TaskWorkCard.svelte';
   import Markdown from '@/lib/components/Markdown.svelte';
   import { agentAvatar } from '@/lib/helper/avatar';
   import { formatMessageTime } from '@/lib/helper/format';
@@ -26,6 +27,8 @@
     liveSteps?: Record<string, ChannelRunStep[]>;
     oncopylink?: (msg: ChannelMessage) => void;
     onunread?: (msg: ChannelMessage) => void;
+    /** Makes a task of the message. */
+    ontask?: (msg: ChannelMessage) => void;
     /** Has the agent answer again; offered on the last answer when it failed. */
     onretry?: (msg: ChannelMessage) => void;
     /** Root messages show reply counts and a reply button; threads do not. */
@@ -48,7 +51,7 @@
     routingPending?: ReadonlySet<string>;
   }
 
-  let { messages, selfId, nameOf, avatarSeedOf, progress, streamed = {}, thread = false, canManage = false, onreply, onedit, ondelete, onstop, ondecide, onreact, onpin, highlightId = '', newFromId = '', routingPending, liveSteps = {}, oncopylink, onunread, onretry }: Props = $props();
+  let { messages, selfId, nameOf, avatarSeedOf, progress, streamed = {}, thread = false, canManage = false, onreply, onedit, ondelete, onstop, ondecide, onreact, onpin, highlightId = '', newFromId = '', routingPending, liveSteps = {}, oncopylink, onunread, onretry, ontask }: Props = $props();
 
   const quickReactions = ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🚀'];
   let pickerFor = $state('');
@@ -66,6 +69,10 @@
   function canRetry(msg: ChannelMessage) {
     if (!onretry || msg.author_kind !== 'agent' || (msg.run_by_user_id !== selfId && !canManage)) return false;
     return messages.findLast(m => m.author_kind === 'agent' && m.author_id === msg.author_id && !m.deleted_at)?.id === msg.id;
+  }
+  // The newest report of a task carries its live card; older ones are text.
+  function isLatestTaskReport(msg: ChannelMessage) {
+    return !!msg.via?.id && messages.findLast(m => m.via?.id === msg.via?.id && !m.deleted_at)?.id === msg.id;
   }
   function reactionTitle(users: string[]) {
     const names = users.slice(0, 6).map(id => (id === selfId ? 'You' : nameOf('user', id)));
@@ -327,6 +334,7 @@
         {#if msg.content}
           <Markdown source={highlight(msg)} safe class="text-sm leading-6 text-dark-text [overflow-wrap:anywhere]" />
         {/if}
+        {#if isLatestTaskReport(msg)}<TaskWorkCard taskId={msg.via!.id!} title={msg.via!.name} />{/if}
         {#if msg.attachments?.length}
           {@const ws = workspaceTransport.selected}
           <div class="mt-1 flex flex-wrap gap-2">
@@ -422,6 +430,9 @@
         {/if}
         {#if oncopylink}
           <button onclick={() => oncopylink?.(msg)} title="Copy link" aria-label="Copy link" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><Link size={12} /></button>
+        {/if}
+        {#if ontask && msg.content && !msg.via && msg.status === 'posted'}
+          <button onclick={() => ontask?.(msg)} title="Make a task of this" aria-label="Make a task of this" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><ClipboardList size={12} /></button>
         {/if}
         {#if onunread && (!own || msg.via) && msg.status !== 'running'}
           <button onclick={() => onunread?.(msg)} title="Mark unread from here" aria-label="Mark unread from here" class="flex size-7 items-center justify-center text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text"><MailOpen size={12} /></button>

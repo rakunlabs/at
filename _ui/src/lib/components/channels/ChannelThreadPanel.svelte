@@ -32,6 +32,7 @@
     oncopylink?: (msg: ChannelMessage) => void;
     onunread?: (msg: ChannelMessage) => void;
     onretry?: (msg: ChannelMessage) => void;
+    ontask?: (msg: ChannelMessage) => void;
     canManage: boolean;
     highlightId: string;
     /** The scrolling list, so the page can keep it at the newest reply. */
@@ -51,7 +52,7 @@
   let {
     root, replies, loading, channelId, canReply, members, selfId, nameOf, avatarSeedOf, progress, streamed = {}, canManage, highlightId,
     scroller = $bindable(null), onclose, onsend, onedit, ondelete, onstop, ondecide, onreact, ontyping, typing = '', oncommand,
-    liveSteps = {}, newFromId = '', following, onfollow, onscrolled, oncopylink, onunread, onretry,
+    liveSteps = {}, newFromId = '', following, onfollow, onscrolled, oncopylink, onunread, onretry, ontask,
   }: Props = $props();
 
   // Panel width (desktop only), resizable from its left edge.
@@ -117,13 +118,13 @@
   </header>
   <div bind:this={scroller} onscroll={() => onscrolled?.()} class="min-h-0 flex-1 overflow-y-auto py-2">
     {#if root.created_at}
-      <ChannelMessageList messages={[root]} {selfId} {nameOf} {avatarSeedOf} {progress} {streamed} {canManage} thread {onedit} {ondelete} {onstop} {ondecide} {onreact} {oncopylink} {highlightId} />
+      <ChannelMessageList messages={[root]} {selfId} {nameOf} {avatarSeedOf} {progress} {streamed} {canManage} thread {onedit} {ondelete} {onstop} {ondecide} {onreact} {oncopylink} {ontask} {highlightId} />
     {/if}
     <div class="my-2 flex items-center px-4"><span class="text-[11px] text-dark-text-muted">{replies.length} {replies.length === 1 ? 'reply' : 'replies'}</span><div class="ml-3 h-px flex-1 bg-dark-border-subtle"></div></div>
     {#if loading}
       <div class="flex justify-center py-4"><Loader2 size={14} class="animate-spin text-dark-text-muted" /></div>
     {:else}
-      <ChannelMessageList messages={replies} {liveSteps} {newFromId} {oncopylink} {onunread} {onretry} {selfId} {nameOf} {avatarSeedOf} {progress} {streamed} {canManage} thread {onedit} {ondelete} {onstop} {ondecide} {onreact} {highlightId} />
+      <ChannelMessageList messages={replies} {liveSteps} {newFromId} {oncopylink} {onunread} {onretry} {ontask} {selfId} {nameOf} {avatarSeedOf} {progress} {streamed} {canManage} thread {onedit} {ondelete} {onstop} {ondecide} {onreact} {highlightId} />
     {/if}
   </div>
   {#if canReply}
