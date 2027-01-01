@@ -136,9 +136,10 @@
 
   // Active tab
   const tabRoute = routeChoice('tab', ['comments', 'subtasks', 'labels', 'activity', 'events'] as const, 'activity');
-  // Talking to the agent is part of an organization's task; other tasks have
-  // their work panel instead.
-  let activeTab = $derived(tabRoute.value === 'activity' && task && !task.organization_id ? 'comments' : tabRoute.value);
+  let workShowsResult = $state(false);
+  // The chat needs an agent: the assigned one or the organization's head.
+  const hasChat = $derived(!!task && !!(task.organization_id || task.assigned_agent_id));
+  let activeTab = $derived(tabRoute.value === 'activity' && task && !hasChat ? 'comments' : tabRoute.value);
 
   // ─── Events feed (observation-driven live timeline) ───
   // Pulls trace observations (generations, tool calls, lifecycle events)
@@ -1197,11 +1198,11 @@
           </div>
 
           {#if !task.organization_id}
-            <TaskWorkPanel taskId={task.id} {agents} defaultAgent={task.assigned_agent_id} onstatus={loadTask} />
+            <TaskWorkPanel taskId={task.id} {agents} defaultAgent={task.assigned_agent_id} onstatus={loadTask} bind:showsResult={workShowsResult} />
           {/if}
 
           <!-- Result -->
-          {#if task.result && task.organization_id}
+          {#if task.result && (task.organization_id || !workShowsResult)}
             <div class="border border-dark-border">
               <div class="px-3 py-2 border-b border-dark-border">
                 <span class="text-xs font-medium text-dark-text-muted">Result</span>
@@ -1219,7 +1220,7 @@
           <!-- Tabs -->
           <div class="border-b border-dark-border">
             <div class="flex gap-0">
-              {#if task.organization_id}
+              {#if hasChat}
               <button
                 onclick={() => (tabRoute.value = 'activity')}
                 class="flex items-center gap-1.5 px-4 py-2 text-xs font-medium border-b-2 {activeTab === 'activity' ? 'border-accent text-dark-text' : 'border-transparent text-dark-text-muted hover:text-dark-text-secondary'}"

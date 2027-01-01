@@ -16,8 +16,10 @@
     defaultAgent?: string;
     /** The task's own status follows its work. */
     onstatus?: () => void;
+    /** The panel shows the task's result itself. */
+    showsResult?: boolean;
   }
-  let { taskId, agents, defaultAgent = '', onstatus }: Props = $props();
+  let { taskId, agents, defaultAgent = '', onstatus, showsResult = $bindable(false) }: Props = $props();
 
   let work = $state<TaskWork | null>(null);
   let loaded = $state(false);
@@ -28,6 +30,7 @@
 
   const can = $derived(work ? workActions(work) : null);
   const d = $derived(work?.deliverable);
+  $effect(() => { showsResult = !!d?.version; });
   const history = $derived([...(work?.stages || [])].reverse());
   const agentName = (id?: string) => agents.find(a => a.id === id)?.name || (id ? 'Agent' : 'AT');
 
