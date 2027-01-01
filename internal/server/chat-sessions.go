@@ -984,6 +984,9 @@ func (s *Server) runAgenticLoopMessage(ctx context.Context, sessionID string, da
 		return baseVarLookup(key)
 	}
 	var varLister workflow.VarLister = func() (map[string]string, error) { return s.runtimeVariableLister(ctx) }
+	if index := s.memoryIndexPrompt(ctx, func(name string) bool { return toolHandlers[name].handlerType == "builtin" }); index != "" {
+		systemPrompt = strings.TrimSpace(systemPrompt + "\n\n" + index)
+	}
 	// 9. Inject only the personal preferences exposed by the preference tools.
 	if s.userPrefStore != nil && sessionUserID != "" {
 		prefs, err := s.userPrefStore.ListUserPreferences(ctx, sessionUserID)

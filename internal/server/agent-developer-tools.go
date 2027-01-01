@@ -141,6 +141,10 @@ func (s *Server) workflowAgentExtras(ctx context.Context, req workflow.AgentExtr
 	m.Connect(ctx, req.MCPSets, req.MCPURLs)
 	m.addSpaceFeatures(ctx, append([]string{}, req.SpaceMCP...))
 	m.addDeveloperTools(ctx, req.Agent)
+	prompt := m.InstructionsPrompt()
+	if req.Agent != nil {
+		prompt += "\n\n" + s.memoryIndexPrompt(ctx, func(name string) bool { return slices.Contains(req.Agent.Config.BuiltinTools, name) })
+	}
 	return &workflow.AgentExtras{
 		Toolset: service.CodeModeToolset{
 			Tools: append(m.ResourceTools(), m.DeveloperTools()...),
@@ -148,7 +152,7 @@ func (s *Server) workflowAgentExtras(ctx context.Context, req workflow.AgentExtr
 				return m.Call(ctx, name, args, 0)
 			},
 		},
-		Prompt: strings.TrimSpace(m.InstructionsPrompt()),
+		Prompt: strings.TrimSpace(prompt),
 		Close:  m.Close,
 	}
 }

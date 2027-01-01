@@ -143,6 +143,7 @@ var builtinToolBindings = []builtinToolBinding{
 	{Name: "memory_list", Execute: (*Server).execMemoryList, Class: builtinNonHost},
 	{Name: "memory_links", Execute: (*Server).execMemoryLinks, Class: builtinNonHost},
 	{Name: "memory_daily", Execute: (*Server).execMemoryDaily, Class: builtinNonHost},
+	{Name: "memory_propose", Execute: (*Server).execMemoryPropose, Class: builtinNonHost},
 	{Name: "memory_delete", Execute: (*Server).execMemoryDelete, Class: builtinNonHost},
 	{Name: "chat_history_search", Execute: (*Server).execChatHistorySearch, Class: builtinNonHost},
 	{Name: "chat_history_read", Execute: (*Server).execChatHistoryRead, Class: builtinNonHost},

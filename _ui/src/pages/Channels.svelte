@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { memoryLearnSummary, reflectMemory } from '@/lib/api/memory';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { push, router } from 'svelte-spa-router';
@@ -536,6 +537,16 @@
   async function command(cmd: ParsedChannelCommand, thread?: string): Promise<boolean> {
     if (!current) return false;
     const id = current.id;
+    if (cmd.name === 'reflect') {
+      addToast('Looking for what to remember…', 'info');
+      try {
+        addToast(memoryLearnSummary(await reflectMemory({ channel_id: id, thread_root_id: thread, agent_id: cmd.agentId || undefined })), 'info');
+        return true;
+      } catch (e: any) {
+        addToast(channelErrorMessage(e, 'Could not read this conversation for notes.'), 'alert');
+        return false;
+      }
+    }
     try {
       const res = await runChannelCommand(id, { command: cmd.name, thread_root_id: thread, agent_id: cmd.agentId || undefined, focus: cmd.focus || undefined });
       if (!stillOn(id)) return true;

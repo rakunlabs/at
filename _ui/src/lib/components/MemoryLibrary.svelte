@@ -2,14 +2,16 @@
   import { onMount } from 'svelte';
   import {
     Bot, BookOpen, ChevronDown, ChevronRight, FileText, Folder, Link2, Loader2, Pencil, Plus, RefreshCw,
-    Search, Trash2, User, Users, X,
+    Search, Sparkles, Trash2, User, Users, X,
   } from 'lucide-svelte';
   import {
-    deleteMemoryNote, getMemoryNote, listMemoryNotes, listMemoryVaults, putMemoryNote, resolveMemoryLink,
+    deleteMemoryNote, getMemoryNote, listMemoryNotes, listMemoryVaults, meditateMemory, memoryLearnSummary, putMemoryNote, resolveMemoryLink,
     type MemoryNoteDetail, type MemoryNoteSummary, type MemoryVault,
   } from '@/lib/api/memory';
   import { memoryTree, renderMemoryMarkdown, type MemoryTreeNode } from '@/lib/helper/memory-markdown';
   import { addToast } from '@/lib/store/toast.svelte';
+  import { getInfo } from '@/lib/api/gateway';
+  import MemoryProposals from '@/lib/components/MemoryProposals.svelte';
   import MarkdownEditor from '@/lib/components/MarkdownEditor.svelte';
 
   const controlClass = 'inline-flex h-7 shrink-0 items-center justify-center gap-1.5 border border-dark-border px-2 text-xs text-dark-text-secondary hover:bg-dark-elevated hover:text-dark-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-40 disabled:cursor-not-allowed';
@@ -186,6 +188,39 @@
     }
   }
 
+  let proposalsVersion = $state(0);
+  let tidyOpen = $state(false);
+  let tidying = $state(false);
+  let models = $state<string[]>([]);
+  let tidyModel = $state('');
+
+  async function openTidy() {
+    tidyOpen = !tidyOpen;
+    if (!tidyOpen || models.length) return;
+    try {
+      const info = await getInfo();
+      models = info.providers.flatMap(p => (p.models?.length ? p.models : [p.default_model]).filter(Boolean).map(m => `${p.reference || p.key}/${m}`));
+      tidyModel = models[0] ?? '';
+    } catch (e) {
+      addToast(err(e, 'Could not load models.'), 'alert');
+    }
+  }
+
+  async function tidy() {
+    if (!tidyModel || tidying) return;
+    tidying = true;
+    try {
+      const result = await meditateMemory(vaultId, tidyModel);
+      addToast(result.proposed ? memoryLearnSummary(result) : 'These notes need no changes.', 'info');
+      tidyOpen = false;
+      proposalsVersion++;
+    } catch (e) {
+      addToast(err(e, 'Could not review the notes.'), 'alert');
+    } finally {
+      tidying = false;
+    }
+  }
+
   function toggle(path: string) {
     collapsed = { ...collapsed, [path]: !collapsed[path] };
   }
@@ -224,7 +259,9 @@
   {/each}
 {/snippet}
 
-<div class="flex h-full min-h-0 min-w-0">
+<div class="flex h-full min-h-0 min-w-0 flex-col">
+<MemoryProposals refresh={proposalsVersion} vaultLabel={id => vaults.find(v => v.id === id)?.label ?? 'another vault'} onapplied={() => { closeNote(); void loadVaults().then(loadNotes); }} />
+<div class="flex min-h-0 min-w-0 flex-1">
   <!-- Vaults -->
   <nav aria-label="Memory vaults" class="hidden md:flex w-52 shrink-0 flex-col border-r border-dark-border">
     <div class="flex items-center justify-between px-3 py-2 border-b border-dark-border">
@@ -257,9 +294,21 @@
           {#each vaults as v (v.id)}<option value={v.id}>{v.label}</option>{/each}
         </select>
         <span class="hidden md:block min-w-0 flex-1 truncate text-xs text-dark-text">{vault?.label ?? ''}</span>
+        {#if vault?.writable && vault.notes > 0}<button onclick={() => void openTidy()} aria-expanded={tidyOpen} class={iconClass} title="Tidy: have a model propose merges, fixes and removals" aria-label="Tidy notes"><Sparkles size={13} /></button>{/if}
         {#if vault?.writable}<button onclick={startCreate} class={iconClass} title="New note" aria-label="New note"><Plus size={14} /></button>{/if}
         <button onclick={() => void loadNotes()} disabled={loading} class={iconClass} title="Refresh" aria-label="Refresh notes"><RefreshCw size={13} /></button>
       </div>
+      {#if tidyOpen}
+        <div class="space-y-1.5 border border-dark-border p-2 text-[11px] text-dark-text-muted">
+          <p>A model reads these notes and proposes changes. Nothing changes until you approve it.</p>
+          <div class="flex items-center gap-1">
+            <select bind:value={tidyModel} disabled={tidying} aria-label="Model" class="min-w-0 flex-1 border border-dark-border bg-dark-base px-1 py-1 text-xs">
+              {#each models as m (m)}<option value={m}>{m}</option>{/each}
+            </select>
+            <button type="button" onclick={() => void tidy()} disabled={tidying || !tidyModel} class={controlClass}>{#if tidying}<Loader2 size={12} class="animate-spin motion-reduce:animate-none" />Reading…{:else}Tidy{/if}</button>
+          </div>
+        </div>
+      {/if}
       <form class="flex items-center gap-1" onsubmit={(e) => { e.preventDefault(); void loadNotes(); }}>
         <div class="relative min-w-0 flex-1">
           <Search size={12} class="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-dark-text-muted" />
@@ -396,6 +445,7 @@
       </div>
     {/if}
   </section>
+</div>
 </div>
 
 <style>

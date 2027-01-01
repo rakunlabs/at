@@ -609,7 +609,7 @@ export function saveDraft(key: string, text: string, storage: DraftStorage = loc
 
 // ─── Thread commands ───
 
-export type ChannelCommandName = 'summarize' | 'retry';
+export type ChannelCommandName = 'summarize' | 'retry' | 'reflect';
 
 export interface ChannelCommandInfo {
   name: ChannelCommandName;
@@ -620,6 +620,7 @@ export interface ChannelCommandInfo {
 export const CHANNEL_COMMANDS: ChannelCommandInfo[] = [
   { name: 'summarize', usage: '/summarize [focus] [@agent]', description: 'An agent summarizes this conversation: decisions, open questions, next steps.' },
   { name: 'retry', usage: '/retry [@agent]', description: "Set the agent's last answer aside and have it answer again." },
+  { name: 'reflect', usage: '/reflect [@agent]', description: 'Propose memory notes from this conversation. Only you see them until you approve.' },
 ];
 
 export interface ParsedChannelCommand {
@@ -636,7 +637,7 @@ export interface ParsedChannelCommand {
  * slash are sent as they are.
  */
 export function parseChannelCommand(text: string, members: MentionCandidate[]): ParsedChannelCommand | null {
-  const m = /^\/(summarize|retry)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  const m = /^\/(summarize|retry|reflect)(?:\s+([\s\S]*))?$/.exec(text.trim());
   if (!m) return null;
   const name = m[1] as ChannelCommandName;
   let rest = (m[2] || '').trim();
@@ -653,7 +654,7 @@ export function parseChannelCommand(text: string, members: MentionCandidate[]): 
       break;
     }
   }
-  if (name === 'retry' && rest) return null;
+  if (name !== 'summarize' && rest) return null;
   return { name, agentId, focus: rest };
 }
 

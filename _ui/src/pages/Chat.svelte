@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getMemoryIndex, memoryLearnSummary, reflectMemory } from '@/lib/api/memory';
   import ToolActivity from '@/lib/components/ToolActivity.svelte';
   import ChannelNotifications from '@/lib/components/channels/ChannelNotifications.svelte';
   import SubagentView from '@/lib/components/playground/SubagentView.svelte';
@@ -108,7 +109,7 @@
     type ExtensionDescriptor,
     type ExtensionTool,
   } from '@/lib/helper/extension-bridge';
-  import { FEATURE_CHAT_BACKGROUND_RUNS, FEATURE_CHAT_EXTENSIONS, FEATURE_CHAT_LOCAL_MCP, FEATURE_CHAT_LOCAL_PROVIDERS, FEATURE_CHAT_SHARING } from '@/lib/api/features';
+  import { FEATURE_MEMORY, FEATURE_CHAT_BACKGROUND_RUNS, FEATURE_CHAT_EXTENSIONS, FEATURE_CHAT_LOCAL_MCP, FEATURE_CHAT_LOCAL_PROVIDERS, FEATURE_CHAT_SHARING } from '@/lib/api/features';
   import { ChatRunError, followChatRun, getChatRun, stopChatRun, type ChatRunEvent } from '@/lib/api/chat-runs';
   import { chatTabId, claimChatPresence, getChatPresence, PRESENCE_IDLE_MS, PRESENCE_RENEW_MS, PRESENCE_WATCH_MS, PresenceConflict, presenceDraft, releaseChatPresence, releaseChatPresenceOnUnload, watchTransition, type PresenceHolder } from '@/lib/api/chat-presence';
   import { DEVELOPER_SHELL_TOOLS, backgroundBlocker, backgroundOmissions, isBackgroundConfig, pendingStoredApprovals, pendingStoredQuestion, questionAnswerResult, QUESTION_TOOL, type StoredApproval } from '@/lib/helper/chat-background';
@@ -3520,6 +3521,16 @@
         newSourceMap[def.name] = { type: 'builtin' };
       }
 
+      if (newSourceMap['memory_read']?.type === 'builtin') {
+        try {
+          const index = await getMemoryIndex();
+          if (index) newSkillPrompts.push(index);
+        } catch {
+          // The model can still list its notes with memory_list.
+        }
+        if (version !== toolDiscoveryVersion) return;
+      }
+
       // 4b. MCP code mode is applied at the end, once local MCP servers are
       // discovered too (see "MCP code mode" below).
 
@@ -4684,11 +4695,26 @@
     }
   }
 
+  let reflecting = $state(false);
+  async function reflectConversation() {
+    if (!conversationId || reflecting) return;
+    reflecting = true;
+    addToast('Looking for what to remember…', 'info');
+    try {
+      addToast(memoryLearnSummary(await reflectMemory({ conversation_id: conversationId })), 'info');
+    } catch (e) {
+      addToast(playgroundErrorMessage(e, 'Could not read this chat for notes.'), 'alert');
+    } finally {
+      reflecting = false;
+    }
+  }
+
   interface BuiltinCommand { name: string; description: string; args?: string; disabled?: boolean; run: (args: string) => void }
 
   let builtinCommands = $derived<BuiltinCommand[]>([
     { name: 'btw', args: '<question>', description: 'Ask a side question about this chat; the answer is not added to the conversation', disabled: !selectedModel || isLocalModelRef(selectedModel), run: args => void askSideQuestion(args) },
     { name: 'goal', args: '<text> | pause | resume | clear', description: 'Set a goal; the agent keeps working until it is reached', disabled: !selectedModel || streaming, run: args => goalCommand(args) },
+    { name: 'reflect', description: 'Keep what this chat taught: adds to your own notes, proposes the rest', disabled: !conversationId || streaming || reflecting || !isFeatureEnabled(FEATURE_MEMORY) || isLocalModelRef(selectedModel), run: () => void reflectConversation() },
     { name: 'compact', args: '[focus]', description: 'Summarize the conversation so far and continue from the summary', disabled: !canCompact, run: args => void compactConversation(args) },
     { name: 'new', description: 'Start a new chat', run: () => newConversation() },
     { name: 'clear', description: 'Clear the transcript (asks to confirm)', disabled: streaming || saving || messages.length === 0, run: () => { showSessionPanel = true; requestClear(); } },

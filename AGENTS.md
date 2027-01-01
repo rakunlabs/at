@@ -5277,6 +5277,22 @@ these sizes. Deleting a workspace removes its vault; deleting an account
 removes its `users/<id>` folders (shared notes stay). Agent folders survive
 agent deletion. External memory MCPs still work through MCP Sets as before.
 
+**Learning loop** (`memory-learn.go`; idea from poteto/brainmaxxing, no code
+reused). Every loop whose run has `memory_read` gets an index of note names in
+its prompt (`memoryIndexPrompt`, ≤60 notes, sorted by name so an unchanged vault
+keeps the prompt cache; Chats fetches `GET /memory/index`). Scope `me` is the
+person's own folder from an agent run and is refused where others read the
+answer (`memoryRunIsPrivate`). `/reflect` in Chats (`POST /memory/reflect`) has
+the conversation's model propose notes from user and assistant text (tool output
+is left out): additions to the person's own notes are written, everything else
+(shared notes, rewrites) becomes a proposal. In channels everything is a
+proposal. *Tidy* in Files → Memory (`POST /memory/meditate`) only proposes.
+Notes holding keys or tokens are dropped. Proposals are files under
+`proposals/<user>/`, private to that account; approving checks write access
+again and refuses (409) a note that changed since, except for appends. Agents
+use `memory_propose`. Reflect never runs by itself. Regressions:
+`memory-learn_test.go`.
+
 **Files → Memory** (`?view=memory`, `MemoryLibrary.svelte`, API
 `internal/server/memory-api.go`) browses vaults: `me` (the caller's
 `users/<id>`), `shared` and `agent:<id>` for every agent the store shows the

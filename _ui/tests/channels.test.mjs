@@ -353,8 +353,8 @@ test('thread commands are parsed only when exact', async () => {
   assert.equal(parseChannelCommand('/retry please', members), null);
   assert.equal(parseChannelCommand('/summarized', members), null);
   assert.equal(parseChannelCommand('see /summarize', members), null);
-  assert.deepEqual(channelCommandSuggestions('/').map(c => c.name), ['summarize', 'retry']);
-  assert.deepEqual(channelCommandSuggestions('/re').map(c => c.name), ['retry']);
+  assert.deepEqual(channelCommandSuggestions('/').map(c => c.name), ['summarize', 'retry', 'reflect']);
+  assert.deepEqual(channelCommandSuggestions('/re').map(c => c.name), ['retry', 'reflect']);
   assert.deepEqual(channelCommandSuggestions('/re x'), []);
   assert.deepEqual(channelCommandSuggestions('hi'), []);
 });

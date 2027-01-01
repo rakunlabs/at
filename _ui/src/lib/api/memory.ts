@@ -79,3 +79,61 @@ export async function resolveMemoryLink(vault: string, from: string, target: str
   const res = await api.get('memory/resolve', { params: { vault, from, target } });
   return res.data;
 }
+
+export interface MemoryProposal {
+  id: string;
+  vault: string;
+  action: 'create' | 'append' | 'replace' | 'delete';
+  note: string;
+  content?: string;
+  reason?: string;
+  /** The note as it was when the change was proposed. */
+  current?: string;
+  source: string;
+  created_at: string;
+}
+
+export interface MemoryLearnResult {
+  /** Notes written to the person's own memory. */
+  saved: string[];
+  /** Changes waiting for approval. */
+  proposed: number;
+  skipped: number;
+  partial?: boolean;
+}
+
+/** The prompt section listing the notes, '' when there are none. */
+export async function getMemoryIndex(): Promise<string> {
+  const res = await api.get<{ prompt: string }>('memory/index');
+  return res.data.prompt ?? '';
+}
+
+export async function reflectMemory(body: { conversation_id: string } | { channel_id: string; thread_root_id?: string; agent_id?: string }): Promise<MemoryLearnResult> {
+  const res = await api.post<MemoryLearnResult>('memory/reflect', body);
+  return res.data;
+}
+
+/** model is provider/model. */
+export async function meditateMemory(vault: string, model: string): Promise<MemoryLearnResult> {
+  const res = await api.post<MemoryLearnResult>('memory/meditate', { vault, model });
+  return res.data;
+}
+
+export async function listMemoryProposals(): Promise<MemoryProposal[]> {
+  const res = await api.get<{ proposals: MemoryProposal[] }>('memory/proposals');
+  return res.data.proposals ?? [];
+}
+
+export async function decideMemoryProposal(id: string, approve: boolean): Promise<void> {
+  await api.post(`memory/proposals/${id}`, { approve });
+}
+
+/** What a reflect or tidy run did, in one sentence. */
+export function memoryLearnSummary(r: MemoryLearnResult): string {
+  const parts: string[] = [];
+  if (r.saved.length) parts.push(`Saved to your notes: ${r.saved.join(', ')}.`);
+  if (r.proposed) parts.push(`${r.proposed} ${r.proposed === 1 ? 'change waits' : 'changes wait'} for your approval in Files → Memory.`);
+  if (!parts.length) parts.push('Nothing worth keeping was found.');
+  if (r.partial) parts.push('Only the newest part was read.');
+  return parts.join(' ');
+}

@@ -1204,6 +1204,10 @@ func (c *chatRun) discoverTools(ctx context.Context, setup chatRunSetup) []strin
 		}
 	}
 
+	if index := s.memoryIndexPrompt(ctx, func(name string) bool { return c.sources[name].kind == "builtin" }); index != "" {
+		prompts = append(prompts, index)
+	}
+
 	// Developer Space tools. Shell commands the conversation's mode does not
 	// allow on its own wait for the reader: the run ends with the call open
 	// and the reader's decision starts the next run.

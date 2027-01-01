@@ -84,6 +84,11 @@ func workspaceBusinessPolicies() []BusinessRoutePolicy {
 		// Memory notes: agents.read reads, agents.execute changes; which
 		// vaults may be read or changed is decided per agent in memory-api.go.
 		{"GET", "/memory/vaults", "agents.read", "", ""},
+		{"GET", "/memory/index", "agents.read", "", ""},
+		{"POST", "/memory/reflect", "agents.execute", "", ""},
+		{"POST", "/memory/meditate", "agents.execute", "", ""},
+		{"GET", "/memory/proposals", "agents.read", "", ""},
+		{"POST", "/memory/proposals/{id}", "agents.execute", "", ""},
 		{"GET", "/memory/notes", "agents.read", "", ""},
 		{"GET", "/memory/note", "agents.read", "", ""},
 		{"PUT", "/memory/note", "agents.execute", "", ""},

@@ -40,6 +40,8 @@ type memoryContext struct {
 	vault  memoryvault.Vault
 	self   memoryvault.Scope
 	shared memoryvault.Scope
+	// me is the person's own folder, set only in runs nobody else reads.
+	me memoryvault.Scope
 	// selfLabel says whose the self scope is, for results.
 	selfLabel string
 	loc       *time.Location
@@ -82,6 +84,9 @@ func (s *Server) memoryContext(ctx context.Context) (*memoryContext, error) {
 		mc.self = memoryvault.Scope{Name: memoryScopeSelf, Dir: "users/" + prov.UserID}
 		mc.selfLabel = "your own notes"
 	}
+	if memoryRunIsPrivate(ctx) && memorySafeID(prov.UserID) {
+		mc.me = memoryvault.Scope{Name: memoryScopeMe, Dir: "users/" + prov.UserID}
+	}
 	if s.userPrefStore != nil {
 		if prefs, err := s.userPrefStore.ListUserPreferences(ctx, prov.UserID); err == nil {
 			for _, p := range personalUserPreferences(prefs) {
@@ -108,8 +113,10 @@ func (mc *memoryContext) scope(args map[string]any) (memoryvault.Scope, error) {
 		return mc.self, nil
 	case memoryScopeShared:
 		return mc.shared, nil
+	case memoryScopeMe:
+		return mc.person()
 	default:
-		return memoryvault.Scope{}, fmt.Errorf("scope must be self or shared")
+		return memoryvault.Scope{}, fmt.Errorf("scope must be self, shared or me")
 	}
 }
 
@@ -122,9 +129,19 @@ func (mc *memoryContext) scopes(args map[string]any) ([]memoryvault.Scope, error
 		return []memoryvault.Scope{mc.self}, nil
 	case memoryScopeShared:
 		return []memoryvault.Scope{mc.shared}, nil
+	case memoryScopeMe:
+		me, err := mc.person()
+		return []memoryvault.Scope{me}, err
 	default:
-		return nil, fmt.Errorf("scope must be self, shared or all")
+		return nil, fmt.Errorf("scope must be self, shared, me or all")
 	}
+}
+
+func (mc *memoryContext) person() (memoryvault.Scope, error) {
+	if mc.me.Dir == "" {
+		return memoryvault.Scope{}, fmt.Errorf("the person's own notes are not available in a run whose answers others read")
+	}
+	return mc.me, nil
 }
 
 func memoryString(args map[string]any, key string) string {
@@ -380,36 +397,38 @@ func (s *Server) removeUserMemory(userID string) {
 		if !e.IsDir() {
 			continue
 		}
-		if err := root.RemoveAll(filepath.Join(e.Name(), "users", userID)); err != nil {
-			slog.Warn("account deleted but its memory notes could not be removed", "user_id", userID, "workspace_id", e.Name(), "error", err.Error())
+		for _, dir := range []string{"users", "proposals"} {
+			if err := root.RemoveAll(filepath.Join(e.Name(), dir, userID)); err != nil {
+				slog.Warn("account deleted but its memory notes could not be removed", "user_id", userID, "workspace_id", e.Name(), "error", err.Error())
+			}
 		}
 	}
 }
 
-const memoryScopeHelp = "self = this agent's own notes (in Chats without an agent: the person's own notes); shared = notes every agent and member of the workspace reads and writes."
+const memoryScopeHelp = "self = this agent's own notes (in Chats without an agent: the person's own notes); shared = notes every agent and member of the workspace reads and writes; me = the own notes of the person you work for, for their preferences and anything personal (only in private runs). An agent's self notes are seen by everyone who uses that agent."
 
 var memoryToolSchemas = []builtinToolDef{
 	{Name: "memory_write", Description: "Save long-term memory as a Markdown note (Obsidian style) that persists across conversations. Use [[Note name]] to link notes and #tags in the text. Frontmatter may be given as a leading --- YAML --- block; it is merged with the stored one, tags and aliases accumulate, and created/updated are kept automatically. mode replace (default) rewrites the body, append adds to the end, prepend to the start. Prefer one note per topic, person or project and update it instead of creating near-duplicates; search first. " + memoryScopeHelp, InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 		"note":    map[string]any{"type": "string", "description": "Note name, folders separated by '/', e.g. 'Projects/AT gateway' (no .md needed)"},
 		"content": map[string]any{"type": "string", "description": "Markdown body, optionally starting with YAML frontmatter"},
 		"mode":    map[string]any{"type": "string", "enum": []string{"replace", "append", "prepend"}},
-		"scope":   map[string]any{"type": "string", "enum": []string{"self", "shared"}, "description": "Default self"},
+		"scope":   map[string]any{"type": "string", "enum": []string{"self", "shared", "me"}, "description": "Default self"},
 		"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Tags to add (without #)"},
 		"aliases": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Other names this note can be linked by"},
 	}, "required": []string{"note", "content"}}},
 	{Name: "memory_read", Description: "Read one memory note: body, frontmatter, tags and the [[links]] it contains. Without scope it looks in self, then shared.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 		"note":  map[string]any{"type": "string", "description": "Note name, e.g. 'People/Ada'"},
-		"scope": map[string]any{"type": "string", "enum": []string{"self", "shared"}},
+		"scope": map[string]any{"type": "string", "enum": []string{"self", "shared", "me"}},
 	}, "required": []string{"note"}}},
 	{Name: "memory_search", Description: "Search memory notes. Every word must appear in the title, name, aliases, tags or text; #tag words filter by tag (nested tags match, #project matches #project/at). Returns ranked notes with a snippet; read the ones you need with memory_read. Search before answering questions about earlier work, people or decisions. " + memoryScopeHelp, InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 		"query":  map[string]any{"type": "string", "description": "Words and/or #tags"},
-		"scope":  map[string]any{"type": "string", "enum": []string{"self", "shared", "all"}, "description": "Default all"},
+		"scope":  map[string]any{"type": "string", "enum": []string{"self", "shared", "me", "all"}, "description": "Default all"},
 		"folder": map[string]any{"type": "string", "description": "Only notes under this folder"},
 		"tags":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		"limit":  map[string]any{"type": "integer", "description": "Default 20, at most 100"},
 	}, "required": []string{"query"}}},
 	{Name: "memory_list", Description: "List memory notes, most recently updated first, optionally under a folder or with a tag. Use it to see what you remember when starting work.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
-		"scope":  map[string]any{"type": "string", "enum": []string{"self", "shared", "all"}, "description": "Default all"},
+		"scope":  map[string]any{"type": "string", "enum": []string{"self", "shared", "me", "all"}, "description": "Default all"},
 		"folder": map[string]any{"type": "string"},
 		"tag":    map[string]any{"type": "string"},
 		"limit":  map[string]any{"type": "integer", "description": "Default 50, at most 200"},
@@ -421,10 +440,17 @@ var memoryToolSchemas = []builtinToolDef{
 	{Name: "memory_daily", Description: "Daily notes (daily/YYYY-MM-DD). With entry: append a timestamped line to today's note, e.g. what you did, decided or still need to do, so a later run can pick up from it. Without entry: read a day's note (date YYYY-MM-DD, today or yesterday; default today). Dates use the person's saved timezone, else UTC.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 		"entry": map[string]any{"type": "string"},
 		"date":  map[string]any{"type": "string"},
-		"scope": map[string]any{"type": "string", "enum": []string{"self", "shared"}, "description": "Default self"},
+		"scope": map[string]any{"type": "string", "enum": []string{"self", "shared", "me"}, "description": "Default self"},
 	}}},
+	{Name: "memory_propose", Description: "Suggest a change to memory that the person approves or rejects later. Use it instead of memory_write or memory_delete for shared notes you are not sure about, and when tidying memory: merging duplicates, condensing or removing outdated notes. " + memoryScopeHelp, InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+		"action":  map[string]any{"type": "string", "enum": []string{"create", "append", "replace", "delete"}},
+		"note":    map[string]any{"type": "string"},
+		"content": map[string]any{"type": "string", "description": "Full new text, or the text to append; not used for delete"},
+		"reason":  map[string]any{"type": "string", "description": "One sentence for the person who decides"},
+		"scope":   map[string]any{"type": "string", "enum": []string{"self", "shared", "me"}, "description": "Default self"},
+	}, "required": []string{"action", "note", "reason"}}},
 	{Name: "memory_delete", Description: "Delete a memory note that is wrong or no longer needed.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 		"note":  map[string]any{"type": "string"},
-		"scope": map[string]any{"type": "string", "enum": []string{"self", "shared"}, "description": "Default self"},
+		"scope": map[string]any{"type": "string", "enum": []string{"self", "shared", "me"}, "description": "Default self"},
 	}, "required": []string{"note"}}},
 }

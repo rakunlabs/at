@@ -154,8 +154,11 @@ func (s *Server) consultOrgAgent(ctx context.Context, org *service.Organization,
 // organization consult_agent and channel ask_agent. Callers decide who may
 // be asked and how often; this owns the call, its checks and accounting.
 type agentConsultation struct {
-	agent          *service.Agent
-	info           *ProviderInfo
+	agent *service.Agent
+	info  *ProviderInfo
+	// admitted: chatProviderInfo already admitted this exact model for the
+	// person, as for a Chats completion, so the agent check is not repeated.
+	admitted       bool
 	taskID         string
 	organizationID string
 	usageSource    string
@@ -175,7 +178,11 @@ func (s *Server) consultAgentOnce(ctx context.Context, c agentConsultation) (str
 		model = c.info.defaultModel
 	}
 	messages := []service.Message{{Role: "system", Content: c.system}, {Role: "user", Content: c.user}}
-	resp, windowed, latency, callErr := agentloop.CallProvider(ctx, s.loopGov, service.ScopedExecutionProvider(c.info.provider, agent.Config.Provider), model, agent.ID, c.taskID, messages, nil, agent.Config.ReasoningEffort)
+	provider := c.info.provider
+	if !c.admitted {
+		provider = service.ScopedExecutionProvider(provider, agent.Config.Provider)
+	}
+	resp, windowed, latency, callErr := agentloop.CallProvider(ctx, s.loopGov, provider, model, agent.ID, c.taskID, messages, nil, agent.Config.ReasoningEffort)
 	if callErr == nil {
 		switch {
 		case resp == nil:
